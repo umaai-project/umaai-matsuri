@@ -59,6 +59,29 @@ event = true
 # 刷 PT 档示例：pt_favor_rate = 5.0（配合 --search-n 才有意义）
 # pt_favor_rate = 5.0
 
+# D-ARC 排序（分布感知非对称风险约束）：docs/darc.md
+# enabled = false 时排序口径与引擎 weighted_mean(argmax) 逐位一致（默认）。
+# 开启后：候选按「配对 CRN 原始分」重排，自动打开 record_ordered_rollouts
+# （每候选 search_n 条 f64；8 候选 × 8192 ≈ 512 KiB 内存）。
+# 目的：锚定左半边（P50 / 均值），只拉伸右尾（P90–P99）；护栏挡掉低中位数搏命。
+# 阶段 1 推荐对照：enabled=true, lambda_max=0.4, alpha=0.15, k=3.0, z0=0.5,
+#   delta=200, mu=8.0（见 docs/darc.md 的实验矩阵 A1/A2）。
+[search.darc]
+enabled = false
+# 上尾质量 α：UCVaR 取最高 α 概率质量上的条件均值（建议 0.10–0.20）
+alpha = 0.15
+# 风险预算上限；z=z0 时实际只开一半
+lambda_max = 0.4
+# 门控陡度与中点：λ = lambda_max · sigmoid(k·(z−z0)) · g_safe
+k = 3.0
+z0 = 0.5
+# 中位数护栏容差（分）：允许比最优稳健候选低多少中位数
+delta = 200.0
+# 护栏软罚系数（硬护栏生效时恒为 0，仅作显式记录）
+mu = 8.0
+# 计算 z_t 需要的最少历史决策数（不足 → z=None → λ=0）
+min_history = 3
+
 # ---------- 卡组参数 ----------
 
 [decks.default]

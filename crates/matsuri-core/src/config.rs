@@ -9,6 +9,7 @@
 //! `MatsuriConfig.deck` 是本次跑局解析后的生效参数（`#[serde(skip)]`，文件里不出现）。
 
 use std::path::Path;
+use crate::darc::DarcConfig;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -72,6 +73,13 @@ pub struct SearchScopeConfig {
     /// 只作用于搜索排序与搜索侧期望分换算；手写训练员（剪枝 / fallback / rollout 教师）
     /// 仍读 [decks.<档>].trainer.pt_favor_rate。用于「评分档手写 + 刷 PT 档搜索」并行取参。
     pub pt_favor_rate: Option<f64>,
+    /// D-ARC 排序（分布感知非对称风险约束，见 `docs/darc.md`）
+    ///
+    /// 缺省整段关闭：排序仍是引擎 `weighted_mean(argmax)`，逐位不变。开启后按
+    /// 「中位数硬护栏 + 状态条件右尾目标」重排候选，并自动打开引擎的配对原始分采集
+    /// （`record_ordered_rollouts`，每候选 `search_n` 条 f64）。
+    #[serde(default)]
+    pub darc: DarcConfig,
 }
 
 impl Default for SearchScopeConfig {
@@ -84,6 +92,7 @@ impl Default for SearchScopeConfig {
             advice: true,
             event: true,
             pt_favor_rate: None,
+            darc: DarcConfig::default(),
         }
     }
 }
@@ -311,6 +320,10 @@ impl MatsuriConfig {
         if let Some(policy) = &self.distilled {
             policy.validate()?;
         }
+        self.search
+            .darc
+            .validate()
+            .map_err(|error| anyhow::anyhow!("search.darc 非法：{error}"))?;
         if let Some(rate) = self.search.pt_favor_rate {
             ensure!(
                 rate.is_finite() && rate > 0.0,

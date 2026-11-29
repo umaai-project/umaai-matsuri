@@ -25,12 +25,15 @@ use umasim::search::{
 };
 
 use crate::config::{MatsuriConfig, SearchScopeConfig};
+use crate::darc::{BaselineHistory, DarcConfig, Gate as DarcGate};
 use crate::diag;
 use crate::game::{Action, MatsuriGame};
 use crate::trainer::MatsuriTrainer;
 
 /// 教诲候选剪枝宽度：120 排列全搜不可行，按 lab / 本轮定档取 16
 const ADVICE_TOPK: usize = 16;
+/// D-ARC 安全门的前瞻窗口：距発表会 / 本番不足这么多回合且达标余量为负 → 关风险预算
+const DARC_GATE_HORIZON: i64 = 6;
 /// 事件搜索最多支持的候选数（dummy token 容量：5 个 Train + 5 个 ActTrain）
 const EVENT_MAX_CHOICES: usize = 10;
 
@@ -224,6 +227,10 @@ pub struct MatsuriSearchTrainer {
     last_ordered: Mutex<Option<OrderedRollouts>>,
     /// 最近一次搜索的健康度
     last_health: Mutex<Option<RolloutHealth>>,
+    /// D-ARC 排序配置（`[search.darc]`；`enabled = false` 时排序口径逐位不变）
+    darc: DarcConfig,
+    /// 跨回合基线历史（算 `z_t`；只在本实例内累积，换局由调用方新建训练员）
+    baselines: Mutex<BaselineHistory>,
 }
 
 impl MatsuriSearchTrainer {
@@ -246,6 +253,15 @@ impl MatsuriSearchTrainer {
             .unwrap_or(config.deck.trainer.pt_favor_rate);
         let pt_favor_rate = search.pt_favor_rate;
         let scope = config.search.clone();
+        let darc = config.search.darc.clone();
+        if let Err(error) = darc.validate() {
+            bail!("[search.darc] 配置非法：{error}");
+        }
+        // D-ARC 需要「候选 × 配对种子」的原始分；引擎默认不采集。开启后每候选保留
+        // `search_n` 条 f64（8 候选 × 8192 ≈ 512 KiB），关闭时零开销。
+        if darc.enabled {
+            search.record_ordered_rollouts = true;
+        }
         let fallback = MatsuriTrainer::new(config.clone());
         let probe = Arc::new(Mutex::new(Vec::new()));
         let searcher = FlatSearch::<MatsuriGame>::new(search)
@@ -261,6 +277,8 @@ impl MatsuriSearchTrainer {
             probe,
             last_ordered: Mutex::new(None),
             last_health: Mutex::new(None),
+            darc,
+            baselines: Mutex::new(BaselineHistory::new()),
         })
     }
 
@@ -345,6 +363,119 @@ impl MatsuriSearchTrainer {
             .last_health
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(health);
+    }
+
+    /// D-ARC 排序：用配对原始分替换引擎的均值 argmax
+    ///
+    /// 回退链（任一步不满足即回落到引擎选择，不改任何其它字段口径）：
+    /// 未启用 → 引擎选择；无 `ordered_rollouts` → 引擎选择；配对行不足 → 引擎选择。
+    fn darc_pick(
+        &self,
+        game: &MatsuriGame,
+        out: &SearchOutput<Action, MatsuriTerminalStats>,
+        obligation_pending: bool,
+    ) -> usize {
+        let engine_pick = out.best_action_idx;
+        if !self.darc.enabled {
+            return engine_pick;
+        }
+        let Some(ordered) = out.ordered_rollouts.as_ref() else {
+            return engine_pick;
+        };
+        let candidates = out.action_results.len();
+        if candidates == 0 || ordered.per_candidate.len() != candidates {
+            return engine_pick;
+        }
+        // 只保留「全部候选都成功」的 rollout 序号：不完整行不能参与配对比较
+        let depth = ordered
+            .per_candidate
+            .iter()
+            .map(Vec::len)
+            .min()
+            .unwrap_or(0);
+        let mut rows: Vec<Vec<f64>> = vec![Vec::with_capacity(depth); candidates];
+        for seed_index in 0..depth {
+            let mut seed_scores = Vec::with_capacity(candidates);
+            let mut complete = true;
+            for per in &ordered.per_candidate {
+                match per.get(seed_index).copied().flatten() {
+                    Some(score) if score.is_finite() => seed_scores.push(score),
+                    _ => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if complete {
+                for (row, score) in rows.iter_mut().zip(seed_scores) {
+                    row.push(score);
+                }
+            }
+        }
+        if rows.first().is_none_or(Vec::is_empty) {
+            return engine_pick;
+        }
+        // 本回合基线：各候选等样本，故为「各候选样本均值」的平均
+        let current_baseline = rows
+            .iter()
+            .map(|row| row.iter().sum::<f64>() / row.len() as f64)
+            .sum::<f64>()
+            / candidates as f64;
+        let (z, gate) = {
+            let mut history = self
+                .baselines
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let z = history.z(current_baseline, self.darc.min_history);
+            history.push(current_baseline);
+            (z, self.darc_gate(game, obligation_pending))
+        };
+        match crate::darc::pick(&rows, engine_pick, &self.darc, z, gate) {
+            Some(pick) => {
+                if pick.index != engine_pick {
+                    diag!(
+                        "【D-ARC】T{} 均值首选 #{} → 分布首选 #{} \
+                         λ={:.2} P50 {}→{:.0} UCVaR={:.0} J={:.0}",
+                        game.turn(),
+                        engine_pick,
+                        pick.index,
+                        pick.lambda,
+                        out.action_results[engine_pick].mean().round(),
+                        pick.stats.median,
+                        pick.stats.ucv,
+                        pick.objective
+                    );
+                }
+                pick.index
+            }
+            None => engine_pick,
+        }
+    }
+
+    /// 安全门控：义务赛 / 発表会达标余量 / 异常状态
+    ///
+    /// 义务赛与达标余量都在「事后无法补救」的位置关风险预算：宁可少一次搏命，
+    /// 不能把左尾打穿。异常状态位（变胖 / 不调）首版未接，见 `docs/darc.md` 待接项。
+    fn darc_gate(&self, game: &MatsuriGame, obligation_pending: bool) -> DarcGate {
+        let turn = i64::from(game.turn());
+        let checkpoint_tight = game.data.schedule.iter().any(|schedule| {
+            let left = i64::from(schedule.turn) - turn;
+            if !(0..=DARC_GATE_HORIZON).contains(&left) {
+                return false;
+            }
+            let reached = game
+                .acts
+                .level
+                .iter()
+                .filter(|level| **level >= schedule.need_act_level)
+                .count() as i32;
+            reached < schedule.need_act_num
+        });
+        DarcGate {
+            obligation_pending,
+            checkpoint_tight,
+            ill: false,
+        }
     }
 
     /// 搜索结果 → 摘要（`index_map` 把搜索输入下标映射回完整候选空间）
@@ -467,7 +598,7 @@ impl MatsuriSearchTrainer {
         let out =
             self.search
                 .search::<MatsuriTerminal, _>(game, &subset, rng, MatsuriTerminal::of)?;
-        let picked = out.best_action_idx;
+        let picked = self.darc_pick(game, &out, game.forced_race(actions).is_some());
         let chosen = keep[picked];
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
         self.set_last(self.summary_of(
@@ -506,7 +637,7 @@ impl MatsuriSearchTrainer {
         let out =
             self.search
                 .search::<MatsuriTerminal, _>(game, &subset, rng, MatsuriTerminal::of)?;
-        let picked = out.best_action_idx;
+        let picked = self.darc_pick(game, &out, false);
         let chosen = map[picked];
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
         self.set_last(self.summary_of(
@@ -588,7 +719,7 @@ impl MatsuriSearchTrainer {
                     terminal: MatsuriTerminal::of(&sim),
                 })
             })?;
-        let picked = out.best_action_idx;
+        let picked = self.darc_pick(game, &out, false);
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
         self.set_last(self.summary_of(
             game,
