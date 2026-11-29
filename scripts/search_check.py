@@ -90,7 +90,10 @@ def prepare(args, out: Path, umas: list[int]) -> tuple[Path, list[Check]]:
             sys.exit(f"{fixture} 没有 *_shadow 影子行")
         decks = {"main": main, "shadow": shadow}
         profile = f"chk_{name}"
-        parts.append(ga.deck_toml(profile, ga.load_point(Path(snippet)), main.comp))
+        if args.current_config is None:
+            parts.append(ga.deck_toml(profile, ga.load_point(Path(snippet)), main.comp))
+        else:
+            profile = str(Path(snippet).resolve(strict=True))
         for kind, deck in decks.items():
             for sire, (blue, extra) in ga.SIRES.items():
                 cwd = out / f"{name}_{kind}_{sire}"
@@ -111,7 +114,10 @@ def play(args, out: Path, cfg: Path, check: Check, arm: str, seed: int, scene: S
     """跑一局，返回 games.csv 的一行。"""
     cmd = [str(args.exe), "game", "--matsuri-config", str(cfg), "--search-n", str(args.search_n),
            "--games", "1", "--warmup", "0", "--seed", str(seed), "--uma", str(scene.uma)]
-    if arm == "new":
+    if args.current_config is not None:
+        cmd[cmd.index("--matsuri-config") + 1] = str(
+            args.current_config.resolve(strict=True) if arm == "current" else check.profile)
+    elif arm == "new":
         cmd += ["--deck-profile", check.profile]
     proc = subprocess.run(cmd, cwd=out / f"{check.name}_{scene.deck}_{scene.sire}",
                           env=dict(os.environ, RAYON_NUM_THREADS=str(args.rayon)),
@@ -121,6 +127,20 @@ def play(args, out: Path, cfg: Path, check: Check, arm: str, seed: int, scene: S
     if proc.returncode != 0 or line is None:
         raise RuntimeError(f"bench 失败（{check.name}/{arm}/{seed}/{scene}）：\n{proc.stdout}\n{proc.stderr}")
     _, score, pt, turn, elapsed = line.split(",")
+    if os.environ.get("MATSURI_DARC_AUDIT"):
+        audit = [s for s in proc.stderr.splitlines() if s.startswith("【D-ARC】 radical_factor_max=")]
+        if arm == "current" and audit:
+            raise RuntimeError(f"A0 activated D-ARC: {seed}")
+        if arm == "new":
+            records = [dict(v.split("=", 1) for v in s.split()[1:]) for s in audit]
+            if not records or not all(
+                float(r["radical_factor_max"]) == 0 and r["use_ucb"] == "false"
+                and r["ordered"] == "true" and int(r["samples_each"]) == args.search_n
+                for r in records
+            ) or not any(float(r["lambda"]) > 0 and int(r["candidates"]) > 1 for r in records):
+                raise RuntimeError(f"A2 activation not established: {seed}: {audit[:2]}")
+            print(next(s for s, r in zip(audit, records) if float(r["lambda"]) > 0),
+                  f"seed={seed}", flush=True)
     return {"check": check.name, "arm": arm, "seed": seed, "uma": scene.uma, "deck": scene.deck,
             "sire": scene.sire, "score": int(score), "pt": int(pt), "turn": int(turn), "elapsed_us": int(elapsed)}
 
@@ -199,6 +219,8 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--check", action="append", required=True, help="名字=夹具.csv,片段.toml（可多次）")
     parser.add_argument("--sync", type=Path, default=None)
+    parser.add_argument("--current-config", type=Path,
+                        help="完整配置对照：current 用此文件，new 用 --check 逗号后的完整文件")
     parser.add_argument("--exe", type=Path, default=DEFAULT_EXE)
     parser.add_argument("--umas", default=DEFAULT_UMAS, help="轮转的马娘（逗号分隔）")
     parser.add_argument("--search-n", type=int, default=8192, help="与线上默认一致")
