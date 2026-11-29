@@ -24,6 +24,7 @@
   - `core/src/{data,config,deck_config}.rs`：18 个顶层资产键校验、覆盖层边界（只认 `[pre]` / `[search]`；蒸馏权重走同目录 `distilled.toml`，权重须全部有限）、`[decks.*]` 深合并与 `variant` 显式约束。
   - `core/src/game/{roster,stage,advice,distribute,train,event,settle,mod,view,diag}.rs`：担当五步分配、5 阶段链、合宿顺延、空窗期（68–71）/ URA（72–77）、教诲 120 排列与 801 约束、融合窗口落地（预设逐位一致 / 重复落地幂等 / 实机抢先融合时顶替 base）、社交人头唯一性与吾妻补稽古位、双层训练公式、S6 事件链与变胖、発表会/本番/育成终了、`MatsuriView` 只读幂等、预览零克隆不串味。
   - `core/src/{search,trainer,value,game/traits}.rs`：单决策流随机字、自选比赛期限只搜比赛、`pt_favor_rate` 搜索分、手写守门链、溢出与末段稽古估值。
+  - `core/src/darc.rs`（`darc::tests`，19 个）：状态门控、配对样本排序与 `rank()` / `pick()`；重点守住 λ=0 保留引擎首选、λ>0 才计上尾与中位数软罚。单跑：`cargo test -p matsuri-core darc::tests`。
   - `cli/src/{panel,manual,online}.rs`：CJK 宽度、五维 >1200 显示压缩、图例配色、运气行期望/σ/档次渲染与按帧卡组选档行。
   - `tools/src/stat.rs`：命中判定三态与边界（`abs(delta) <= ci95`）、配对差跳过缺样本并按 `变动臂 − 对照臂` 计、不足两对不下结论、分位线性插值。
   - `tools/src/review/{eval,whatif}.rs`：**多决策面选帧**——同回合多帧 = 事件/训练/教诲三个面，`eval` 单点多面必须 `--seq`、`--all` 逐训练/教诲面各一点（**事件面 2026-11-17 起停用**）；`whatif` 教诲帧优先（special + ps=51）、事件面不支持、单候选回合直接拒绝。两者均无单测，靠真机局包手验；出行动作按 `group=390`、出行回合按命令回合与 `eval` 对齐。
@@ -50,6 +51,9 @@
 - 基线 JSON 位于 [`benchmark/baselines/`](../benchmark/baselines/README.md)（`input` 自持、`expect` 逐项容差、`meta` 不含路径），由 `matsuri-sim::baseline` 做合并标准误与相对容差判定。
 - 复跑命令：`cargo run --release --bin bench -- baseline [--name a-normal] [--trainer hand|search|both] [--games N] [--sigma 3.0] [--rel 0.01]`（漂移时非零退出）。
 - 数值占位或默认配置变更后须按 [`benchmark/baselines/README.md`](../benchmark/baselines/README.md) 手工重录，并在 [`changelog.md`](changelog.md) 记录影响面。
+
+- **D-ARC 验收统计单测**：`python -m unittest discover -s scripts -p test_darc_bounds.py`。`scripts/test_darc_bounds.py` 守住两点：比较两臂各自的分位数，不取逐对差的分位数；配对平移保留，单侧下界等于门槛不算通过。
+- **D-ARC 整局配对验收**：手动触发 `.github/workflows/darc-a02.yml`（`pairs` / `seed0` / `search_n`）；`scripts/darc_run.sh` 经 `scripts/darc_configs.py` 生成两臂完整配置，由 `scripts/search_check.py --current-config` 指定 A0，对照 A2。4 对只审计接线；正式块由 `scripts/darc_bounds.py` 校验种子、场景与配对完整性后计算分层配对下界。判据见 [`darc.md`](darc.md)，实跑见 [pilot 归档](../benchmark/_local/darc/PILOT-2026-11-29.md)。
 
 ## 4. 基线快照与档间差
 

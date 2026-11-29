@@ -5,11 +5,11 @@
 //!
 //! ```text
 //! λ = 0: J = mean
-//! λ > 0: J = (1−λ)·mean + λ·UCVaR_α − μ·max(0, best_median − median − δ)
+//! λ > 0: J = (1−λ)·mean + λ·UCVaR_α − λ·μ·max(0, best_median − median − δ)
 //! ```
 //!
 //! `λ = 0` 时保留引擎首选，其余候选按原始样本的累计均值降序排列。
-//! `λ > 0` 时中位数差只产生软罚，不淘汰候选；正的 `λ` 再小也不另设死区。
+//! `λ > 0` 时中位数差只产生随 `λ` 缩放的软罚，不淘汰候选，也不另设死区。
 //! `UCVaR_α` 按最高 `α` 概率质量加权，边界样本按所需质量计入。
 
 use serde::Deserialize;
@@ -277,7 +277,7 @@ pub fn rank(
             .fold(f64::NEG_INFINITY, f64::max);
         for p in &mut picks {
             let s = p.stats;
-            let penalty = cfg.mu * (best_median - s.median - cfg.delta).max(0.0);
+            let penalty = (lambda * cfg.mu) * (best_median - s.median - cfg.delta).max(0.0);
             p.objective = (1.0 - lambda) * s.mean + lambda * s.ucv - penalty;
             if !p.objective.is_finite() {
                 return None;
@@ -469,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn positive_budget_still_activates_penalty() {
+    fn positive_budget_has_no_dead_zone() {
         let c = cfg();
         let tiny = c.lambda(Some(-50.0), Gate::default());
         assert!(tiny > 0.0, "lambda = {tiny}");
@@ -477,7 +477,7 @@ mod tests {
         let rows = vec![vec![400.0, 400.0, 400.0], vec![100.0, 100.0, 1100.0]];
         let p = pick(&rows, 1, &c, Some(-50.0), Gate::default()).expect("pick");
         assert!(p.lambda > 0.0);
-        assert_eq!(p.index, 0);
+        assert_eq!(p.index, 1, "lambda 极小时罚项趋零，均值冠军应保持首位");
     }
 
     #[test]
@@ -487,7 +487,7 @@ mod tests {
         let p = pick(&rows, 1, &c, Some(99.0), Gate::default()).expect("pick");
         assert!(p.lambda > 0.39);
         assert_eq!(p.index, 1);
-        assert!((p.objective - 4622.0).abs() < 1e-9);
+        assert!((p.objective - 5102.0).abs() < 1e-9);
     }
 
     #[test]
@@ -557,7 +557,7 @@ mod tests {
         let gate = Gate::default();
         let z = Some(99.0);
         let ranked = rank(&rows, 1, &c, z, gate).expect("rank");
-        assert_eq!(indices(&ranked), [0, 2, 1]);
+        assert_eq!(indices(&ranked), [0, 1, 2]);
         assert!(ranked.windows(2).all(|w| w[0].objective > w[1].objective));
         for p in &ranked {
             assert_eq!(p.mean_pick, 1);
@@ -616,10 +616,55 @@ mod tests {
             mu: f64::MAX,
             ..cfg()
         };
-        let rows = [vec![2.0], vec![0.0]];
+        let rows = [vec![10.0], vec![0.0]];
         let gate = Gate::default();
         assert!(rank(&rows, 0, &c, Some(c.z0), gate).is_none());
         let ranked = rank(&rows, 0, &c, None, gate).expect("no penalty");
         assert_eq!(indices(&ranked), [0, 1]);
+    }
+
+    #[test]
+    fn tiny_lambda_penalty_vanishes() {
+        let c = DarcConfig {
+            lambda_max: 2e-10,
+            delta: 0.0,
+            ..cfg()
+        };
+        let rows = [vec![9.0; 3], vec![0.0, 0.0, 30.0]];
+        let r = rank(&rows, 1, &c, Some(c.z0), Gate::default()).expect("rank");
+        assert_eq!(r[0].lambda, 1e-10);
+        assert_eq!(indices(&r), [1, 0]);
+        assert!((r[0].objective - 9.999_999_994_8).abs() < 1e-12);
+        assert!((r[1].objective - 9.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn penalty_scales_with_lambda() {
+        let rows = [vec![9.0; 3], vec![0.0, 0.0, 30.0]];
+        for (lambda_max, lambda, expected) in [(0.5, 0.25, -3.0), (1.0, 0.5, -16.0)] {
+            let c = DarcConfig {
+                lambda_max,
+                delta: 0.0,
+                ..cfg()
+            };
+            let r = rank(&rows, 1, &c, Some(c.z0), Gate::default()).expect("rank");
+            assert_eq!(indices(&r), [0, 1]);
+            assert_eq!(r[1].lambda, lambda);
+            assert!((r[1].objective - expected).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn lambda_one_penalty_is_full() {
+        let c = DarcConfig {
+            lambda_max: 1.0,
+            delta: 0.0,
+            ..cfg()
+        };
+        let rows = [vec![9.0; 3], vec![0.0, 0.0, 30.0]];
+        let r = rank(&rows, 1, &c, Some(999.0), Gate::default()).expect("rank");
+        assert_eq!(r[1].lambda, 1.0);
+        assert_eq!(indices(&r), [0, 1]);
+        assert_eq!(r[1].objective, -42.0);
     }
 }
