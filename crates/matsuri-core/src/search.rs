@@ -261,6 +261,9 @@ impl MatsuriSearchTrainer {
         // `search_n` 条 f64（8 候选 × 8192 ≈ 512 KiB），关闭时零开销。
         if darc.enabled {
             search.record_ordered_rollouts = true;
+            // D-ARC 已用 UCVaR 显式处理右尾；再叠非零 radical_factor 就是双重加权，
+            // 既不可解释也无法调参（评审红线）。开启 D-ARC 时强制锁 0。
+            search.radical_factor_max = 0.0;
         }
         let fallback = MatsuriTrainer::new(config.clone());
         let probe = Arc::new(Mutex::new(Vec::new()));

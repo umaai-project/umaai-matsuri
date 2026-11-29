@@ -17,6 +17,9 @@
 //!    不是「取分位数以上的样本直接平均」——样本少时后者会被单个极值主导。
 //! 3. **护栏是硬过滤 + 软罚两段**：`λ > 0` 时先剔除 `median < best_median − δ` 的候选
 //!    （硬约束），再对剩余候选算软罚。只靠加大 `μ` 不能保证不越过 `δ`。
+//! 4. **罚项与护栏都乘指示函数 `𝕀[λ > ε]`**：λ 关闭（=0 或低于 `GUARD_EPS`）时目标函数
+//!    直接返回引擎均值 argmax，连分布比较都不做——否则「偏态动作均值更高、中位数略低」
+//!    会被罚项/护栏改写选择，`λ = 0` 就不再等价于基线（评审 #2 抓到的真 Bug）。
 
 use serde::Deserialize;
 
@@ -108,6 +111,19 @@ impl DarcConfig {
         let sigmoid = if x >= 0.0 { 1.0 / (1.0 + e) } else { e / (1.0 + e) };
         (self.lambda_max * sigmoid).clamp(0.0, 1.0)
     }
+}
+
+/// 风险预算的「视为关闭」阈值
+///
+/// `λ ≤ GUARD_EPS` 时 D-ARC 直接交给引擎均值排序：`sigmoid` 的深负尾部会给出
+/// `1e-30` 量级的 λ，若按 `λ > 0` 打开硬护栏，就会出现「风险预算约等于 0、却把
+/// 高均值动作拦下来」的不可解释翻盘。0.1% 风险预算以下一律当关闭。
+pub const GUARD_EPS: f64 = 1e-3;
+
+/// 风险预算是否真的打开（`λ > GUARD_EPS`）；只有打开时才允许护栏与罚项生效
+#[must_use]
+pub fn guard_active(lambda: f64) -> bool {
+    lambda > GUARD_EPS
 }
 
 /// 安全门控 `g_safe` 的输入（三项任一为真 → 风险预算归零）
@@ -227,7 +243,8 @@ pub fn stats(scores: &[f64], alpha: f64) -> Option<Stats> {
 /// - `engine_pick` = 引擎均值排序的选择，只在目标值并列时用于打破平局；
 /// - 返回 `None` = 样本不可用（空 / 不等长 / 含非有限值），调用方应回落到 `engine_pick`。
 ///
-/// `λ = 0` 时目标值就是 `mean`，与引擎口径逐位一致（只多一次排序，不改数值）。
+/// `λ ≤ GUARD_EPS` 时直接返回 `engine_pick`（目标值 = 该候选的样本均值），与引擎口径逐位一致；
+/// 护栏与罚项都按 `𝕀[λ > GUARD_EPS]` 门控，不存在「风险预算关了但罚项还在扣」的路径。
 #[must_use]
 pub fn pick(
     rows: &[Vec<f64>],
@@ -249,19 +266,27 @@ pub fn pick(
         .collect::<Option<Vec<_>>>()?;
     let lambda = cfg.lambda(z, gate);
     let best_median = stats.iter().map(|s| s.median).fold(f64::NEG_INFINITY, f64::max);
-    // 硬护栏：λ>0 时先剔除中位数明显低于最优稳健候选的动作
+    // 风险预算关闭（𝕀[λ > ε] = 0）：直接返回引擎均值 argmax，逐位与基线一致。
+    // 这里必须早返回而不是"把两项都乘 0"：先算再乘会引入重排/舍入差，A1 对照立刻失真。
+    if !guard_active(lambda) {
+        let index = engine_pick.min(stats.len() - 1);
+        return Some(Pick {
+            index,
+            stats: stats[index],
+            objective: stats[index].mean,
+            lambda: 0.0,
+            mean_pick: engine_pick,
+        });
+    }
+    // 硬护栏：风险预算打开时才剔除中位数明显低于最优稳健候选的动作
     let guard = best_median - cfg.delta;
     let mut best: Option<(usize, f64)> = None;
     for (index, s) in stats.iter().enumerate() {
-        if lambda > 0.0 && s.median < guard {
+        if s.median < guard {
             continue;
         }
-        let objective = if lambda <= 0.0 {
-            s.mean
-        } else {
-            let penalty = cfg.mu * (best_median - s.median - cfg.delta).max(0.0);
-            (1.0 - lambda) * s.mean + lambda * s.ucv - penalty
-        };
+        let penalty = cfg.mu * (best_median - s.median - cfg.delta).max(0.0);
+        let objective = (1.0 - lambda) * s.mean + lambda * s.ucv - penalty;
         if !objective.is_finite() {
             continue;
         }
@@ -423,17 +448,46 @@ mod tests {
     }
 
     #[test]
-    fn lambda_zero_equals_mean_ranking() {
+    fn lambda_zero_defers_to_engine_pick() {
         let c = DarcConfig {
             lambda_max: 0.0,
             ..cfg()
         };
-        // 候选 0 均值 110 > 候选 1 均值 103.33
+        // 候选 0 均值 110 > 候选 1 均值 103.33；引擎均值 argmax = 0
         let rows = vec![vec![100.0, 110.0, 120.0], vec![80.0, 100.0, 130.0]];
-        let p = pick(&rows, 1, &c, Some(10.0), Gate::default()).expect("pick");
+        let p = pick(&rows, 0, &c, Some(10.0), Gate::default()).expect("pick");
         assert_eq!(p.lambda, 0.0);
-        assert_eq!(p.index, 0, "λ=0 必须与均值 argmax 一致");
+        assert_eq!(p.index, 0, "λ=0 必须原样交给引擎均值 argmax");
         assert!((p.objective - 110.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn lambda_zero_is_pure_mean_even_with_skew() {
+        // 评审 #2 的回归测试：偏态动作均值更高、中位数低 300 分（> δ=200）。
+        // 候选 1 均值 433.33 > 候选 0 均值 400，引擎 argmax = 1。
+        let rows = vec![vec![400.0, 400.0, 400.0], vec![100.0, 100.0, 1100.0]];
+        let off = DarcConfig {
+            lambda_max: 0.0,
+            ..cfg()
+        };
+        let zero = pick(&rows, 1, &off, Some(99.0), Gate::default()).expect("pick");
+        assert_eq!(zero.lambda, 0.0);
+        assert_eq!(zero.index, 1, "λ=0 时罚项/护栏都不得生效");
+        assert!((zero.objective - 1300.0 / 3.0).abs() < 1e-9, "objective = {}", zero.objective);
+        // λ 打开后同一条偏态动作被硬护栏挡住
+        let on = pick(&rows, 1, &cfg(), Some(99.0), Gate::default()).expect("pick");
+        assert!(guard_active(on.lambda));
+        assert_eq!(on.index, 0, "低中位数搏命必须被护栏剔除");
+    }
+
+    #[test]
+    fn tiny_lambda_below_epsilon_does_not_open_guard() {
+        // sigmoid 深负尾部给出 1e-66 量级的 λ：按 GUARD_EPS 视为关闭，不得翻盘
+        let rows = vec![vec![400.0, 400.0, 400.0], vec![100.0, 100.0, 1100.0]];
+        let p = pick(&rows, 1, &cfg(), Some(-50.0), Gate::default()).expect("pick");
+        assert!(!guard_active(p.lambda));
+        assert_eq!(p.lambda, 0.0);
+        assert_eq!(p.index, 1, "λ 远低于阈值时必须与均值 argmax 一致");
     }
 
     #[test]

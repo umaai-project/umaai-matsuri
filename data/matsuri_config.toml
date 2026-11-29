@@ -64,6 +64,7 @@ event = true
 # 开启后：候选按「配对 CRN 原始分」重排，自动打开 record_ordered_rollouts
 # （每候选 search_n 条 f64；8 候选 × 8192 ≈ 512 KiB 内存）。
 # 目的：锚定左半边（P50 / 均值），只拉伸右尾（P90–P99）；护栏挡掉低中位数搏命。
+# 注意：enabled = true 时引擎 radical_factor_max 会被强制锁 0（避免与 UCVaR 双重加权）。
 # 阶段 1 推荐对照：enabled=true, lambda_max=0.4, alpha=0.15, k=3.0, z0=0.5,
 #   delta=200, mu=8.0（见 docs/darc.md 的实验矩阵 A1/A2）。
 [search.darc]
