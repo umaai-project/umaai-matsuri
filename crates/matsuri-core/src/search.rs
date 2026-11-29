@@ -430,6 +430,14 @@ impl MatsuriSearchTrainer {
         };
         match crate::darc::pick(&rows, engine_pick, &self.darc, z, gate) {
             Some(pick) => {
+                if std::env::var_os("MATSURI_DARC_AUDIT").is_some() {
+                    let cfg = self.search.config();
+                    eprintln!(
+                        "【D-ARC】 radical_factor_max={} use_ucb={} ordered={} candidates={} samples_each={} lambda={}",
+                        cfg.radical_factor_max, cfg.use_ucb, cfg.record_ordered_rollouts,
+                        candidates, depth, pick.lambda
+                    );
+                }
                 if pick.index != engine_pick {
                     diag!(
                         "【D-ARC】T{} 均值首选 #{} → 分布首选 #{} \
