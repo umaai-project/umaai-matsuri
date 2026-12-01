@@ -170,7 +170,36 @@ fn read_ai_luck(input: &Path, game: u64) -> Option<serde_json::Value> {
         })?
     };
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    value.get("luck").cloned()
+    parse_ai_luck_value(&value)
+}
+
+/// 兼容解析 `game{id}_ai-decision.json` 的 `luck` 数组（支持 schema 2 与 schema 3）
+///
+/// schema 3 条目可能只含 `pure_luck_total`/`pure_luck_delta`（或同时带 `total`/`delta`），
+/// 这里统一补齐 `total`/`delta` 字段供下游复盘 HTML 无缝消费。
+fn parse_ai_luck_value(root: &serde_json::Value) -> Option<serde_json::Value> {
+    let arr = root.get("luck")?.as_array()?;
+    let normalized: Vec<serde_json::Value> = arr
+        .iter()
+        .map(|entry| {
+            let Some(obj) = entry.as_object() else {
+                return entry.clone();
+            };
+            let mut out = obj.clone();
+            if !out.contains_key("total")
+                && let Some(v) = obj.get("pure_luck_total")
+            {
+                out.insert("total".to_string(), v.clone());
+            }
+            if !out.contains_key("delta")
+                && let Some(v) = obj.get("pure_luck_delta")
+            {
+                out.insert("delta".to_string(), v.clone());
+            }
+            serde_json::Value::Object(out)
+        })
+        .collect();
+    Some(serde_json::Value::Array(normalized))
 }
 
 /// 从 zip 里只读一个条目（不扫描全部帧）
@@ -591,4 +620,44 @@ fn escape(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('\n', "<br>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_ai_luck_supports_schema_2_and_3() {
+        let s2 = serde_json::json!({
+            "schema": 2,
+            "luck": [
+                {"turn": 0, "total": 0.0, "delta": null},
+                {"turn": 1, "total": 120.5, "delta": 120.5}
+            ]
+        });
+        let parsed2 = parse_ai_luck_value(&s2).expect("schema 2");
+        let arr2 = parsed2.as_array().expect("array");
+        assert_eq!(arr2.len(), 2);
+        assert_eq!(arr2[1]["total"], 120.5);
+
+        let s3 = serde_json::json!({
+            "schema": 3,
+            "luck": [
+                {
+                    "turn": 12,
+                    "pure_luck_total": -340.0,
+                    "pure_luck_delta": -80.0,
+                    "skill_gain_total": 520.0,
+                    "p90_prob": 0.145
+                }
+            ]
+        });
+        let parsed3 = parse_ai_luck_value(&s3).expect("schema 3");
+        let arr3 = parsed3.as_array().expect("array");
+        assert_eq!(arr3.len(), 1);
+        assert_eq!(arr3[0]["total"], -340.0);
+        assert_eq!(arr3[0]["delta"], -80.0);
+        assert_eq!(arr3[0]["skill_gain_total"], 520.0);
+        assert_eq!(arr3[0]["p90_prob"], 0.145);
+    }
 }

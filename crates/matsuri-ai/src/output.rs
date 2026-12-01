@@ -9,6 +9,7 @@
 //! 候选打分表仍在 `candidate_scores` / `candidate_descriptions` 里（供小黑板显示），
 //! 由 `scenario_extra.score_source` 标明来源。
 
+use matsuri_core::luck::{LuckP90Snapshot, QuitStatus};
 use matsuri_core::{Action, MAX_TURN, MatsuriGame, MatsuriView, SearchSummary};
 use serde_json::{Value, json};
 use umaai::DecisionRecord;
@@ -62,6 +63,8 @@ pub struct OnlineTurnOutput {
     pub candidate_scores: Vec<(usize, f64)>,
     /// 本次搜索的完整摘要（搜索档；含终局五维 / PT / 分辨率；手写档为 `None`）
     pub summary: Option<SearchSummary>,
+    /// 本帧零漂移运气与 P90 早期重开快照（搜索档 `Train`/`Advice` 决策产出；手写档 / 跳过帧为 `None`）
+    pub luck_p90: Option<LuckP90Snapshot>,
 }
 
 impl OnlineTurnOutput {
@@ -122,6 +125,39 @@ impl OnlineTurnOutput {
                             json!(summary.baseline_stdev.round() as i64),
                         );
                         map.insert("expected_rank".to_string(), json!(summary.expected_rank));
+                    }
+                    // 零漂移运气与 P90 早期重开字段（新口径，与旧 expected_* 并存保持向后兼容）
+                    if let Some(snap) = &self.luck_p90 {
+                        let quit_str = match snap.quit_status {
+                            QuitStatus::Ok => "ok",
+                            QuitStatus::Warn { .. } => "warn",
+                            QuitStatus::Quit { .. } => "quit",
+                        };
+                        map.insert(
+                            "pure_luck_total".to_string(),
+                            json!(snap.total_luck.round() as i64),
+                        );
+                        map.insert(
+                            "pure_luck_delta".to_string(),
+                            json!(snap.delta_luck.map(|d| d.round() as i64)),
+                        );
+                        map.insert(
+                            "skill_gain_total".to_string(),
+                            json!(snap.total_skill.round() as i64),
+                        );
+                        map.insert(
+                            "luck_z".to_string(),
+                            json!((snap.luck_z * 1000.0).round() / 1000.0),
+                        );
+                        map.insert(
+                            "p90_prob".to_string(),
+                            json!((snap.p90_prob * 10000.0).round() / 10000.0),
+                        );
+                        map.insert(
+                            "p90_z".to_string(),
+                            json!((snap.p90_z * 1000.0).round() / 1000.0),
+                        );
+                        map.insert("quit_status".to_string(), json!(quit_str));
                     }
                 }
                 json!({
@@ -345,5 +381,67 @@ mod tests {
         let s = projected_summary(&sample(82140.0, &raw_rank), 0, 100);
         assert_eq!(s.expected_score, 89840.0);
         assert_eq!(s.expected_rank, shifted_rank);
+    }
+
+    #[test]
+    fn json_payload_includes_luck_p90_fields() {
+        let game = matsuri_core::testing::sample_game();
+        let view = game.view();
+        let record = DecisionRecord {
+            kind: "train".to_string(),
+            action_index: 0,
+            action_desc: "速".to_string(),
+            candidates: vec![umaai::decision::Candidate {
+                description: "速".to_string(),
+                score: Some(85000.0),
+                n: 2048,
+            }],
+            luck: None,
+            extra: None,
+        };
+        let snap = LuckP90Snapshot {
+            delta_luck: Some(-120.4),
+            total_luck: -450.6,
+            delta_skill: Some(80.0),
+            total_skill: 620.2,
+            total_regret: 0.0,
+            luck_z: -0.8754,
+            p90_prob: 0.04213,
+            p90_z: 1.7265,
+            sigma_rem: 1100.0,
+            mid_entry: false,
+            quit_status: QuitStatus::Warn { streak: 1 },
+        };
+        let out = OnlineTurnOutput {
+            turn: 20,
+            epoch: 6344,
+            scenario: "matsuri".to_string(),
+            frame_digest: 1,
+            story_id: None,
+            story_options: Vec::new(),
+            kind: TurnKind::Decision,
+            record: Some(record),
+            skip_reason: None,
+            notes: Vec::new(),
+            view,
+            search_backed: true,
+            verify: None,
+            game,
+            actions: Vec::new(),
+            candidate_scores: Vec::new(),
+            summary: Some(sample(85000.0, "LG9")),
+            luck_p90: Some(snap),
+        };
+        let payload = out.json_payload();
+        let extra = &payload["scenario_extra"];
+        assert_eq!(extra["expected_score"], 85000);
+        assert_eq!(extra["expected_rank"], "LG9");
+        assert_eq!(extra["pure_luck_total"], -451);
+        assert_eq!(extra["pure_luck_delta"], -120);
+        assert_eq!(extra["skill_gain_total"], 620);
+        assert_eq!(extra["luck_z"], -0.875);
+        assert_eq!(extra["p90_prob"], 0.0421);
+        assert_eq!(extra["p90_z"], 1.727);
+        assert_eq!(extra["quit_status"], "warn");
     }
 }
