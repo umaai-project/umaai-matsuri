@@ -8990,6 +8990,44 @@
     ],
     "star": 5
   },
+  "111102": {
+    "bonusData": [],
+    "fiveStatusBonus": [
+      0,
+      8,
+      0,
+      8,
+      14
+    ],
+    "fiveStatusInitial": [
+      118,
+      95,
+      121,
+      95,
+      121
+    ],
+    "freeRaces": [
+      {
+        "startTurn": 12,
+        "endTurn": 26,
+        "count": 1
+      }
+    ],
+    "gameId": 111102,
+    "name": "[与梦同飞]空中救世主",
+    "preferRaces": [],
+    "preferReds": [],
+    "races": [
+      11,
+      30,
+      33,
+      43,
+      44,
+      56,
+      68
+    ],
+    "star": 5
+  },
   "111201": {
     "bonusData": [],
     "fiveStatusBonus": [
@@ -9452,6 +9490,47 @@
     ],
     "gameId": 112101,
     "name": "[Chevalier fidèle]多旺达",
+    "preferRaces": [],
+    "preferReds": [],
+    "races": [
+      11,
+      32,
+      40,
+      41,
+      45,
+      53,
+      58,
+      65,
+      69
+    ],
+    "raceNote": "第二年参加短距锦标",
+    "star": 5
+  },
+  "112102": {
+    "bonusData": [],
+    "fiveStatusBonus": [
+      10,
+      0,
+      10,
+      10,
+      0
+    ],
+    "fiveStatusInitial": [
+      115,
+      93,
+      124,
+      118,
+      100
+    ],
+    "freeRaces": [
+      {
+        "startTurn": 12,
+        "endTurn": 22,
+        "count": 1
+      }
+    ],
+    "gameId": 112102,
+    "name": "[神圣之饰]多旺达",
     "preferRaces": [],
     "preferReds": [],
     "races": [
