@@ -30,6 +30,7 @@
 //! - [`online`]：路由、决策记录构造、`--verify-training` 验算
 //! - [`output`]：输出 DTO 与 JSON 行（10 字段，沿用旧 schema）
 
+pub mod actual_action;
 pub mod final_score;
 pub mod frame;
 pub mod online;
@@ -37,6 +38,7 @@ pub mod output;
 pub mod session;
 pub mod urafile;
 
+pub use actual_action::{ActionMatch, ActionMatchKind, PendingDecision};
 pub use final_score::parse_final_score;
 pub use frame::{MATSURI_SCENARIO_ID, ParsedFrame, TrainingFrame};
 pub use online::Route;

@@ -1,0 +1,819 @@
+//! 玩家实际动作回推器（纯账本差分 + 模拟器预览最近邻，严格遵守 G13）
+//!
+//! 在线模式下，本回合决策给出建议后，下一帧才会落盘玩家真实执行后的局面。
+//! 本模块把「本回合决策点快照 + 下一帧账本」收口为单一确定性回推入口：
+//!
+//! 1. **教诲分配（`Advice`）**：直接比对下一帧 `festa.acts[0..5].advice_id`；
+//! 2. **主训练回合（`Train`）**：按确定性账本分层优先匹配（`Race` → `FriendOuting`
+//!    → `Clinic` → `ActTrain` 升级/满槽重置 → `Train` 训练次数 +1），再对合宿期 /
+//!    休息 / 普通出行 / 训练失败等情况走**模拟器自身预览**最近邻匹配；
+//! 3. **安全兜底**：无法清晰区分时回落 `FallbackChosen`（AI 推荐动作），绝不崩溃。
+//!
+//! 严格遵守 **G13**：绝不读取 `ParsedFrame::training`（`baseGame.training`）。
+
+use matsuri_core::game::festa::{ACT_COUNT, FestaState};
+use matsuri_core::game::{Action, MatsuriGame};
+use matsuri_core::luck::{ActualChoiceInput, DecisionSurface};
+use matsuri_core::search::SearchSummary;
+
+use crate::frame::ParsedFrame;
+
+/// 预览最近邻匹配的绝对距离上限（超出则视为噪声过大，回落 `FallbackChosen`）
+const MAX_INFER_DIST: f64 = 180.0;
+/// 预览最近邻与次优候选的最小分离比例（`best <= runner_up * RATIO`）
+const MIN_SEPARATION_RATIO: f64 = 0.72;
+/// 预览最近邻与次优候选的最小绝对间隔
+const MIN_SEPARATION_MARGIN: f64 = 18.0;
+
+/// 实际动作回推的命中来源
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionMatchKind {
+    /// 确定性账本字段精确命中（比赛史 / 友人出行 / 医务室 / 演目升级或清槽 / 训练计数 / 教诲槽）
+    ExactLedger,
+    /// 由模拟器自身预览增量做最近邻推断（合宿期 / 休息 / 普通出行等）
+    InferredPreview,
+    /// 帧信息不足或候选歧义，安全回落到 AI 推荐动作
+    FallbackChosen,
+}
+
+/// 实际动作回推结果
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionMatch {
+    /// 命中动作在 `PendingDecision` 候选列表中的下标
+    pub index: usize,
+    /// 命中来源
+    pub kind: ActionMatchKind,
+}
+
+/// 从帧提取的紧凑账本快照（绝不读取 `ParsedFrame::training`）
+#[derive(Debug, Clone)]
+struct FrameLedgerSnapshot {
+    five_status: [i32; 5],
+    five_status_limit: [i32; 5],
+    skill_pt: i32,
+    vital: i32,
+    max_vital: i32,
+    motivation: i32,
+    is_ill: bool,
+    race_history: Vec<i32>,
+    friend_outgoing_used: i32,
+    train_level_count: [i32; 5],
+    acts_level: [i32; ACT_COUNT],
+    acts_gauge: [i32; ACT_COUNT],
+    acts_advice: [i32; ACT_COUNT],
+    is_camp: bool,
+}
+
+impl FrameLedgerSnapshot {
+    fn from_frame(frame: &ParsedFrame) -> Self {
+        let mut acts_level = [0; ACT_COUNT];
+        let mut acts_gauge = [0; ACT_COUNT];
+        let mut acts_advice = [0; ACT_COUNT];
+        extract_acts(
+            &frame.festa,
+            &mut acts_level,
+            &mut acts_gauge,
+            &mut acts_advice,
+        );
+        Self {
+            five_status: frame.status.five_status,
+            five_status_limit: frame.status.five_status_limit,
+            skill_pt: frame.status.skill_pt,
+            vital: frame.status.vital,
+            max_vital: frame.status.max_vital,
+            motivation: frame.status.motivation,
+            is_ill: frame.status.is_ill,
+            race_history: frame.status.race_history.clone(),
+            friend_outgoing_used: frame.status.friend_outgoing_used,
+            train_level_count: frame.status.train_level_count,
+            acts_level,
+            acts_gauge,
+            acts_advice,
+            is_camp: frame.festa.camp_remain.is_some_and(|r| r > 0),
+        }
+    }
+}
+
+/// 按 `act_type`（1..=5）提取 5 条演目的等级 / 槽 / 教诲 ID，避免数组顺序漂移
+fn extract_acts(
+    festa: &FestaState,
+    levels: &mut [i32; ACT_COUNT],
+    gauges: &mut [i32; ACT_COUNT],
+    advices: &mut [i32; ACT_COUNT],
+) {
+    for act in &festa.acts {
+        if (1..=ACT_COUNT as i32).contains(&act.act_type) {
+            let idx = (act.act_type - 1) as usize;
+            levels[idx] = act.level;
+            gauges[idx] = act.gauge;
+            advices[idx] = act.advice_id;
+        }
+    }
+}
+
+/// 模拟器自身预测的单动作增量（仅基于 `MatsuriGame`，不读帧训练预览）
+#[derive(Debug, Clone, Copy)]
+struct SimGainPreview {
+    five_delta: [i32; 5],
+    pt_delta: i32,
+    vital_delta: i32,
+    motivation_delta: i32,
+    gauge_delta: [i32; ACT_COUNT],
+}
+
+impl SimGainPreview {
+    fn of(game: &MatsuriGame, pre: &FrameLedgerSnapshot, action: &Action) -> Option<Self> {
+        let res = game.preview_action_resources(action);
+        match action {
+            Action::Train(idx) => {
+                let preview = game.preview_training(usize::from(*idx), false).ok()?;
+                Some(Self::from_training_preview(
+                    pre,
+                    &preview.value,
+                    res.gauge_delta,
+                ))
+            }
+            Action::ActTrain(idx) => {
+                let preview = game.preview_training(usize::from(*idx), true).ok()?;
+                Some(Self::from_training_preview(
+                    pre,
+                    &preview.value,
+                    res.gauge_delta,
+                ))
+            }
+            Action::Rest => {
+                let vital_delta = (pre.vital + 50).min(pre.max_vital) - pre.vital;
+                Some(Self {
+                    five_delta: [0; 5],
+                    pt_delta: 0,
+                    vital_delta,
+                    motivation_delta: 0,
+                    gauge_delta: res.gauge_delta,
+                })
+            }
+            Action::NormalOuting => {
+                let vital_delta = (pre.vital + 10).min(pre.max_vital) - pre.vital;
+                let motivation_delta = (pre.motivation + 1).min(5) - pre.motivation;
+                Some(Self {
+                    five_delta: [0; 5],
+                    pt_delta: 0,
+                    vital_delta,
+                    motivation_delta,
+                    gauge_delta: res.gauge_delta,
+                })
+            }
+            Action::Clinic => {
+                let vital_delta = (pre.vital + 20).min(pre.max_vital) - pre.vital;
+                Some(Self {
+                    five_delta: [0; 5],
+                    pt_delta: 0,
+                    vital_delta,
+                    motivation_delta: 0,
+                    gauge_delta: res.gauge_delta,
+                })
+            }
+            Action::Race | Action::FriendOuting | Action::AssignAdvice(_) => None,
+        }
+    }
+
+    fn from_training_preview(
+        pre: &FrameLedgerSnapshot,
+        value: &umaai_core::gamedata::ActionValue,
+        gauge_delta: [i32; ACT_COUNT],
+    ) -> Self {
+        let mut five_delta = [0; 5];
+        for i in 0..5 {
+            let cap = (pre.five_status_limit[i] - pre.five_status[i]).max(0);
+            five_delta[i] = value.status_pt[i].min(cap);
+        }
+        let vital_delta = (pre.vital + value.vital).clamp(0, pre.max_vital) - pre.vital;
+        let motivation_delta = (pre.motivation + value.motivation).clamp(1, 5) - pre.motivation;
+        Self {
+            five_delta,
+            pt_delta: value.status_pt[5],
+            vital_delta,
+            motivation_delta,
+            gauge_delta,
+        }
+    }
+}
+
+/// 挂起的在线决策点：持有动作列表、官方估值向量、前置账本快照与模拟器预览
+#[derive(Debug, Clone)]
+pub struct PendingDecision {
+    turn: i32,
+    surface: DecisionSurface,
+    chosen_index: usize,
+    hand_index: usize,
+    official_q: Vec<f64>,
+    unbiased_chosen_official: Option<f64>,
+    actions: Vec<Action>,
+    pre: FrameLedgerSnapshot,
+    previews: Vec<Option<SimGainPreview>>,
+}
+
+impl PendingDecision {
+    /// 由当前决策局面、帧、决策面、候选动作与搜索摘要构造挂起决策点
+    #[must_use]
+    pub fn from_decision(
+        game: &MatsuriGame,
+        frame: &ParsedFrame,
+        surface: DecisionSurface,
+        actions: &[Action],
+        summary: &SearchSummary,
+    ) -> Self {
+        let mut pre = FrameLedgerSnapshot::from_frame(frame);
+        // T2 首轮教诲窗口帧内 acts[].advice_id 尚为 0，由已还原局面补齐初始基础槽 [101..=501]
+        if pre.acts_advice.iter().all(|&id| id == 0) {
+            pre.acts_advice = game.advice_slots();
+        }
+        let mut official_q = vec![summary.expected_score; actions.len()];
+        for cand in &summary.candidates {
+            if let Some(slot) = official_q.get_mut(cand.index) {
+                *slot = cand.official_score;
+            }
+        }
+        let previews = if surface == DecisionSurface::Train {
+            actions
+                .iter()
+                .map(|action| SimGainPreview::of(game, &pre, action))
+                .collect()
+        } else {
+            vec![None; actions.len()]
+        };
+        Self {
+            turn: frame.status.turn,
+            surface,
+            chosen_index: summary.chosen,
+            hand_index: summary.hand_index,
+            official_q,
+            unbiased_chosen_official: summary.chosen_unbiased_official_score,
+            actions: actions.to_vec(),
+            pre,
+            previews,
+        }
+    }
+
+    /// 决策发生回合
+    #[must_use]
+    pub fn turn(&self) -> i32 {
+        self.turn
+    }
+
+    /// 决策所属界面
+    #[must_use]
+    pub fn surface(&self) -> DecisionSurface {
+        self.surface
+    }
+
+    /// AI 推荐动作下标
+    #[must_use]
+    pub fn chosen_index(&self) -> usize {
+        self.chosen_index
+    }
+
+    /// 确定性手写基策动作下标
+    #[must_use]
+    pub fn hand_index(&self) -> usize {
+        self.hand_index
+    }
+
+    /// 根据下一帧账本回推玩家实际执行的动作
+    #[must_use]
+    pub fn resolve_actual(&self, next_frame: &ParsedFrame) -> ActionMatch {
+        match self.surface {
+            DecisionSurface::Advice => self.resolve_advice(next_frame),
+            DecisionSurface::Train => self.resolve_train(next_frame),
+            DecisionSurface::Event => ActionMatch {
+                index: self.chosen_index,
+                kind: ActionMatchKind::FallbackChosen,
+            },
+        }
+    }
+
+    /// 将回推得到的实际动作映射为 [`ActualChoiceInput`]
+    ///
+    /// 仅当 `matched.index == self.chosen_index` 时透传 `unbiased_chosen_official`，
+    /// 保证跟随 AI 推荐时零幽灵遗憾，而玩家偏离推荐时保持同估计器口径计算遗憾。
+    #[must_use]
+    pub fn to_actual_choice_input(&self, matched: ActionMatch) -> Option<ActualChoiceInput> {
+        let hand_official_score = *self.official_q.get(self.hand_index)?;
+        let actual_official_score = *self.official_q.get(matched.index)?;
+        let best_official_score = self
+            .official_q
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        if !best_official_score.is_finite() {
+            return None;
+        }
+        let unbiased_actual_official_score = if matched.index == self.chosen_index {
+            self.unbiased_chosen_official
+        } else {
+            None
+        };
+        Some(ActualChoiceInput {
+            hand_official_score,
+            best_official_score,
+            actual_official_score,
+            unbiased_actual_official_score,
+        })
+    }
+
+    fn resolve_advice(&self, next_frame: &ParsedFrame) -> ActionMatch {
+        let mut next_levels = [0; ACT_COUNT];
+        let mut next_gauges = [0; ACT_COUNT];
+        let mut next_advices = [0; ACT_COUNT];
+        extract_acts(
+            &next_frame.festa,
+            &mut next_levels,
+            &mut next_gauges,
+            &mut next_advices,
+        );
+        if next_advices.iter().all(|&id| id == 0) {
+            return self.fallback();
+        }
+        let mut next_fusions = [0; ACT_COUNT];
+        for act in &next_frame.festa.acts {
+            if (1..=ACT_COUNT as i32).contains(&act.act_type) {
+                next_fusions[(act.act_type - 1) as usize] = act.fusion_id;
+            }
+        }
+        let mut matched: Option<usize> = None;
+        for (idx, action) in self.actions.iter().enumerate() {
+            let Action::AssignAdvice(assign) = action else {
+                continue;
+            };
+            let ok = assign.slots().iter().enumerate().all(|(dst, &src)| {
+                if src >= ACT_COUNT {
+                    return false;
+                }
+                let prev_id = self.pre.acts_advice[src];
+                next_advices[dst] == prev_id
+                    || (next_fusions[dst] != 0 && next_fusions[dst] == prev_id)
+            });
+            if ok {
+                if matched.is_some() {
+                    return self.fallback();
+                }
+                matched = Some(idx);
+            }
+        }
+        match matched {
+            Some(index) => ActionMatch {
+                index,
+                kind: ActionMatchKind::ExactLedger,
+            },
+            None => self.fallback(),
+        }
+    }
+
+    fn resolve_train(&self, next_frame: &ParsedFrame) -> ActionMatch {
+        let next = FrameLedgerSnapshot::from_frame(next_frame);
+
+        // 1. 比赛：race_history 增长或新增本回合记录
+        let race_added = next.race_history.len() > self.pre.race_history.len()
+            || (next.race_history.contains(&self.turn)
+                && !self.pre.race_history.contains(&self.turn));
+        if race_added && let Some(index) = self.find_action(|a| matches!(a, Action::Race)) {
+            return ActionMatch {
+                index,
+                kind: ActionMatchKind::ExactLedger,
+            };
+        }
+
+        // 2. 友人出行：friend_outgoing_used 递增
+        if next.friend_outgoing_used > self.pre.friend_outgoing_used
+            && let Some(index) = self.find_action(|a| matches!(a, Action::FriendOuting))
+        {
+            return ActionMatch {
+                index,
+                kind: ActionMatchKind::ExactLedger,
+            };
+        }
+
+        // 预先检查演目稽古与普通训练的确定性计数变化
+        let act_hits: Vec<usize> = (0..ACT_COUNT)
+            .filter(|&i| {
+                next.acts_level[i] > self.pre.acts_level[i]
+                    || (self.pre.acts_gauge[i] >= 5 && next.acts_gauge[i] < self.pre.acts_gauge[i])
+            })
+            .collect();
+        let train_hits: Vec<usize> = (0..5)
+            .filter(|&i| next.train_level_count[i] - self.pre.train_level_count[i] == 1)
+            .collect();
+
+        // 3. 医务室：生病痊愈且未发生训练 / 稽古
+        if self.pre.is_ill
+            && !next.is_ill
+            && act_hits.is_empty()
+            && train_hits.is_empty()
+            && let Some(index) = self.find_action(|a| matches!(a, Action::Clinic))
+        {
+            return ActionMatch {
+                index,
+                kind: ActionMatchKind::ExactLedger,
+            };
+        }
+
+        // 4. 演目稽古：唯一演目 Lv+1 或满槽清零（友人出行已由步骤 2 排除）
+        if act_hits.len() == 1
+            && let Some(index) = self.find_action(
+                |a| matches!(a, Action::ActTrain(slot) if usize::from(*slot) == act_hits[0]),
+            )
+        {
+            return ActionMatch {
+                index,
+                kind: ActionMatchKind::ExactLedger,
+            };
+        }
+
+        // 5. 普通训练：唯一训练位 train_level_count +1
+        if train_hits.len() == 1
+            && let Some(index) = self.find_action(
+                |a| matches!(a, Action::Train(slot) if usize::from(*slot) == train_hits[0]),
+            )
+        {
+            return ActionMatch {
+                index,
+                kind: ActionMatchKind::ExactLedger,
+            };
+        }
+
+        // 6. 模拟器预览最近邻推断（覆盖合宿期、休息 vs 普通出行、训练失败等）
+        if let Some(index) = self.infer_by_preview(&next) {
+            return ActionMatch {
+                index,
+                kind: ActionMatchKind::InferredPreview,
+            };
+        }
+
+        self.fallback()
+    }
+
+    fn infer_by_preview(&self, next: &FrameLedgerSnapshot) -> Option<usize> {
+        let mut obs_five = [0; 5];
+        for i in 0..5 {
+            obs_five[i] = next.five_status[i] - self.pre.five_status[i];
+        }
+        let obs_pt = next.skill_pt - self.pre.skill_pt;
+        let obs_vital = next.vital - self.pre.vital;
+        let obs_motiv = next.motivation - self.pre.motivation;
+        let mut obs_gauge = [0; ACT_COUNT];
+        for i in 0..ACT_COUNT {
+            obs_gauge[i] = next.acts_gauge[i] - self.pre.acts_gauge[i];
+        }
+
+        let mut scored: Vec<(usize, f64)> = Vec::new();
+        for (idx, (action, preview_opt)) in
+            self.actions.iter().zip(self.previews.iter()).enumerate()
+        {
+            let Some(preview) = preview_opt else {
+                continue;
+            };
+            // 非合宿期若没有生病，排除医务室
+            if matches!(action, Action::Clinic) && !self.pre.is_ill {
+                continue;
+            }
+            // 非合宿期且无任何五维/PT 增长时，优先匹配 Rest / NormalOuting；
+            // 统一使用加权 L1 距离比较五维 + PT + 体力 + 干劲 + 演目槽
+            let five_err: f64 = (0..5)
+                .map(|i| f64::from((obs_five[i] - preview.five_delta[i]).abs()))
+                .sum();
+            let pt_err = f64::from((obs_pt - preview.pt_delta).abs()) * 0.5;
+            let vital_err = f64::from((obs_vital - preview.vital_delta).abs()) * 0.8;
+            let motiv_err = f64::from((obs_motiv - preview.motivation_delta).abs()) * 25.0;
+            let gauge_err: f64 = if self.pre.is_camp {
+                0.0
+            } else {
+                (0..ACT_COUNT)
+                    .map(|i| f64::from((obs_gauge[i] - preview.gauge_delta[i]).abs()) * 12.0)
+                    .sum()
+            };
+            let dist = five_err + pt_err + vital_err + motiv_err + gauge_err;
+            scored.push((idx, dist));
+        }
+
+        scored.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (best_idx, best_dist) = *scored.first()?;
+        if best_dist > MAX_INFER_DIST {
+            return None;
+        }
+        if let Some(&(_, second_dist)) = scored.get(1) {
+            let separated = best_dist <= second_dist * MIN_SEPARATION_RATIO
+                || (second_dist - best_dist) >= MIN_SEPARATION_MARGIN;
+            if !separated {
+                return None;
+            }
+        }
+        Some(best_idx)
+    }
+
+    fn find_action(&self, pred: impl Fn(&Action) -> bool) -> Option<usize> {
+        self.actions.iter().position(pred)
+    }
+
+    fn fallback(&self) -> ActionMatch {
+        ActionMatch {
+            index: self.chosen_index,
+            kind: ActionMatchKind::FallbackChosen,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use matsuri_core::game::advice::AdviceAssignment;
+    use matsuri_core::game::festa::FestaAct;
+    use matsuri_core::search::SearchCandidate;
+
+    fn base_frame(turn: i32) -> ParsedFrame {
+        let mut acts = Vec::new();
+        for i in 0..5 {
+            acts.push(FestaAct {
+                act_type: i + 1,
+                gauge: 2,
+                level: 3,
+                need_gauge: 5,
+                advice_id: (i + 1) * 100 + 1,
+                fusion_id: 0,
+                outing_gain_level: 0,
+            });
+        }
+        let mut frame = ParsedFrame {
+            status: umaai::BaseStatus::default(),
+            festa: FestaState {
+                acts,
+                ..FestaState::default()
+            },
+            training: std::collections::BTreeMap::new(),
+            digest: 0,
+            chara_effects: Vec::new(),
+            story_id: None,
+        };
+        frame.status.turn = turn;
+        frame.status.vital = 60;
+        frame.status.max_vital = 100;
+        frame.status.motivation = 3;
+        frame.status.five_status = [400, 300, 350, 280, 320];
+        frame.status.five_status_limit = [1800, 1600, 1600, 1500, 1500];
+        frame.status.skill_pt = 200;
+        frame
+    }
+
+    fn make_summary(
+        actions: &[Action],
+        chosen: usize,
+        hand: usize,
+        unbiased: Option<f64>,
+    ) -> SearchSummary {
+        let candidates = actions
+            .iter()
+            .enumerate()
+            .map(|(i, _)| SearchCandidate {
+                index: i,
+                description: format!("a{i}"),
+                score: 80_000.0 + i as f64 * 50.0,
+                stdev: 1000.0,
+                n: 64,
+                five: [0.0; 5],
+                pt: 0.0,
+                official_score: 80_000.0 + i as f64 * 50.0,
+                official_stdev: 1000.0,
+                career_failed_rate: 0.0,
+            })
+            .collect();
+        SearchSummary {
+            candidates,
+            chosen,
+            hand_index: hand,
+            chosen_unbiased_official_score: unbiased,
+            baseline: 80_000.0,
+            baseline_stdev: 1000.0,
+            expected_score: 80_000.0,
+            expected_rank: String::new(),
+        }
+    }
+
+    #[test]
+    fn advice_exact_slot_diff_matching() {
+        let game = matsuri_core::testing::sample_game();
+        let pre = base_frame(2);
+        let actions = vec![
+            Action::AssignAdvice(AdviceAssignment([0, 1, 2, 3, 4])),
+            Action::AssignAdvice(AdviceAssignment([4, 3, 2, 1, 0])),
+        ];
+        let summary = make_summary(&actions, 0, 0, Some(80_010.0));
+        let pending = PendingDecision::from_decision(
+            &game,
+            &pre,
+            DecisionSurface::Advice,
+            &actions,
+            &summary,
+        );
+
+        let mut next = base_frame(2);
+        let reversed = [501, 401, 301, 201, 101];
+        for (i, id) in reversed.into_iter().enumerate() {
+            next.festa.acts[i].advice_id = id;
+        }
+        let m = pending.resolve_actual(&next);
+        assert_eq!(
+            m,
+            ActionMatch {
+                index: 1,
+                kind: ActionMatchKind::ExactLedger
+            }
+        );
+    }
+
+    #[test]
+    fn exact_ledger_matches_race_friend_clinic_act_and_train() {
+        let game = matsuri_core::testing::sample_game();
+        let actions = vec![
+            Action::Train(0),
+            Action::Train(2),
+            Action::ActTrain(1),
+            Action::ActTrain(4),
+            Action::Rest,
+            Action::NormalOuting,
+            Action::FriendOuting,
+            Action::Clinic,
+            Action::Race,
+        ];
+        let summary = make_summary(&actions, 0, 0, Some(80_005.0));
+
+        // 1. Race
+        let pre = base_frame(20);
+        let pending =
+            PendingDecision::from_decision(&game, &pre, DecisionSurface::Train, &actions, &summary);
+        let mut next_race = base_frame(21);
+        next_race.status.race_history.push(20);
+        assert_eq!(
+            pending.resolve_actual(&next_race),
+            ActionMatch {
+                index: 8,
+                kind: ActionMatchKind::ExactLedger
+            }
+        );
+
+        // 2. FriendOuting
+        let mut next_friend = base_frame(21);
+        next_friend.status.friend_outgoing_used = 1;
+        next_friend.festa.acts[1].level = 4; // 友人出行也可能升演目等级，必须优先识别为友人出行
+        assert_eq!(
+            pending.resolve_actual(&next_friend),
+            ActionMatch {
+                index: 6,
+                kind: ActionMatchKind::ExactLedger
+            }
+        );
+
+        // 3. Clinic
+        let mut pre_ill = base_frame(20);
+        pre_ill.status.is_ill = true;
+        let pending_ill = PendingDecision::from_decision(
+            &game,
+            &pre_ill,
+            DecisionSurface::Train,
+            &actions,
+            &summary,
+        );
+        let mut next_cured = base_frame(21);
+        next_cured.status.is_ill = false;
+        assert_eq!(
+            pending_ill.resolve_actual(&next_cured),
+            ActionMatch {
+                index: 7,
+                kind: ActionMatchKind::ExactLedger
+            }
+        );
+
+        // 4a. ActTrain via level up
+        let mut next_act = base_frame(21);
+        next_act.festa.acts[1].level = 4;
+        next_act.festa.acts[1].gauge = 0;
+        assert_eq!(
+            pending.resolve_actual(&next_act),
+            ActionMatch {
+                index: 2,
+                kind: ActionMatchKind::ExactLedger
+            }
+        );
+
+        // 4b. ActTrain via Lv10 gauge reset (level stays 10, gauge 5 -> 0)
+        let mut pre_lv10 = base_frame(50);
+        pre_lv10.festa.acts[4].level = 10;
+        pre_lv10.festa.acts[4].gauge = 5;
+        let pending_lv10 = PendingDecision::from_decision(
+            &game,
+            &pre_lv10,
+            DecisionSurface::Train,
+            &actions,
+            &summary,
+        );
+        let mut next_lv10 = pre_lv10.clone();
+        next_lv10.status.turn = 51;
+        next_lv10.festa.acts[4].gauge = 0;
+        assert_eq!(
+            pending_lv10.resolve_actual(&next_lv10),
+            ActionMatch {
+                index: 3,
+                kind: ActionMatchKind::ExactLedger
+            }
+        );
+
+        // 5. Normal Train via train_level_count
+        let mut next_train = base_frame(21);
+        next_train.status.train_level_count[2] = 1;
+        assert_eq!(
+            pending.resolve_actual(&next_train),
+            ActionMatch {
+                index: 1,
+                kind: ActionMatchKind::ExactLedger
+            }
+        );
+    }
+
+    #[test]
+    fn preview_nearest_neighbor_matches_rest_outing_and_camp() {
+        let mut game = matsuri_core::testing::sample_game();
+        game.turn = 37;
+        game.base.distribution = vec![Vec::new(); 5];
+
+        let mut pre = base_frame(37);
+        pre.status.vital = 40;
+        pre.status.motivation = 3;
+        let actions = vec![Action::Rest, Action::NormalOuting];
+        let summary = make_summary(&actions, 0, 0, None);
+        let pending =
+            PendingDecision::from_decision(&game, &pre, DecisionSurface::Train, &actions, &summary);
+
+        // Rest: vital +50, motivation unchanged
+        let mut next_rest = pre.clone();
+        next_rest.status.turn = 38;
+        next_rest.status.vital = 90;
+        assert_eq!(
+            pending.resolve_actual(&next_rest),
+            ActionMatch {
+                index: 0,
+                kind: ActionMatchKind::InferredPreview
+            }
+        );
+
+        // NormalOuting: vital +10, motivation +1
+        let mut next_out = pre.clone();
+        next_out.status.turn = 38;
+        next_out.status.vital = 50;
+        next_out.status.motivation = 4;
+        assert_eq!(
+            pending.resolve_actual(&next_out),
+            ActionMatch {
+                index: 1,
+                kind: ActionMatchKind::InferredPreview
+            }
+        );
+
+        // Ambiguous huge noise -> safely falls back to FallbackChosen
+        let mut noisy = pre.clone();
+        noisy.status.turn = 38;
+        noisy.status.five_status = [999, 999, 999, 999, 999];
+        assert_eq!(
+            pending.resolve_actual(&noisy),
+            ActionMatch {
+                index: 0,
+                kind: ActionMatchKind::FallbackChosen
+            }
+        );
+    }
+
+    #[test]
+    fn to_actual_choice_input_only_passes_unbiased_when_chosen_matched() {
+        let game = matsuri_core::testing::sample_game();
+        let pre = base_frame(10);
+        let actions = vec![Action::Train(0), Action::Rest];
+        let summary = make_summary(&actions, 1, 0, Some(80_012.0));
+        let pending =
+            PendingDecision::from_decision(&game, &pre, DecisionSurface::Train, &actions, &summary);
+
+        // Matched AI chosen (index 1) -> unbiased passed
+        let chosen_in = pending
+            .to_actual_choice_input(ActionMatch {
+                index: 1,
+                kind: ActionMatchKind::ExactLedger,
+            })
+            .expect("valid");
+        assert_eq!(chosen_in.unbiased_actual_official_score, Some(80_012.0));
+
+        // Matched player deviation (index 0 != chosen 1) -> unbiased is None (same-estimator regret)
+        let dev_in = pending
+            .to_actual_choice_input(ActionMatch {
+                index: 0,
+                kind: ActionMatchKind::ExactLedger,
+            })
+            .expect("valid");
+        assert_eq!(dev_in.unbiased_actual_official_score, None);
+        assert!((dev_in.best_official_score - dev_in.actual_official_score - 50.0).abs() < 1e-9);
+    }
+}

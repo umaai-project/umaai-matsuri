@@ -9,7 +9,7 @@
 //!
 //! 1. `prev_levels`：上一帧的有效训练等级（`G12` 基准）；
 //! 2. `seen`：已处理帧的内容摘要（`G7` 幂等，同内容只决策一次）；
-//! 3. `luck_turn` / `luck_attach`：运气分只按回合推进一次（同回合重复决策复用快照）。
+//! 3. `luck_tracker` / `pending_decision`：零漂移 TD 残差运气与 P90 早期重开状态机（同 `(turn, surface)` 幂等复用）。
 //!
 //! 三者都按**局号**（`single_mode_chara_id`）隔离：换局自动清空。
 //!
@@ -25,17 +25,19 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use matsuri_core::game::advice::advice_display_name;
 use matsuri_core::game::restore::RestoreInput;
+use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker};
 use matsuri_core::{
     Action, DEFAULT_DECK, MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer,
     MatsuriTrainer, RolloutHealth, SearchSummary, Stage, deck_comp,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use umaai::{BaseParams, FrameOutcome, LuckAttach, LuckScorer};
+use umaai::{BaseParams, FrameOutcome};
 use umaai_core::{Array5, Array6, Data};
-use umasim::game::{Game, SupportCard, Trainer, UmaFlagsExt};
+use umasim::game::{Game, SupportCard, Trainer};
 use umasim::search::SearchConfig;
 
+use crate::actual_action::PendingDecision;
 use crate::final_score::parse_final_score;
 use crate::frame::ParsedFrame;
 use crate::online::{self, Route};
@@ -43,24 +45,6 @@ use crate::output::{FinalTurnOutput, OnlineTurnOutput, TurnKind, projected_summa
 
 /// 剧本友人（吾妻）首次点击事件 id（`BaseParams.friend_first_event`；0 = 未知则跳过判定）
 pub const FRIEND_FIRST_EVENT: i32 = 809052001;
-
-/// 本回合最优选择（selected）的官方口径期望分：chosen 候选分扣掉 PT 放大项
-fn selected_official(
-    summary: &SearchSummary,
-    game: &MatsuriGame,
-    pt_favor_rate: f64,
-) -> Option<f64> {
-    let chosen = summary
-        .candidates
-        .iter()
-        .find(|candidate| candidate.index == summary.chosen)?;
-    let data = Data::get().ok();
-    let pt_rate = data
-        .as_ref()
-        .map_or(2.0, |data| f64::from(data.consts.pt_score_rate));
-    let pt_factor = f64::from(game.uma().flags.pt_score_rate_factor());
-    Some(chosen.score - chosen.pt * pt_rate * pt_factor * (pt_favor_rate - 1.0))
-}
 
 /// 搜索摘要投到显示分口径：E 与档次都按投影值（终端 / JSON 共用同一份）
 fn display_summary(summary: Option<SearchSummary>, turn: i32, bonus: i32) -> Option<SearchSummary> {
@@ -107,10 +91,10 @@ impl TrainerChoice {
     fn build(kind: TrainerKind, config: &MatsuriConfig, search: &SearchConfig) -> Result<Self> {
         Ok(match kind {
             TrainerKind::Hand => Self::Hand(Box::new(MatsuriTrainer::new(config.clone()))),
-            TrainerKind::Search => Self::Search(Box::new(MatsuriSearchTrainer::new(
-                config.clone(),
-                search.clone(),
-            )?)),
+            TrainerKind::Search => Self::Search(Box::new(
+                MatsuriSearchTrainer::new(config.clone(), search.clone())?
+                    .with_unbiased_eval_n(256),
+            )),
         })
     }
 
@@ -159,14 +143,20 @@ pub struct OnlineSession {
     seen: HashSet<u64>,
     /// 上一帧有效训练等级（`G12` 基准）
     prev_levels: Option<Array5>,
-    /// 最近一次推进运气分的回合（同回合重复决策不再推进跟踪器）
-    luck_turn: Option<i32>,
-    /// 本回合的运气分快照（同上，重复决策时复用）
-    luck_attach: Option<LuckAttach>,
     /// 是否输出训练验算表
     verify: bool,
-    /// 运气分跟踪器（只在搜索档主行动决策上推进）
-    luck: LuckScorer,
+    /// 显示分投影每回合加成（来自 `ai_config.toml` `[record].luck_turn_bonus`）
+    display_bonus: i32,
+    /// 零漂移运气与 P90 早期重开状态机
+    luck_tracker: LuckTracker,
+    /// 上一次 `Train`/`Advice` 搜索挂起的决策点（下一帧用于回推玩家实际动作）
+    pending_decision: Option<PendingDecision>,
+    /// 最近一次零漂移运气快照（同 `(turn, surface)` 重复决策时幂等复用）
+    last_luck_p90: Option<LuckP90Snapshot>,
+    /// 最近一次推进零漂移状态机的 `(turn, surface)`
+    last_luck_p90_key: Option<(i32, DecisionSurface)>,
+    /// 最近一次推进零漂移状态机的回合（用于 `turn < last_turn` 读档回退保护）
+    last_luck_p90_turn: Option<i32>,
 }
 
 impl OnlineSession {
@@ -193,6 +183,8 @@ impl OnlineSession {
             .map_or(0, |card| card.data.chara_id);
         let kind = trainer;
         let trainer = TrainerChoice::build(kind, &matsuri_cfg, &cfg.search)?;
+        let luck_tracker = LuckTracker::new(matsuri_cfg.p90.clone())
+            .map_err(|msg| anyhow!("初始化 LuckTracker 失败: {msg}"))?;
         Ok(Self {
             data,
             config: matsuri_cfg,
@@ -207,10 +199,13 @@ impl OnlineSession {
             epoch: None,
             seen: HashSet::new(),
             prev_levels: None,
-            luck_turn: None,
-            luck_attach: None,
             verify,
-            luck: LuckScorer::new(cfg.record.luck_turn_bonus),
+            display_bonus: cfg.record.luck_turn_bonus,
+            luck_tracker,
+            pending_decision: None,
+            last_luck_p90: None,
+            last_luck_p90_key: None,
+            last_luck_p90_turn: None,
         })
     }
 
@@ -304,6 +299,7 @@ impl OnlineSession {
                 actions: Vec::new(),
                 candidate_scores: Vec::new(),
                 summary: None,
+                luck_p90: None,
             });
         }
 
@@ -334,6 +330,7 @@ impl OnlineSession {
                 actions: Vec::new(),
                 candidate_scores: Vec::new(),
                 summary: None,
+                luck_p90: None,
             },
             Route::Event => {
                 let event = online::pending_event(&game)
@@ -356,7 +353,7 @@ impl OnlineSession {
                     TrainerChoice::Search(trainer) => trainer.last_search(),
                     TrainerChoice::Hand(_) => None,
                 };
-                let summary = display_summary(summary, turn, self.luck.display_bonus());
+                let summary = display_summary(summary, turn, self.display_bonus);
                 let scores: Option<Vec<(usize, f64, u32)>> = summary.as_ref().map(|summary| {
                     summary
                         .candidates
@@ -384,6 +381,7 @@ impl OnlineSession {
                     actions: Vec::new(),
                     candidate_scores: Vec::new(),
                     summary,
+                    luck_p90: None,
                 }
             }
             Route::Advice(window) => {
@@ -408,6 +406,7 @@ impl OnlineSession {
                             actions: Vec::new(),
                             candidate_scores: Vec::new(),
                             summary: None,
+                            luck_p90: None,
                         });
                     }
                     game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
@@ -448,6 +447,7 @@ impl OnlineSession {
                         actions,
                         candidate_scores: Vec::new(),
                         summary: None,
+                        luck_p90: None,
                     });
                 }
                 let mut rng = StdRng::seed_from_u64(online::decision_seed(
@@ -464,11 +464,18 @@ impl OnlineSession {
                     self.trainer
                         .as_dyn()
                         .select_action(&search_game, &actions, &mut rng)?;
-                let summary = match &self.trainer {
+                let raw_summary = match &self.trainer {
                     TrainerChoice::Search(trainer) => trainer.last_search(),
                     TrainerChoice::Hand(_) => None,
                 };
-                let summary = display_summary(summary, turn, self.luck.display_bonus());
+                let luck_p90 = self.step_luck_p90(
+                    &game,
+                    &frame,
+                    DecisionSurface::Advice,
+                    &actions,
+                    raw_summary.as_ref(),
+                );
+                let summary = display_summary(raw_summary, turn, self.display_bonus);
                 let search_backed = summary.is_some();
                 let candidate_scores = summary.as_ref().map_or_else(Vec::new, |summary| {
                     summary
@@ -518,6 +525,7 @@ impl OnlineSession {
                     actions,
                     candidate_scores,
                     summary,
+                    luck_p90,
                 }
             }
             Route::Train => {
@@ -532,7 +540,7 @@ impl OnlineSession {
                     .select_action(&game, &actions, &mut rng)?;
                 // 手写档：解释与实际决策同源（`explain_action` 内部走同一个 `choose_action`）；
                 // 搜索档：把最近一次搜索的候选均分 / 样本数带进记录（fallback 时保持无分）
-                let (mut record, candidate_scores, search_backed, summary) = match &self.trainer {
+                let (record, candidate_scores, search_backed, summary) = match &self.trainer {
                     TrainerChoice::Hand(trainer) => {
                         let explain = trainer.explain_action(&game, &actions)?;
                         let scores = explain.candidates.clone();
@@ -583,33 +591,14 @@ impl OnlineSession {
                         ),
                     },
                 };
-                let summary = display_summary(summary, turn, self.luck.display_bonus());
-                // 运气分只统计搜索终局分，且只在主行动（训练 / 比赛）上推进；
-                // 同回合重复决策复用本回合快照，免得把基线抖动记进「本轮」
-                if search_backed {
-                    if self.luck_turn == Some(turn) {
-                        record.luck = self.luck_attach.clone();
-                    } else {
-                        let favor = self
-                            .config
-                            .search
-                            .pt_favor_rate
-                            .unwrap_or(self.config.deck.trainer.pt_favor_rate);
-                        let value = summary
-                            .as_ref()
-                            .and_then(|summary| selected_official(summary, &game, favor))
-                            .unwrap_or_else(|| record.baseline_score());
-                        self.luck.attach(
-                            &mut record,
-                            frame.epoch_key(),
-                            turn,
-                            value,
-                            &self.config.deck.luck,
-                        );
-                        self.luck_attach = record.luck.clone();
-                        self.luck_turn = Some(turn);
-                    }
-                }
+                let luck_p90 = self.step_luck_p90(
+                    &game,
+                    &frame,
+                    DecisionSurface::Train,
+                    &actions,
+                    summary.as_ref(),
+                );
+                let summary = display_summary(summary, turn, self.display_bonus);
                 OnlineTurnOutput {
                     turn,
                     epoch: frame.epoch_key(),
@@ -628,6 +617,7 @@ impl OnlineSession {
                     actions,
                     candidate_scores,
                     summary,
+                    luck_p90,
                 }
             }
         };
@@ -760,8 +750,92 @@ impl OnlineSession {
         self.epoch = Some(epoch);
         self.seen.clear();
         self.prev_levels = None;
-        self.luck_turn = None;
-        self.luck_attach = None;
+        self.reset_luck_p90();
+    }
+
+    /// 重置零漂移运气与 P90 早期重开状态机（换局或同局读档回退时调用）
+    fn reset_luck_p90(&mut self) {
+        self.luck_tracker.reset();
+        self.pending_decision = None;
+        self.last_luck_p90 = None;
+        self.last_luck_p90_key = None;
+        self.last_luck_p90_turn = None;
+    }
+
+    /// 推进在线零漂移运气与 P90 早期重开状态机（仅 `Train`/`Advice` 搜索帧进入）
+    ///
+    /// - 同局读档回退（`turn < last_luck_p90_turn`）自动清空状态，避免读档分数跳变污染运气；
+    /// - 同 `(turn, surface)` 重复决策幂等复用上次快照；
+    /// - 单动作强制回合（`summary == None`）不覆盖 `pending_decision`，自然跨回合桥接。
+    fn step_luck_p90(
+        &mut self,
+        game: &MatsuriGame,
+        frame: &ParsedFrame,
+        surface: DecisionSurface,
+        actions: &[Action],
+        raw_summary: Option<&SearchSummary>,
+    ) -> Option<LuckP90Snapshot> {
+        let summary = raw_summary?;
+        let turn = frame.status.turn;
+        if self.last_luck_p90_turn.is_some_and(|prev| turn < prev) {
+            self.reset_luck_p90();
+        }
+        if self.last_luck_p90_key == Some((turn, surface)) {
+            return self.last_luck_p90;
+        }
+        if let Some(pending) = self.pending_decision.take() {
+            let matched = pending.resolve_actual(frame);
+            if let Some(actual) = pending.to_actual_choice_input(matched) {
+                let _ = self.luck_tracker.record_actual(actual);
+            }
+        }
+        let chosen_cand = summary
+            .candidates
+            .iter()
+            .find(|c| c.index == summary.chosen);
+        let hand_cand = summary
+            .candidates
+            .iter()
+            .find(|c| c.index == summary.hand_index);
+        let hand_official_score = hand_cand.map_or(summary.expected_score, |c| c.official_score);
+        let raw_best = summary
+            .candidates
+            .iter()
+            .map(|c| c.official_score)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let best_official_score = if raw_best.is_finite() {
+            raw_best
+        } else {
+            summary.expected_score
+        };
+        let rollout_stdev = chosen_cand
+            .map(|c| c.official_stdev)
+            .filter(|sd| sd.is_finite() && *sd > 0.0)
+            .unwrap_or(summary.baseline_stdev);
+        let career_failed_rate = chosen_cand.map_or(0.0, |c| c.career_failed_rate);
+        // `festa.check_points` 语义（`festa.rs:102`）：1 = 成功（错失大成功），2 = 大成功，0 = 未结算
+        let missed_great_success = frame
+            .festa
+            .check_points
+            .as_ref()
+            .is_some_and(|cps| cps.iter().any(|cp| cp.result_type == 1));
+        let input = DecisionInput {
+            turn,
+            surface,
+            hand_official_score,
+            best_official_score,
+            rollout_stdev,
+            career_failed_rate,
+            missed_great_success,
+        };
+        let snap = self.luck_tracker.observe_decision(input).ok()?;
+        self.last_luck_p90 = Some(snap);
+        self.last_luck_p90_key = Some((turn, surface));
+        self.last_luck_p90_turn = Some(turn);
+        self.pending_decision = Some(PendingDecision::from_decision(
+            game, frame, surface, actions, summary,
+        ));
+        Some(snap)
     }
 
     /// 帧内卡组构成变化 → 重新选档并重建训练员（同构成直接返回）
@@ -1038,5 +1112,110 @@ mod tests {
             "报错要带上出问题的卡：{message}"
         );
         assert!(message.contains("更新"), "要给可执行的处置：{message}");
+    }
+
+    /// 零漂移状态机：跨强制赛桥接、读档回退重置（turn < last_turn）与中途介入降级
+    #[test]
+    fn luck_p90_resets_on_rollback_and_bridges_forced_turns() {
+        let data_root = data_dir();
+        ensure_data(&data_root).expect("静态数据");
+        let engine_cfg = umaai::Config::load_with_overlay_file(&data_root, ".").expect("engine");
+        let data = Arc::new(MatsuriData::load(&data_root).expect("data"));
+        let config = MatsuriConfig::load_with_overlay_file(&data_root, ".").expect("config");
+        let mut session = OnlineSession::new(&engine_cfg, data, config, TrainerKind::Hand, false)
+            .expect("session");
+        let game = matsuri_core::testing::sample_game();
+        let actions = vec![Action::Train(0), Action::Rest];
+
+        let mk_frame = |turn: i32, train0_cnt: i32| {
+            let mut f = ParsedFrame {
+                status: umaai::BaseStatus::default(),
+                festa: matsuri_core::game::festa::FestaState::default(),
+                training: std::collections::BTreeMap::new(),
+                digest: turn as u64,
+                chara_effects: Vec::new(),
+                story_id: None,
+            };
+            f.status.turn = turn;
+            f.status.train_level_count[0] = train0_cnt;
+            f
+        };
+        let mk_summary = |hand_q: f64, chosen_q: f64| SearchSummary {
+            candidates: vec![
+                matsuri_core::SearchCandidate {
+                    index: 0,
+                    description: "速".to_string(),
+                    score: chosen_q,
+                    stdev: 1200.0,
+                    n: 64,
+                    five: [0.0; 5],
+                    pt: 0.0,
+                    official_score: chosen_q,
+                    official_stdev: 1200.0,
+                    career_failed_rate: 0.0,
+                },
+                matsuri_core::SearchCandidate {
+                    index: 1,
+                    description: "休".to_string(),
+                    score: hand_q,
+                    stdev: 1200.0,
+                    n: 64,
+                    five: [0.0; 5],
+                    pt: 0.0,
+                    official_score: hand_q,
+                    official_stdev: 1200.0,
+                    career_failed_rate: 0.0,
+                },
+            ],
+            chosen: 0,
+            hand_index: 1,
+            chosen_unbiased_official_score: Some(chosen_q),
+            baseline: chosen_q,
+            baseline_stdev: 1200.0,
+            expected_score: chosen_q,
+            expected_rank: String::new(),
+        };
+
+        // 1. T0 首次观测 -> mid_entry = false
+        let f0 = mk_frame(0, 0);
+        let s0 = mk_summary(80_000.0, 80_100.0);
+        let snap0 = session
+            .step_luck_p90(&game, &f0, DecisionSurface::Train, &actions, Some(&s0))
+            .expect("t0");
+        assert!(!snap0.mid_entry);
+        assert_eq!(snap0.delta_luck, None);
+
+        // 2. T1 单动作强制回合（summary = None）-> 不覆盖 pending_decision
+        let f1 = mk_frame(1, 1);
+        assert!(
+            session
+                .step_luck_p90(&game, &f1, DecisionSurface::Train, &actions, None)
+                .is_none()
+        );
+
+        // 3. T2 观测：跨过 T1 桥接，delta_luck = 80_400 - 80_100 = +300
+        let f2 = mk_frame(2, 1);
+        let s2 = mk_summary(80_400.0, 80_500.0);
+        let snap2 = session
+            .step_luck_p90(&game, &f2, DecisionSurface::Train, &actions, Some(&s2))
+            .expect("t2");
+        assert_eq!(snap2.delta_luck, Some(300.0));
+        assert!((snap2.total_luck - 300.0).abs() < 1e-9);
+
+        // 4. 读档回退（T1 < T2）：重置状态机且因首回合 turn=1 > 0 标记 mid_entry = true
+        let f_back = mk_frame(1, 0);
+        let s_back = mk_summary(79_000.0, 79_000.0);
+        let snap_back = session
+            .step_luck_p90(
+                &game,
+                &f_back,
+                DecisionSurface::Train,
+                &actions,
+                Some(&s_back),
+            )
+            .expect("rollback");
+        assert!(snap_back.mid_entry, "回退至 T1>0 应按中途介入降级");
+        assert_eq!(snap_back.delta_luck, None, "读档回退不应把旧分差记为运气");
+        assert_eq!(snap_back.total_luck, 0.0);
     }
 }

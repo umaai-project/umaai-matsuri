@@ -13,6 +13,16 @@ use anyhow::Result;
 use matsuri_ai::{OnlineTurnOutput, TurnKind};
 use umasim::search::FlatSearchGame;
 
+/// 逐回合运气条目（schema 3：保留 `total`/`delta` 兼容别名并写入零漂移新字段）
+#[derive(Debug, Clone)]
+struct LuckTraceEntry {
+    turn: i32,
+    pure_luck_total: f64,
+    pure_luck_delta: Option<f64>,
+    skill_gain_total: Option<f64>,
+    p90_prob: Option<f64>,
+}
+
 /// 一局的 AI 侧状态（跨帧累积，换局重置）
 #[derive(Debug, Default)]
 pub struct AiTrace {
@@ -21,8 +31,8 @@ pub struct AiTrace {
     last_turn: Option<i32>,
     expected: Option<f64>,
     rank: Option<String>,
-    /// 逐回合运气（selected 口径）：(turn, 总运气, 本回合运气)
-    luck: Vec<(i32, f64, Option<f64>)>,
+    /// 逐回合运气轨迹（每回合保留最后一条）
+    luck: Vec<LuckTraceEntry>,
     written: bool,
 }
 
@@ -45,19 +55,31 @@ impl AiTrace {
             self.first_turn = Some(output.view.turn.turn);
         }
         self.last_turn = Some(output.view.turn.turn);
-        if let Some(luck) = output
-            .record
-            .as_ref()
-            .and_then(|record| record.luck.as_ref())
-        {
-            let entry = (
-                output.view.turn.turn,
-                luck.snapshot.total_luck_score,
-                luck.snapshot.last_turn_delta,
-            );
+        let luck_entry = if let Some(snap) = &output.luck_p90 {
+            Some(LuckTraceEntry {
+                turn: output.view.turn.turn,
+                pure_luck_total: snap.total_luck,
+                pure_luck_delta: snap.delta_luck,
+                skill_gain_total: Some(snap.total_skill),
+                p90_prob: Some(snap.p90_prob),
+            })
+        } else {
+            output
+                .record
+                .as_ref()
+                .and_then(|record| record.luck.as_ref())
+                .map(|luck| LuckTraceEntry {
+                    turn: output.view.turn.turn,
+                    pure_luck_total: luck.snapshot.total_luck_score,
+                    pure_luck_delta: luck.snapshot.last_turn_delta,
+                    skill_gain_total: None,
+                    p90_prob: None,
+                })
+        };
+        if let Some(entry) = luck_entry {
             // 同回合重复决策复用同一运气快照，只保留一条，避免数组里出现重复回合
             match self.luck.last_mut() {
-                Some(last) if last.0 == entry.0 => *last = entry,
+                Some(last) if last.turn == entry.turn => *last = entry,
                 _ => self.luck.push(entry),
             }
         }
@@ -82,7 +104,7 @@ impl AiTrace {
             matsuri_core::Qie::Qiezhe => "qiezhe",
         };
         let payload = serde_json::json!({
-            "schema": 2,
+            "schema": 3,
             "game": output.epoch,
             "turn": output.view.turn.turn,
             "firstTurn": self.first_turn,
@@ -99,11 +121,15 @@ impl AiTrace {
             "luck": self
                 .luck
                 .iter()
-                .map(|(turn, total, delta)| {
+                .map(|e| {
                     serde_json::json!({
-                        "turn": turn,
-                        "total": total,
-                        "delta": delta,
+                        "turn": e.turn,
+                        "total": e.pure_luck_total,
+                        "delta": e.pure_luck_delta,
+                        "pure_luck_total": e.pure_luck_total,
+                        "pure_luck_delta": e.pure_luck_delta,
+                        "skill_gain_total": e.skill_gain_total,
+                        "p90_prob": e.p90_prob,
                     })
                 })
                 .collect::<Vec<_>>(),

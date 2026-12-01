@@ -25,8 +25,9 @@ use matsuri_ai::{
     DeckProfile, FrameSource, OnlineSession, TrainerKind, TurnKind, connected_payload,
     error_payload, resolve_live_root,
 };
+use matsuri_core::luck::{LuckP90Snapshot, QuitReason, QuitStatus};
 use matsuri_core::{MatsuriConfig, MatsuriData, SearchCandidate};
-use umaai::{Config, FrameKind, LuckAttach};
+use umaai::{Config, FrameKind};
 use umaai_cli::render::term;
 use umaai_core::Data;
 
@@ -331,16 +332,16 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
     let Some(record) = &output.record else {
         return Ok(());
     };
-    if let Some(luck) = &record.luck {
-        // 搜索档额外带「期望 ± 单局 σ + 档次」；摘要已在在线层投到显示分口径
-        let expected = output.summary.as_ref().map(|summary| {
-            (
-                summary.expected_score,
-                summary.baseline_stdev,
-                summary.expected_rank.as_str(),
-            )
-        });
-        render_luck(stdout, output.turn, luck, expected, color)?;
+    let expected = output.summary.as_ref().map(|summary| {
+        (
+            summary.expected_score,
+            summary.baseline_stdev,
+            summary.expected_rank.as_str(),
+        )
+    });
+    if let Some(snap) = &output.luck_p90 {
+        let confirm = output.game.config.p90.confirm_turns;
+        render_luck_p90(stdout, output.turn, snap, confirm, expected, color)?;
     }
     if let Some(fusion) = record
         .extra
@@ -483,20 +484,16 @@ fn render_event_detail(
     Ok(())
 }
 
-/// 运气行：本局分 <0 红 / <500 黄 / <1500 绿 / ≥1500 亮绿；本轮亮青
-///
-/// `expected` = `(显示分口径期望分 E, 单局终局 σ, 档次名)`：三者取自在线层
-/// `output::projected_summary` 投好的 `SearchSummary`（E 与档次都按回合加成投影），
-/// 与「本局/本轮」同量纲；档次空串则不写，σ 取候选样本方差的合并值。
-/// 分数与档次亮青，σ 不着色。σ 为 0 / 无摘要时整段不显示（手写档、搜索 fallback 都走这里）。
-fn render_luck(
+/// 零漂移运气 + P90 早期重开三态提示行
+fn render_luck_p90(
     stdout: &mut impl Write,
     turn: i32,
-    luck: &LuckAttach,
+    snap: &LuckP90Snapshot,
+    confirm_turns: u8,
     expected: Option<(f64, f64, &str)>,
     color: bool,
 ) -> Result<()> {
-    let total = luck.snapshot.total_luck_score.round() as i64;
+    let total = snap.total_luck.round() as i64;
     let total_code = if total < 0 {
         "31"
     } else if total < 500 {
@@ -506,10 +503,39 @@ fn render_luck(
     } else {
         "92"
     };
-    let delta = luck
-        .snapshot
-        .last_turn_delta
-        .map_or_else(|| "--".to_string(), |d| format!("{:+.0}", d));
+    let delta = snap
+        .delta_luck
+        .map_or_else(|| "--".to_string(), |d| format!("{d:+.0}"));
+    let skill = snap.total_skill.round() as i64;
+    let p90_part = if snap.mid_entry {
+        "P90需从T0开启".to_string()
+    } else {
+        format!("P90 {:.1}%", snap.p90_prob * 100.0)
+    };
+    let status_part = match snap.quit_status {
+        QuitStatus::Ok => String::new(),
+        QuitStatus::Warn { streak } => format!(
+            " {}",
+            paint(
+                &format!("[预警 {streak}/{confirm_turns}]"),
+                Some("33"),
+                color
+            )
+        ),
+        QuitStatus::Quit { reason } => {
+            let detail = match reason {
+                QuitReason::HardFreeRaceFailed => "自选赛必败".to_string(),
+                QuitReason::HardCheckPointMissed { turn } => format!("T{turn}错失大成功"),
+                QuitReason::LowP90Probability { streak } => {
+                    format!("P90过低({streak}/{confirm_turns})")
+                }
+            };
+            format!(
+                " {}",
+                paint(&format!("[建议退出：{detail}]"), Some("93;41"), color)
+            )
+        }
+    };
     let expected = expected
         .filter(|(_, stdev, _)| *stdev > 0.0)
         .map(|(score, stdev, rank)| {
@@ -524,10 +550,15 @@ fn render_luck(
         .unwrap_or_default();
     writeln!(
         stdout,
-        "[回合 {} 运气]本局：{}, 本轮: {}{expected}",
+        "[回合 {} 运气]纯运气：{} (Z={:+.2}), 本轮: {}, 技巧: {:+}, {}{}{}",
         turn,
         paint(&format!("{total:+}"), Some(total_code), color),
-        paint(&delta, Some("96"), color)
+        snap.luck_z,
+        paint(&delta, Some("96"), color),
+        skill,
+        p90_part,
+        expected,
+        status_part,
     )?;
     Ok(())
 }
@@ -642,9 +673,7 @@ fn render_verify(report: &matsuri_ai::TrainingReport) -> String {
 
 #[cfg(test)]
 mod tests {
-    use umaai::{LuckAttach, LuckScoreSnapshot};
-
-    use super::{DeckProfile, TurnKind, candidate_color, deck_line, render_luck, render_notes};
+    use super::{DeckProfile, TurnKind, candidate_color, deck_line, render_notes};
 
     /// 生效档行：构成按五类卡数连写；算不出时标「无法识别」
     #[test]
@@ -659,110 +688,6 @@ mod tests {
             name: "default".to_string(),
         };
         assert_eq!(deck_line(&unknown), "卡组 无法识别 → 档 default");
-    }
-
-    /// 单一快照（终局显示分口径）：`delta` 为本轮运气
-    fn luck(total: f64, delta: Option<f64>) -> LuckAttach {
-        LuckAttach {
-            snapshot: LuckScoreSnapshot {
-                initial_terminal_baseline: 50_000.0,
-                current_terminal_baseline: 50_000.0 + total,
-                total_luck_score: total,
-                last_turn_delta: delta,
-            },
-            action_luck: Vec::new(),
-        }
-    }
-
-    /// 运气行：搜索档追加「期望 分数 （±σ，档次）」；无摘要 / σ=0 时不追加
-    #[test]
-    fn render_luck_appends_expected_score() {
-        let mut out = Vec::new();
-        render_luck(
-            &mut out,
-            32,
-            &luck(150.0, Some(150.0)),
-            Some((82140.0, 3012.0, "LF")),
-            false,
-        )
-        .expect("渲染运气行");
-        assert_eq!(
-            String::from_utf8(out).expect("utf8"),
-            "[回合 32 运气]本局：+150, 本轮: +150, 期望 82140 （±3012，LF）\n"
-        );
-
-        let mut out = Vec::new();
-        render_luck(&mut out, 32, &luck(-40.0, None), None, false).expect("渲染运气行");
-        assert_eq!(
-            String::from_utf8(out).expect("utf8"),
-            "[回合 32 运气]本局：-40, 本轮: --\n"
-        );
-
-        let mut out = Vec::new();
-        render_luck(
-            &mut out,
-            32,
-            &luck(0.0, None),
-            Some((80000.0, 0.0, "UF")),
-            false,
-        )
-        .expect("渲染运气行");
-        assert_eq!(
-            String::from_utf8(out).expect("utf8"),
-            "[回合 32 运气]本局：+0, 本轮: --\n",
-            "σ 为 0 时不显示期望段"
-        );
-
-        // 数据未初始化 / rank_names 缺失 → 档次留空，只写 σ
-        let mut out = Vec::new();
-        render_luck(
-            &mut out,
-            32,
-            &luck(0.0, None),
-            Some((80000.0, 900.0, "")),
-            false,
-        )
-        .expect("渲染运气行");
-        assert_eq!(
-            String::from_utf8(out).expect("utf8"),
-            "[回合 32 运气]本局：+0, 本轮: --, 期望 80000 （±900）\n"
-        );
-
-        // 上色：期望分与档次亮青（96），σ 不着色
-        let mut out = Vec::new();
-        render_luck(
-            &mut out,
-            32,
-            &luck(150.0, Some(150.0)),
-            Some((82140.0, 3012.0, "LF")),
-            true,
-        )
-        .expect("渲染运气行");
-        let text = String::from_utf8(out).expect("utf8");
-        assert!(
-            text.contains("\u{1b}[96m82140\u{1b}[0m"),
-            "期望分应亮青：{text}"
-        );
-        assert!(text.contains("\u{1b}[96mLF\u{1b}[0m"), "档次应亮青：{text}");
-        assert!(!text.contains("\u{1b}[96m±"), "σ 不着色：{text}");
-    }
-
-    /// 终端直接显示在线层已投影好的 E / 档次，不做二次投影
-    #[test]
-    fn render_luck_shows_projected_values_as_is() {
-        let mut out = Vec::new();
-        render_luck(
-            &mut out,
-            0,
-            &luck(0.0, None),
-            Some((89840.0, 3000.0, "LF")),
-            false,
-        )
-        .expect("渲染运气行");
-        assert_eq!(
-            String::from_utf8(out).expect("utf8"),
-            "[回合 0 运气]本局：+0, 本轮: --, 期望 89840 （±3000，LF）\n"
-        );
     }
 
     /// 跳过帧已有黄色跳过行：帧提示只在决策帧输出
@@ -793,5 +718,70 @@ mod tests {
         assert_eq!(candidate_color(1000.0, 700.0, 50.0), "37", "落后 <500 白色");
         assert_eq!(candidate_color(1000.0, 400.0, 50.0), "90", "落后 ≥500 灰色");
         assert_eq!(candidate_color(1000.0, 500.0, 50.0), "90", "边界 500 归灰");
+    }
+
+    #[test]
+    fn render_luck_p90_formats_three_states_and_mid_entry() {
+        use super::{LuckP90Snapshot, QuitReason, QuitStatus, render_luck_p90};
+        let base = LuckP90Snapshot {
+            delta_luck: Some(120.0),
+            total_luck: 350.0,
+            delta_skill: Some(60.0),
+            total_skill: 480.0,
+            total_regret: 0.0,
+            luck_z: 0.65,
+            p90_prob: 0.234,
+            p90_z: 0.73,
+            sigma_rem: 1200.0,
+            mid_entry: false,
+            quit_status: QuitStatus::Ok,
+        };
+        let mut out = Vec::new();
+        render_luck_p90(
+            &mut out,
+            20,
+            &base,
+            2,
+            Some((85000.0, 1800.0, "LG9")),
+            false,
+        )
+        .expect("ok");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("纯运气：+350 (Z=+0.65)"));
+        assert!(text.contains("技巧: +480"));
+        assert!(text.contains("P90 23.4%"));
+        assert!(!text.contains("[预警") && !text.contains("[建议退出"));
+
+        // Warn
+        let warn = LuckP90Snapshot {
+            quit_status: QuitStatus::Warn { streak: 1 },
+            ..base
+        };
+        let mut out = Vec::new();
+        render_luck_p90(&mut out, 21, &warn, 2, None, true).expect("warn");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("\u{1b}[33m[预警 1/2]\u{1b}[0m"));
+
+        // Quit
+        let quit = LuckP90Snapshot {
+            quit_status: QuitStatus::Quit {
+                reason: QuitReason::LowP90Probability { streak: 2 },
+            },
+            ..base
+        };
+        let mut out = Vec::new();
+        render_luck_p90(&mut out, 22, &quit, 2, None, true).expect("quit");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("\u{1b}[93;41m[建议退出：P90过低(2/2)]\u{1b}[0m"));
+
+        // Mid-entry degradation
+        let mid = LuckP90Snapshot {
+            mid_entry: true,
+            ..base
+        };
+        let mut out = Vec::new();
+        render_luck_p90(&mut out, 25, &mid, 2, None, false).expect("mid");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("P90需从T0开启"));
     }
 }
