@@ -15,10 +15,24 @@ use umaai_core::Ill;
 use umaai_core::gamedata::{EventChoice, EventData};
 use umasim::game::{Game, Trainer};
 
+use crate::MAX_TURN;
 use crate::config::{DistilledPolicy, MatsuriConfig};
 use crate::diag;
 use crate::game::{Action, MatsuriGame};
 use crate::value::Model;
+
+/// 单条蒸馏 v2 候选特征（供 `bench distill` 离线采样与 `DistilledPolicy::V2` 在线打分共用）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DistillCandidateFeatures {
+    /// 动作组下标（`0..15`）
+    pub action_group: usize,
+    /// 纯手写基线分（不含蒸馏残差）
+    pub hand_base_score: f64,
+    /// 4 维无量纲状态特征 `[1.0, turn/77, vital/max_vital, checkpoint_gap]`
+    pub state: [f64; 4],
+    /// 10 维无量纲训练预览特征（非训练/稽古动作全 0）
+    pub board: [f64; 10],
+}
 
 /// 手写训练员（无状态：策略只来自随局配置；便于 `FlatSearch` rollout 复用）
 pub struct MatsuriTrainer {
@@ -53,6 +67,147 @@ impl MatsuriTrainer {
         features[7] = failure;
         features[8] = shining as f64;
         features
+    }
+
+    /// 下一未结算检查点（T23/T47/T67）所需演目 Lv；T67 之后返回 `None`
+    fn next_checkpoint_need_lv(game: &MatsuriGame) -> Option<i32> {
+        let turn = game.turn();
+        game.data
+            .schedule
+            .iter()
+            .find(|schedule| schedule.turn >= turn)
+            .map(|schedule| schedule.need_act_level)
+    }
+
+    /// v2 无量纲状态特征：`[1.0, turn/77, vital/max_vital, checkpoint_gap]`
+    fn state_features_v2(game: &MatsuriGame) -> [f64; 4] {
+        let time = f64::from(game.turn().clamp(0, MAX_TURN)) / f64::from(MAX_TURN);
+        let uma = game.uma();
+        let max_vital = f64::from(uma.max_vital.max(1));
+        let vital_ratio = f64::from(uma.vital) / max_vital;
+        let checkpoint_gap = match Self::next_checkpoint_need_lv(game) {
+            Some(need_lv) => {
+                let sum_gap: i32 = game
+                    .acts
+                    .level
+                    .iter()
+                    .map(|&lv| (need_lv - lv).max(0))
+                    .sum();
+                f64::from(sum_gap) / 15.0
+            }
+            None => 0.0,
+        };
+        [1.0, time, vital_ratio, checkpoint_gap]
+    }
+
+    /// v2 无量纲训练预览特征（零分配、上限安全）
+    fn board_features_v2(
+        game: &MatsuriGame,
+        p: &crate::TrainingPreview,
+        shining: usize,
+        slot: Option<usize>,
+    ) -> [f64; 10] {
+        let failure = f64::from(p.failure_rate) / 100.0;
+        let success = 1.0 - failure;
+        let uma = game.uma();
+        let mut features = [0.0; 10];
+        for i in 0..5 {
+            let headroom = f64::from((uma.five_status_limit[i] - uma.five_status[i]).max(0));
+            features[i] = f64::from(p.value.status_pt[i]) * success / headroom.max(200.0);
+        }
+        features[5] = f64::from(p.value.status_pt[5]) * success / 100.0;
+        features[6] = f64::from(p.value.vital) / f64::from(uma.max_vital.max(1));
+        features[7] = failure;
+        features[8] = shining as f64;
+        features[9] = match (slot, Self::next_checkpoint_need_lv(game)) {
+            (Some(idx), Some(need_lv)) => {
+                let lv = game.acts.level.get(idx).copied().unwrap_or(need_lv);
+                f64::from((need_lv - lv).max(0)) / 5.0
+            }
+            _ => 0.0,
+        };
+        features
+    }
+
+    fn action_slot(action: &Action) -> Option<usize> {
+        match action {
+            Action::Train(i) | Action::ActTrain(i) => Some(usize::from(*i)),
+            _ => None,
+        }
+    }
+
+    /// 判断当前决策点是否会进入普通打分表（即 `actions.len() >= 2`、非教诲分配且未触发守门链）
+    #[must_use]
+    pub fn is_ordinary_decision(&self, game: &MatsuriGame, actions: &[Action]) -> bool {
+        if actions.len() < 2
+            || actions
+                .iter()
+                .all(|action| matches!(action, Action::AssignAdvice(_)))
+        {
+            return false;
+        }
+        if game.forced_race(actions).is_some() {
+            return false;
+        }
+        if Self::needs_clinic(game) && actions.contains(&Action::Clinic) {
+            return false;
+        }
+        if game.plan.camp_train(game.forced_rest)
+            && game.uma().vital > 32
+            && actions
+                .iter()
+                .any(|action| matches!(action, Action::Train(_) | Action::ActTrain(_)))
+        {
+            return false;
+        }
+        if actions.contains(&Action::FriendOuting) {
+            let remaining_uses = game.friend.out_used.iter().filter(|used| !**used).count();
+            let remaining_turns = (game.max_turn() - game.turn()).max(0) as usize;
+            let usable_turns = (remaining_turns as f64 * 0.82) as usize;
+            if remaining_uses > 0 && remaining_uses >= usable_turns {
+                return false;
+            }
+        }
+        if game.uma().vital < 32
+            && !game.plan.camp_train(game.forced_rest)
+            && actions.contains(&Action::Rest)
+            && !Self::has_zero_failure_train(game).unwrap_or(false)
+        {
+            return false;
+        }
+        if game.uma().motivation <= 2
+            && game.uma().vital > 50
+            && !game.plan.camp_train(game.forced_rest)
+            && (actions.contains(&Action::FriendOuting) || actions.contains(&Action::NormalOuting))
+        {
+            return false;
+        }
+        true
+    }
+
+    /// 提取单个候选动作的 v2 无量纲特征与纯手写基线分（供 `bench distill` 离线采样）
+    pub fn extract_v2_features(
+        &self,
+        game: &MatsuriGame,
+        action: &Action,
+    ) -> Result<Option<DistillCandidateFeatures>> {
+        let Some(action_group) = Self::action_group(action) else {
+            return Ok(None);
+        };
+        let model = Model::new(game, &self.config.deck.trainer)?;
+        let state = Self::state_features_v2(game);
+        let slot = Self::action_slot(action);
+        let mut board = [0.0; 10];
+        let hand_base_score = model.action_with_board(action, |preview, shining| {
+            board = Self::board_features_v2(game, preview, shining, slot);
+            0.0
+        });
+        Ok(Some(DistillCandidateFeatures {
+            action_group,
+            hand_base_score,
+            state,
+            board,
+        }))
     }
 
     fn action_group(action: &Action) -> Option<usize> {
@@ -347,24 +502,50 @@ impl MatsuriTrainer {
     }
 
     fn ordinary_score(&self, game: &MatsuriGame, model: &Model<'_>, action: &Action) -> f64 {
-        let Some(policy) = &self.policy else {
+        let Some(policy) = self.policy.as_deref() else {
             return model.action_value(action);
         };
-        let Some(weights) = Self::action_group(action).and_then(|group| policy.groups.get(group))
-        else {
+        let Some(group) = Self::action_group(action) else {
             return model.action_value(action);
         };
-        let time = f64::from(game.turn()) / 72.0;
-        let base = model.action_with_board(action, |preview, shining| {
-            Self::board_features(preview, shining)
-                .into_iter()
-                .enumerate()
-                .map(|(i, x)| x * (policy.board[0][i] + time * policy.board[1][i]))
-                .sum()
-        });
-        base + (weights[0]
-            + weights[1] * f64::from(game.turn()) / 72.0
-            + weights[2] * f64::from(game.uma().vital) / 100.0)
+        match policy {
+            DistilledPolicy::V1 { groups, board } => {
+                let Some(weights) = groups.get(group) else {
+                    return model.action_value(action);
+                };
+                let time = f64::from(game.turn()) / 72.0;
+                let base = model.action_with_board(action, |preview, shining| {
+                    Self::board_features(preview, shining)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, x)| x * (board[0][i] + time * board[1][i]))
+                        .sum()
+                });
+                base + (weights[0]
+                    + weights[1] * f64::from(game.turn()) / 72.0
+                    + weights[2] * f64::from(game.uma().vital) / 100.0)
+            }
+            DistilledPolicy::V2 { groups, board } => {
+                let Some(weights) = groups.get(group) else {
+                    return model.action_value(action);
+                };
+                let state = Self::state_features_v2(game);
+                let time = state[1];
+                let slot = Self::action_slot(action);
+                let base = model.action_with_board(action, |preview, shining| {
+                    let bf = Self::board_features_v2(game, preview, shining, slot);
+                    let mut sum = 0.0;
+                    for i in 0..10 {
+                        sum += bf[i] * (board[0][i] + time * board[1][i]);
+                    }
+                    sum
+                });
+                base + (weights[0] * state[0]
+                    + weights[1] * state[1]
+                    + weights[2] * state[2]
+                    + weights[3] * state[3])
+            }
+        }
     }
 
     /// 解释一次动作决策：中选原因 + 全部候选打分（与 [`Trainer::select_action`] 同源）
@@ -636,5 +817,56 @@ mod tests {
                 .all(|(_, value)| value.is_finite()),
             "120 个候选都应有方案分"
         );
+    }
+
+    /// v2 无量纲特征：满上限无除零、T67 后 checkpoint_gap 归零，且与 ordinary_score 逐位一致
+    #[test]
+    fn v2_features_are_cap_safe_and_match_ordinary_score() {
+        let mut game = crate::testing::sample_game_with_uma(105902);
+        // 把五维压到生效上限（headroom == 0），验证不会除零或产生 NaN/Inf
+        for i in 0..5 {
+            game.uma_mut().five_status[i] = game.uma().five_status_limit[i];
+        }
+        game.turn = 10;
+        game.plan = game.derive_plan();
+
+        let mut groups = [[0.0; 4]; 15];
+        groups[0] = [10.0, -5.0, 20.0, 30.0];
+        let mut board = [[0.0; 10]; 2];
+        board[0] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+        board[1] = [0.5, -0.5, 1.0, -1.0, 0.25, 0.5, -0.25, 1.5, -0.5, 2.0];
+        let policy = DistilledPolicy::V2 { groups, board };
+
+        let trainer = MatsuriTrainer::new(MatsuriConfig::default()).with_distilled_policy(policy);
+        let feat = trainer
+            .extract_v2_features(&game, &Action::Train(0))
+            .expect("提取特征")
+            .expect("Train(0) 应有动作组");
+        assert!(feat.hand_base_score.is_finite());
+        assert!(feat.state.iter().all(|v| v.is_finite()));
+        assert!(feat.board.iter().all(|v| v.is_finite()));
+        assert!(feat.state[3] > 0.0, "T10 距 T23 检查点应有正缺口");
+
+        let model = Model::new(&game, &trainer.config.deck.trainer).expect("model");
+        let direct = trainer.ordinary_score(&game, &model, &Action::Train(0));
+        let manual = feat.hand_base_score
+            + (0..4).map(|k| groups[0][k] * feat.state[k]).sum::<f64>()
+            + (0..10)
+                .map(|j| feat.board[j] * (board[0][j] + feat.state[1] * board[1][j]))
+                .sum::<f64>();
+        assert!(
+            (direct - manual).abs() < 1e-9,
+            "ordinary_score 与 extract_v2_features 点积应一致：direct={direct}, manual={manual}"
+        );
+
+        // T68（过 T67 最终检查点后）checkpoint_gap 与 act_slot_gap 均为 0.0
+        game.turn = 68;
+        game.plan = game.derive_plan();
+        let late = trainer
+            .extract_v2_features(&game, &Action::Train(0))
+            .expect("T68 提取特征")
+            .expect("Train(0)");
+        assert_eq!(late.state[3], 0.0);
+        assert_eq!(late.board[9], 0.0);
     }
 }

@@ -30,11 +30,13 @@ fn score(out: &Output) -> i32 {
 
 #[test]
 fn policy_sources_agree_and_switch_off_returns_to_plain() {
-    const POLICY: &str = "benchmark/policies/distilled-v1.json";
+    const V2_POLICY: &str = "data/distilled.toml";
+    const V1_POLICY: &str = "benchmark/policies/distilled-v1.json";
     let inline = game(&["--search-n", "0"]);
-    let file = game(&["--distilled-policy", POLICY]);
+    let file_v2 = game(&["--distilled-policy", V2_POLICY]);
+    let file_v1 = game(&["--distilled-policy", V1_POLICY]);
     let plain = game(&["--search-n", "0", "--no-distilled"]);
-    for out in [&inline, &file, &plain] {
+    for out in [&inline, &file_v2, &file_v1, &plain] {
         assert!(
             out.status.success(),
             "{}",
@@ -49,13 +51,18 @@ fn policy_sources_agree_and_switch_off_returns_to_plain() {
     }
     assert_eq!(
         score(&inline),
-        score(&file),
+        score(&file_v2),
         "同目录 distilled.toml 与文件加载必须同分"
     );
     assert_ne!(
         score(&inline),
         score(&plain),
         "--no-distilled 必须真的关闭蒸馏（防止参数被静默忽略）"
+    );
+    assert_ne!(
+        score(&file_v1),
+        score(&plain),
+        "v1 JSON 权重必须保持向后兼容并生效"
     );
 }
 

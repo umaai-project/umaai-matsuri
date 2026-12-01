@@ -437,6 +437,9 @@ impl MatsuriGame {
                 });
             }
         }
+        if !substituted.is_empty() {
+            self.advice.fusion_substituted = true;
+        }
         self.apply_fusion_pairs(&applied)?;
         Ok(FusionOutcome {
             effective: self.window_fusion_pairs(&preset),
@@ -464,6 +467,43 @@ impl MatsuriGame {
     #[must_use]
     pub fn is_fusion_window(&self, window: usize) -> bool {
         matches!(window, 2 | 4)
+    }
+
+    /// 当前局面是否偏离当前卡组档的预设教诲路线
+    ///
+    /// 命中以下任一条件即视为偏离：
+    /// 1. 融合偏离：`apply_window_fusion` 发生顶替（`advice.fusion_substituted`），或当前已生效的
+    ///    `(base, target)` 転成对不在当前档 `[fusion]` 预设内（含在线帧还原自选融合）；
+    /// 2. 卡组构成回落：当前 5 类训练卡构成未命中专属 `[decks.<name>]` 档、回落到 `default`
+    ///    且不等于标准默认构成 `[2, 1, 1, 0, 1]`（例如 3 速 `[3,1,0,0,1]` 或 3 智 `[1,0,1,0,3]`）。
+    #[must_use]
+    pub fn is_route_deviated(&self) -> bool {
+        const DEFAULT_DECK_COMP: [usize; 5] = [2, 1, 1, 0, 1];
+        if self.advice.fusion_substituted {
+            return true;
+        }
+        let fusion = &self.config.deck.fusion;
+        for (&base, &target) in self.advice.slots.iter().zip(self.advice.fused.iter()) {
+            if target != 0 {
+                let matches_preset = fusion
+                    .year2
+                    .iter()
+                    .chain(fusion.year3.iter())
+                    .any(|pair| pair.base == base && pair.target == target);
+                if !matches_preset {
+                    return true;
+                }
+            }
+        }
+        let mut comp = [0usize; 5];
+        let mut training = 0usize;
+        for card in &self.base.deck {
+            if (0..5).contains(&card.card_type) {
+                comp[card.card_type as usize] += 1;
+                training += 1;
+            }
+        }
+        training == 5 && !self.config.decks.has_dedicated_comp(comp) && comp != DEFAULT_DECK_COMP
     }
 
     /// 分配硬约束：401+801 必须落在**担当数最多**的演目（并列取先头）

@@ -125,6 +125,8 @@ pub struct AdviceLedger {
     pub fused: Array5,
     /// 本局是否已获得教诲（turn 2 的 `Begin` 首次授予；此前槽位不可用）
     pub acquired: bool,
+    /// 本局融合是否偏离当前卡组档预设（发生顶替或在线帧载入非预设配对）
+    pub fusion_substituted: bool,
 }
 
 /// 训练 / 演目稽古预览（手动核对与前端面板）
