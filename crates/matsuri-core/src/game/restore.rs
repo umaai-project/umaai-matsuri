@@ -585,6 +585,8 @@ impl MatsuriGame {
 
     /// 教诲槽：`fusionId == 0` → 未転成，`slots = adviceId`；否则 `slots = fusionId`、`fused = adviceId`
     fn restore_advice(&mut self, festa: &FestaState) {
+        self.advice.fusion_substituted = false;
+        let fusion = &self.config.deck.fusion;
         for act in &festa.acts {
             let Some(index) = act_index_of(act.act_type) else {
                 continue;
@@ -595,6 +597,14 @@ impl MatsuriGame {
             } else {
                 self.advice.slots[index] = act.fusion_id;
                 self.advice.fused[index] = act.advice_id;
+                let matches_preset = fusion
+                    .year2
+                    .iter()
+                    .chain(fusion.year3.iter())
+                    .any(|pair| pair.base == act.fusion_id && pair.target == act.advice_id);
+                if !matches_preset {
+                    self.advice.fusion_substituted = true;
+                }
             }
         }
         self.advice.acquired = self.base.turn >= SCENARIO_START_TURN

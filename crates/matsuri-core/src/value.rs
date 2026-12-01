@@ -444,9 +444,11 @@ impl<'a> Model<'a> {
                 })
                 .unwrap_or(0)
         });
-        // 落位先验：先验只依赖「槽内容 × 演目」，候选无关 → 一次查表
+        // 落位先验：先验只依赖「槽内容 × 演目」，候选无关 → 一次查表；
+        // 发生融合偏离或非常规卡组回落时自动降为 0，避免过时静态路线压过实时局面估值。
         let mut route_hit = [[false; 5]; 5];
-        if self.advice.route > 0.0
+        if !self.game.is_route_deviated()
+            && self.advice.route > 0.0
             && let Some(prior) = self
                 .game
                 .plan
