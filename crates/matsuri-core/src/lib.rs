@@ -14,6 +14,7 @@ pub mod config;
 pub mod data;
 pub mod deck_config;
 pub mod game;
+pub mod luck;
 pub mod search;
 pub mod testing;
 pub mod trainer;
@@ -30,10 +31,14 @@ pub use game::{
     TrainingBreakdown, TrainingLayers, TrainingPreview, TurnPlan, TurnView, URA_START_TURN,
     UmaView, build_game, restore_displayed_gain,
 };
+pub use luck::{
+    ActualChoiceInput, DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker, P90Config,
+    P90Mode, QuitReason, QuitStatus, normal_survival,
+};
 pub use search::{
     LeafEvaluator, MatsuriSearchTrainer, RolloutHealth, ScoreLeaf, SearchCandidate, SearchSummary,
 };
-pub use trainer::{ActionExplanation, MatsuriTrainer};
+pub use trainer::{ActionExplanation, DistillCandidateFeatures, MatsuriTrainer};
 
 /// 诊断日志宏（引擎 `umaai_core::diag!` 的统一入口）
 ///
