@@ -182,9 +182,9 @@ impl SimGainPreview {
         gauge_delta: [i32; ACT_COUNT],
     ) -> Self {
         let mut five_delta = [0; 5];
-        for i in 0..5 {
+        for (i, slot) in five_delta.iter_mut().enumerate() {
             let cap = (pre.five_status_limit[i] - pre.five_status[i]).max(0);
-            five_delta[i] = value.status_pt[i].min(cap);
+            *slot = value.status_pt[i].min(cap);
         }
         let vital_delta = (pre.vital + value.vital).clamp(0, pre.max_vital) - pre.vital;
         let motivation_delta = (pre.motivation + value.motivation).clamp(1, 5) - pre.motivation;
@@ -453,15 +453,15 @@ impl PendingDecision {
 
     fn infer_by_preview(&self, next: &FrameLedgerSnapshot) -> Option<usize> {
         let mut obs_five = [0; 5];
-        for i in 0..5 {
-            obs_five[i] = next.five_status[i] - self.pre.five_status[i];
+        for (i, slot) in obs_five.iter_mut().enumerate() {
+            *slot = next.five_status[i] - self.pre.five_status[i];
         }
         let obs_pt = next.skill_pt - self.pre.skill_pt;
         let obs_vital = next.vital - self.pre.vital;
         let obs_motiv = next.motivation - self.pre.motivation;
         let mut obs_gauge = [0; ACT_COUNT];
-        for i in 0..ACT_COUNT {
-            obs_gauge[i] = next.acts_gauge[i] - self.pre.acts_gauge[i];
+        for (i, slot) in obs_gauge.iter_mut().enumerate() {
+            *slot = next.acts_gauge[i] - self.pre.acts_gauge[i];
         }
 
         let mut scored: Vec<(usize, f64)> = Vec::new();
