@@ -25,6 +25,7 @@ use umasim::search::{
 };
 
 use crate::config::{MatsuriConfig, SearchScopeConfig};
+use crate::darc::{BaselineHistory, DarcConfig, Gate as DarcGate};
 use crate::diag;
 use crate::game::{Action, MatsuriGame};
 use crate::trainer::MatsuriTrainer;
@@ -258,6 +259,10 @@ pub struct MatsuriSearchTrainer {
     last_ordered: Mutex<Option<OrderedRollouts>>,
     /// 最近一次搜索的健康度
     last_health: Mutex<Option<RolloutHealth>>,
+    /// D-ARC 排序配置（`[search.darc]`；`enabled = false` 时排序口径逐位不变）
+    darc: DarcConfig,
+    /// 跨回合基线历史（算 `z_t`；只在本实例内累积，换局由调用方新建训练员）
+    baselines: Mutex<BaselineHistory>,
 }
 
 impl MatsuriSearchTrainer {
@@ -280,6 +285,24 @@ impl MatsuriSearchTrainer {
             .unwrap_or(config.deck.trainer.pt_favor_rate);
         let pt_favor_rate = search.pt_favor_rate;
         let scope = config.search.clone();
+        let darc = config.search.darc.clone();
+        if let Err(error) = darc.validate() {
+            bail!("[search.darc] 配置非法：{error}");
+        }
+        // D-ARC 需要「候选 × 配对种子」的原始分；引擎默认不采集。开启后每候选保留
+        // `search_n` 条 f64（8 候选 × 8192 ≈ 512 KiB），关闭时零开销。
+        if darc.enabled {
+            search.record_ordered_rollouts = true;
+            // D-ARC 已用 UCVaR 显式处理右尾；再叠非零 radical_factor 就是双重加权，
+            // 既不可解释也无法调参（评审红线）。开启 D-ARC 时强制锁 0。
+            search.radical_factor_max = 0.0;
+            // 分配阶段不能继续按均值加注：UCB 的 `value` 就是 weighted_mean，等于在末端
+            // D-ARC 之前先用均值把样本倾斜给「当前领先者」，高上限动作根本拿不到样本。
+            // 关掉 UCB → 引擎走 `search_uniform`（每候选等量 search_n），分配与排序解耦。
+            // 代价：总次数 = 候选数 × search_n（16 候选 × 1024 ≈ 16k 次），不再是 UCB 的
+            // 「1024×15 + 8192×1」那种倾斜预算。
+            search.use_ucb = false;
+        }
         let fallback = MatsuriTrainer::new(config.clone());
         let probe = Arc::new(Mutex::new(Vec::new()));
         let searcher = FlatSearch::<MatsuriGame>::new(search.clone())
@@ -306,6 +329,8 @@ impl MatsuriSearchTrainer {
             probe,
             last_ordered: Mutex::new(None),
             last_health: Mutex::new(None),
+            darc,
+            baselines: Mutex::new(BaselineHistory::new()),
         })
     }
 
@@ -666,7 +691,7 @@ impl MatsuriSearchTrainer {
         let out =
             self.search
                 .search::<MatsuriTerminal, _>(game, &subset, rng, MatsuriTerminal::of)?;
-        let picked = out.best_action_idx;
+        let picked = self.darc_pick(game, &out, game.forced_race(actions).is_some());
         let chosen = keep[picked];
         let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
@@ -713,7 +738,7 @@ impl MatsuriSearchTrainer {
         let out =
             self.search
                 .search::<MatsuriTerminal, _>(game, &subset, rng, MatsuriTerminal::of)?;
-        let picked = out.best_action_idx;
+        let picked = self.darc_pick(game, &out, false);
         let chosen = map[picked];
         let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
@@ -1075,6 +1100,19 @@ mod tests {
             game.search_score(1.0).expect("搜索分"),
             "占位叶估应等于 pt_favor=1.0 的搜索分"
         );
+    }
+
+    /// 开启 D-ARC 必须同时：记录配对原始分、锁 radical_factor、关 UCB 分配
+    #[test]
+    fn darc_forces_paired_recording_zero_radical_and_uniform_alloc() {
+        let mut cfg = MatsuriConfig::default();
+        cfg.search.search_n = 4;
+        cfg.search.darc.enabled = true;
+        let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default()).expect("搜索训练员");
+        let search = trainer.search.config();
+        assert!(search.record_ordered_rollouts, "D-ARC 需要配对原始分");
+        assert_eq!(search.radical_factor_max, 0.0, "radical 必须锁 0");
+        assert!(!search.use_ucb, "分配必须走 uniform，不能按均值加注");
     }
 
     /// 最近一次搜索摘要：候选分 / 样本数 / 中选下标与返回值一致；fallback 时清空
