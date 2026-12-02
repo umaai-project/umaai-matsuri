@@ -11,7 +11,6 @@
 //! - 回合信息一律经 `MatsuriGame::view()` 取；诊断日志统一走 `diag!`。
 
 pub mod config;
-pub mod darc;
 pub mod data;
 pub mod deck_config;
 pub mod game;
@@ -21,7 +20,6 @@ pub mod trainer;
 mod value;
 
 pub use config::{DistilledPolicy, MatsuriConfig, Qie};
-pub use darc::{BaselineHistory, DarcConfig};
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};
 pub use game::{
