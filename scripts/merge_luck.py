@@ -34,6 +34,17 @@ DEFAULT_T_COLS = [
 ]
 
 Z_P90 = 1.2815515655446004
+DEFAULT_DARC_Z_CUT = 0.20
+
+
+def _parse_bool(value: str) -> bool:
+    """将 `0`/`1`/`true`/`false`（大小写不敏感）解析为布尔值。"""
+    v = value.strip().lower()
+    if v in ("1", "true"):
+        return True
+    if v in ("0", "false"):
+        return False
+    raise ValueError(f"无法解析布尔字段：{value!r}")
 
 
 def normal_survival(z: float) -> float:
@@ -103,7 +114,7 @@ def parse_luck_file(path: Path) -> tuple[list[dict], list[dict]]:
                         f"{path}: T 行列数不匹配（期望 {len(t_cols)}，实得 {len(parts)}）：{line}"
                     )
                 rec = dict(zip(t_cols, parts))
-                turn_rows.append({
+                row = {
                     "seed": int(rec["seed"]),
                     "turn": int(rec["turn"]),
                     "surface": rec.get("surface", "train"),
@@ -115,7 +126,14 @@ def parse_luck_file(path: Path) -> tuple[list[dict], list[dict]]:
                     "p90_prob": float(rec["p90_prob"]),
                     "sigma_rem": float(rec["sigma_rem"]),
                     "quit_status": rec["quit_status"],
-                })
+                }
+                if "darc_lambda" in rec:
+                    row["darc_lambda"] = float(rec["darc_lambda"])
+                if "darc_gate_safe" in rec:
+                    row["darc_gate_safe"] = _parse_bool(rec["darc_gate_safe"])
+                if "darc_flipped" in rec:
+                    row["darc_flipped"] = _parse_bool(rec["darc_flipped"])
+                turn_rows.append(row)
                 continue
 
             if game_cols is None:
@@ -258,6 +276,65 @@ def replay_p90_modes(
     return out
 
 
+def compute_darc_summary(
+    turn_rows: list[dict],
+    deadzone_z_cut: float = DEFAULT_DARC_Z_CUT,
+) -> dict | None:
+    """汇总逐回合 D-ARC 诊断列（λ 曲线、早盘 λ、门控关闭率、翻转率与死区零偏离检验）。"""
+    darc_rows = [
+        r
+        for r in turn_rows
+        if "darc_lambda" in r or "darc_gate_safe" in r or "darc_flipped" in r
+    ]
+    if not darc_rows:
+        return None
+
+    turns_count = len(darc_rows)
+    lambdas = [float(r.get("darc_lambda", 0.0)) for r in darc_rows]
+    early_lambdas = [
+        float(r.get("darc_lambda", 0.0))
+        for r in darc_rows
+        if 3 <= r["turn"] <= 15
+    ]
+    gate_closed_count = sum(1 for r in darc_rows if not r.get("darc_gate_safe", True))
+    flip_count = sum(1 for r in darc_rows if r.get("darc_flipped", False))
+    deadzone_flips = sum(
+        1
+        for r in darc_rows
+        if r["luck_z"] <= deadzone_z_cut and r.get("darc_flipped", False)
+    )
+
+    train_by_turn: dict[int, list[dict]] = defaultdict(list)
+    for r in darc_rows:
+        if r.get("surface") == "train":
+            train_by_turn[r["turn"]].append(r)
+
+    lambda_by_turn: dict[str, dict] = {}
+    for turn in sorted(train_by_turn):
+        rows_t = train_by_turn[turn]
+        n_t = len(rows_t)
+        lambda_by_turn[str(turn)] = {
+            "n": n_t,
+            "mean_lambda": statistics.mean(float(r.get("darc_lambda", 0.0)) for r in rows_t),
+            "flip_rate": sum(1 for r in rows_t if r.get("darc_flipped", False)) / n_t,
+            "gate_closed_rate": sum(1 for r in rows_t if not r.get("darc_gate_safe", True)) / n_t,
+        }
+
+    return {
+        "turns_count": turns_count,
+        "mean_lambda": statistics.mean(lambdas),
+        "max_lambda": max(lambdas),
+        "early_t3_t15_mean_lambda": statistics.mean(early_lambdas) if early_lambdas else 0.0,
+        "early_t3_t15_max_lambda": max(early_lambdas) if early_lambdas else 0.0,
+        "gate_closed_rate": gate_closed_count / turns_count,
+        "flip_rate": flip_count / turns_count,
+        "deadzone_z_cut": deadzone_z_cut,
+        "deadzone_flips": deadzone_flips,
+        "deadzone_zero_deviation_ok": deadzone_flips == 0,
+        "lambda_by_turn": lambda_by_turn,
+    }
+
+
 def merge_and_analyze_luck(paths: list[Path], deck: str = "default") -> dict:
     """合并多份 `bench luck` 输出，拒绝重复种子，基于独立逐局统计计算零漂移门禁与离线 P90 回放。"""
     if not paths:
@@ -280,6 +357,7 @@ def merge_and_analyze_luck(paths: list[Path], deck: str = "default") -> dict:
         all_turns.extend(t_rows)
 
     valid_seeds = set(seen_seeds.keys())
+    valid_turns: list[dict] = []
     by_turn: dict[int, list[float]] = defaultdict(list)
     train_turns_by_seed: dict[int, list[dict]] = defaultdict(list)
     ever_quit_seeds: set[int] = set()
@@ -287,6 +365,7 @@ def merge_and_analyze_luck(paths: list[Path], deck: str = "default") -> dict:
     for row in all_turns:
         if row["seed"] not in valid_seeds:
             continue
+        valid_turns.append(row)
         if row["surface"] == "train":
             by_turn[row["turn"]].append(row["pure_luck_total"])
             train_turns_by_seed[row["seed"]].append(row)
@@ -374,6 +453,8 @@ def merge_and_analyze_luck(paths: list[Path], deck: str = "default") -> dict:
         }
         p90_replay = replay_p90_modes(all_games, train_turns_by_seed)
 
+    darc_summary = compute_darc_summary(valid_turns)
+
     return {
         "deck": deck,
         "files": [str(p) for p in paths],
@@ -394,6 +475,7 @@ def merge_and_analyze_luck(paths: list[Path], deck: str = "default") -> dict:
         "verdict": verdict,
         "p90_calibration": p90_calibration,
         "p90_replay": p90_replay,
+        "darc_summary": darc_summary,
         "per_turn": turn_stats,
     }
 
@@ -439,6 +521,17 @@ def format_markdown(report: dict) -> str:
                 f"{m['p90_yield_per_1000_turns']:.2f} vs {m['baseline_p90_yield_per_1000_turns']:.2f} ({m['yield_gain_pct']:+.1f}%) | "
                 f"{m['cal_1_3_hits']}/{m['cal_1_3_total']} ({m['cal_1_3_rate'] * 100:.1f}%) |"
             )
+    darc = report.get("darc_summary")
+    if darc:
+        dz_status = "PASS" if darc["deadzone_zero_deviation_ok"] else "FAIL"
+        lines += [
+            "",
+            "## D-ARC Diagnostics",
+            f"- Turns: `{darc['turns_count']}`, Mean λ: `{darc['mean_lambda']:.4f}`, Max λ: `{darc['max_lambda']:.4f}`",
+            f"- Early T3–T15 Mean λ: `{darc['early_t3_t15_mean_lambda']:.4f}`, Max λ: `{darc['early_t3_t15_max_lambda']:.4f}`",
+            f"- Gate Closed Rate: `{darc['gate_closed_rate'] * 100:.1f}%`, Flip Rate: `{darc['flip_rate'] * 100:.1f}%`",
+            f"- Deadzone (`luck_z <= {darc['deadzone_z_cut']:.2f}`) Flips: `{darc['deadzone_flips']}` (**{dz_status}**)",
+        ]
     return "\n".join(lines) + "\n"
 
 

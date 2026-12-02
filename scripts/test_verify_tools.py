@@ -594,9 +594,11 @@ class TestMergeLuck(unittest.TestCase):
         self.assertIn("balanced", report["p90_replay"])
         self.assertIn("conservative", report["p90_replay"])
         self.assertIn("time_optimal", report["p90_replay"])
+        self.assertIsNone(report["darc_summary"])
         md = merge_luck.format_markdown(report)
         self.assertIn("**PASS**", md)
         self.assertIn("Offline P90 Replay", md)
+        self.assertNotIn("## D-ARC Diagnostics", md)
 
     def test_merge_luck_rejects_duplicate_seeds(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -607,6 +609,77 @@ class TestMergeLuck(unittest.TestCase):
             self._make_luck_csv(f2, [101, 102])
             with self.assertRaisesRegex(ValueError, "重复种子"):
                 merge_luck.merge_and_analyze_luck([f1, f2], deck="default")
+
+    def test_merge_luck_darc_columns_summary_and_markdown(self) -> None:
+        lines = [
+            "# games=2 seed0=100 search_n=256 max_turn=77 uma=105902",
+            "seed,first_turn,first_E,last_turn,last_E,delta,b,reg_slope,decisions,score,pt,pure_luck_total,skill_total,luck_z,p90_prob,quit_status",
+            "# per-turn T,seed,turn,surface,expected,stdev,candidates,baseline,selected,hand,best,pure_luck_total,pure_luck_delta,skill_total,luck_z,p90_prob,sigma_rem,quit_status,darc_lambda,darc_gate_safe,darc_flipped",
+            "100,0,84000.0,40,86000.0,+2000.0,50.0,45.0,3,87000,12000,+100.0,+300.0,+1.200,0.9000,ok",
+            # T5 (early T3-T15), deadzone (luck_z <= 0.20), lambda=0, safe=1, flipped=0
+            "T,100,5,train,84200.0,2000.0,6,84200.0,84300.0,84200.0,84300.0,+20.0,+20.0,+50.0,+0.100,0.5000,1800.0,ok,0.0000,1,0",
+            # T12 (early T3-T15), high z, lambda=0.10, safe=true, flipped=true
+            "T,100,12,train,84500.0,2000.0,6,84500.0,84600.0,84500.0,84600.0,+80.0,+60.0,+100.0,+0.900,0.7500,1600.0,ok,0.1000,true,true",
+            # T25 advice surface (should be included in overall darc_summary, excluded from lambda_by_turn)
+            "T,100,25,advice,85000.0,1900.0,6,85000.0,85100.0,85000.0,85100.0,+100.0,+20.0,+150.0,+1.100,0.8500,1400.0,ok,0.2000,1,1",
+            "101,0,84000.0,40,84500.0,+500.0,12.5,10.0,2,84500,11500,-100.0,+200.0,-0.500,0.1000,ok",
+            # T12 gate closed (safe=0), lambda=0, flipped=false
+            "T,101,12,train,84100.0,2000.0,6,84100.0,84200.0,84100.0,84200.0,-50.0,-50.0,+40.0,+0.800,0.4000,1600.0,ok,0.0000,0,false",
+            # T40 train, high z, lambda=0.30, safe=1, flipped=0
+            "T,101,40,train,84300.0,1800.0,6,84300.0,84400.0,84300.0,84400.0,-100.0,-50.0,+80.0,+1.500,0.6000,1200.0,ok,0.3000,1,0",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "darc_luck.csv"
+            p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            report = merge_luck.merge_and_analyze_luck([p], deck="default")
+
+        darc = report["darc_summary"]
+        self.assertIsNotNone(darc)
+        self.assertEqual(darc["turns_count"], 5)
+        self.assertAlmostEqual(darc["mean_lambda"], (0.0 + 0.1 + 0.2 + 0.0 + 0.3) / 5, places=6)
+        self.assertAlmostEqual(darc["max_lambda"], 0.3, places=6)
+        # Early T3-T15: T5 (0.0), T12 seed 100 (0.1), T12 seed 101 (0.0)
+        self.assertAlmostEqual(darc["early_t3_t15_mean_lambda"], 0.1 / 3, places=6)
+        self.assertAlmostEqual(darc["early_t3_t15_max_lambda"], 0.1, places=6)
+        self.assertAlmostEqual(darc["gate_closed_rate"], 1 / 5, places=6)
+        self.assertAlmostEqual(darc["flip_rate"], 2 / 5, places=6)
+        self.assertAlmostEqual(darc["deadzone_z_cut"], 0.20, places=6)
+        self.assertEqual(darc["deadzone_flips"], 0)
+        self.assertTrue(darc["deadzone_zero_deviation_ok"])
+
+        # lambda_by_turn 仅统计 train 回合（T5, T12, T40；不含 T25 advice）
+        self.assertEqual(sorted(darc["lambda_by_turn"].keys()), ["12", "40", "5"])
+        t12 = darc["lambda_by_turn"]["12"]
+        self.assertEqual(t12["n"], 2)
+        self.assertAlmostEqual(t12["mean_lambda"], 0.05, places=6)
+        self.assertAlmostEqual(t12["flip_rate"], 0.5, places=6)
+        self.assertAlmostEqual(t12["gate_closed_rate"], 0.5, places=6)
+
+        md = merge_luck.format_markdown(report)
+        self.assertIn("## D-ARC Diagnostics", md)
+        self.assertIn("Deadzone (`luck_z <= 0.20`) Flips: `0` (**PASS**)", md)
+
+    def test_merge_luck_darc_deadzone_flip_fails_check(self) -> None:
+        lines = [
+            "# games=2 seed0=100 search_n=256 max_turn=77 uma=105902",
+            "seed,first_turn,first_E,last_turn,last_E,delta,b,reg_slope,decisions,score,pt,pure_luck_total,skill_total,luck_z,p90_prob,quit_status",
+            "# per-turn T,seed,turn,surface,expected,stdev,candidates,baseline,selected,hand,best,pure_luck_total,pure_luck_delta,skill_total,luck_z,p90_prob,sigma_rem,quit_status,darc_lambda,darc_gate_safe,darc_flipped",
+            "100,0,84000.0,20,85000.0,+1000.0,50.0,50.0,1,85000,12000,+50.0,+100.0,+0.100,0.5000,ok",
+            "T,100,10,train,84500.0,2000.0,6,84500.0,84600.0,84500.0,84600.0,+50.0,+50.0,+100.0,+0.150,0.5000,1600.0,ok,0.0500,1,1",
+            "101,0,84000.0,20,83000.0,-1000.0,-50.0,-50.0,1,83000,11500,-50.0,+100.0,-0.100,0.3000,ok",
+            "T,101,10,train,83500.0,2000.0,6,83500.0,83600.0,83500.0,83600.0,-50.0,-50.0,+100.0,-0.200,0.3000,1600.0,ok,0.0000,1,0",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "darc_fail.csv"
+            p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            report = merge_luck.merge_and_analyze_luck([p], deck="default")
+
+        darc = report["darc_summary"]
+        self.assertIsNotNone(darc)
+        self.assertEqual(darc["deadzone_flips"], 1)
+        self.assertFalse(darc["deadzone_zero_deviation_ok"])
+        md = merge_luck.format_markdown(report)
+        self.assertIn("Deadzone (`luck_z <= 0.20`) Flips: `1` (**FAIL**)", md)
 
 
 class TestFitDistilled(unittest.TestCase):

@@ -7,6 +7,7 @@
 | 文档 | 职责 | 触发条件（何时读/改） |
 |---|---|---|
 | [`mechanism.md`](mechanism.md) | 当前生效的机制公式、流程、实现落点与测试对应（含 `[decks.*]` 与外部评分参考） | 核对或修改剧本机制与估值口径时 |
+| [`darc.md`](darc.md) | D-ARC 阶段 1 分布排序器数学定义、零滞后 `LuckTracker` 门控、可观测性与 1-ply 边界 | 调整 `[search.darc]` 参数、排查风险预算/门控或扩展后续阶段时 |
 | [`online_protocol.md`](online_protocol.md) | 在线帧协议（`festa` / `baseGame`）、还原规则与 `--verify-training` 验算口径 | 修改在线监听、帧解析或面板契约时 |
 | [`release.md`](release.md) | 发布启动器（`matsuri-ai`）目录布局、四频道更新与签名发版流程 | 变更启动器菜单、更新频道或打包发布时 |
 | [`adr/`](adr/) | 架构与核心算法范式决策记录，按状态分目录（`提议中` / `已采纳` / `已废弃` / `已取代`；规范见 [`agents/domain.md`](agents/domain.md)） | 探索架构边界、评估或推翻架构/算法范式决策时 |

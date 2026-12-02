@@ -130,8 +130,21 @@ impl Env {
         }
         let data = Arc::new(MatsuriData::load(&data_root).context("载入剧本数据失败")?);
         let config = match parse_arg(args, "--matsuri-config") {
-            Some(path) => MatsuriConfig::load(&path, None)
-                .with_context(|| format!("载入剧本配置失败: {path}"))?,
+            Some(path) => {
+                let mut loaded = MatsuriConfig::load(&path, None)
+                    .with_context(|| format!("载入剧本配置失败: {path}"))?;
+                if loaded.distilled.is_none() {
+                    let fallback = data_root.join(matsuri_core::config::DISTILLED_FILE);
+                    if fallback.exists() {
+                        let policy = matsuri_core::DistilledPolicy::load_file(&fallback)
+                            .with_context(|| {
+                                format!("回退载入蒸馏权重失败: {}", fallback.display())
+                            })?;
+                        loaded.distilled = Some(policy);
+                    }
+                }
+                loaded
+            }
             None => MatsuriConfig::load_with_overlay_file(&data_root, ".")
                 .context("载入剧本配置失败")?,
         };
@@ -747,6 +760,12 @@ struct LuckRow {
     sigma_rem: f64,
     /// 三档重开状态标签（`ok` / `warn` / `quit`）
     quit_status: &'static str,
+    /// 本次搜索生效的 D-ARC 风险预算（关闭或不可用时为 `0.0`）
+    darc_lambda: f64,
+    /// 本次搜索 D-ARC 安全门控是否放行（关闭时为 `true`）
+    darc_gate_safe: bool,
+    /// 本次搜索 D-ARC 是否改变了引擎首选（关闭时为 `false`）
+    darc_flipped: bool,
 }
 
 fn quit_status_label(status: QuitStatus) -> &'static str {
@@ -767,8 +786,8 @@ struct LuckTrainer {
 }
 
 impl LuckTrainer {
-    fn new(inner: MatsuriSearchTrainer) -> Result<Self> {
-        let tracker = LuckTracker::new(P90Config::default())
+    fn new(inner: MatsuriSearchTrainer, p90: P90Config) -> Result<Self> {
+        let tracker = LuckTracker::new(p90)
             .map_err(|msg| anyhow::anyhow!("初始化 LuckTracker 失败: {msg}"))?;
         Ok(Self {
             inner,
@@ -857,6 +876,10 @@ impl LuckTrainer {
             DecisionSurface::Advice => "advice",
             DecisionSurface::Event => "event",
         };
+        let (darc_lambda, darc_gate_safe, darc_flipped) = match summary.darc {
+            Some(trace) => (trace.lambda, trace.gate.is_safe(), trace.flipped),
+            None => (0.0, true, false),
+        };
         if let Ok(mut rows) = self.rows.lock() {
             rows.push(LuckRow {
                 turn: game.turn(),
@@ -875,6 +898,9 @@ impl LuckTrainer {
                 p90_prob: snap.p90_prob,
                 sigma_rem: snap.sigma_rem,
                 quit_status: quit_status_label(snap.quit_status),
+                darc_lambda,
+                darc_gate_safe,
+                darc_flipped,
             });
         }
         Ok(())
@@ -1310,7 +1336,7 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
     if per_turn {
         writeln!(
             out,
-            "# per-turn T,seed,turn,surface,expected,stdev,candidates,baseline,selected,hand,best,pure_luck_total,pure_luck_delta,skill_total,luck_z,p90_prob,sigma_rem,quit_status"
+            "# per-turn T,seed,turn,surface,expected,stdev,candidates,baseline,selected,hand,best,pure_luck_total,pure_luck_delta,skill_total,luck_z,p90_prob,sigma_rem,quit_status,darc_lambda,darc_gate_safe,darc_flipped"
         )?;
     }
     out.flush()?;
@@ -1342,6 +1368,7 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
                 env.engine.search.clone().with_search_n(search_n),
             )?
             .with_unbiased_eval_n(256),
+            config.p90.clone(),
         )?;
         let mut game = env.build(&config)?;
         game.set_rule_master(seed);
@@ -1401,7 +1428,7 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
             for row in &rows {
                 writeln!(
                     out,
-                    "T,{seed},{},{},{:.1},{:.1},{},{:.1},{:.1},{:.1},{:.1},{:+.1},{:+.1},{:+.1},{:+.3},{:.4},{:.1},{}",
+                    "T,{seed},{},{},{:.1},{:.1},{},{:.1},{:.1},{:.1},{:.1},{:+.1},{:+.1},{:+.1},{:+.3},{:.4},{:.1},{},{:.4},{},{}",
                     row.turn,
                     row.surface,
                     row.expected,
@@ -1417,7 +1444,10 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
                     row.luck_z,
                     row.p90_prob,
                     row.sigma_rem,
-                    row.quit_status
+                    row.quit_status,
+                    row.darc_lambda,
+                    u8::from(row.darc_gate_safe),
+                    u8::from(row.darc_flipped),
                 )?;
             }
         }

@@ -38,7 +38,8 @@ pub use luck::{
     P90Mode, QuitReason, QuitStatus, normal_survival,
 };
 pub use search::{
-    LeafEvaluator, MatsuriSearchTrainer, RolloutHealth, ScoreLeaf, SearchCandidate, SearchSummary,
+    ExternalLuck, LeafEvaluator, MatsuriSearchTrainer, RolloutHealth, ScoreLeaf, SearchCandidate,
+    SearchSummary,
 };
 pub use trainer::{ActionExplanation, DistillCandidateFeatures, MatsuriTrainer};
 

@@ -527,6 +527,27 @@ impl MatsuriGame {
         actions.iter().position(|action| *action == Action::Race)
     }
 
+    /// 是否处于自选比赛义务区间临近状态（剩余可赛回合 `left <= need + slack`）
+    pub(crate) fn is_obligation_pending(&self, slack: u32) -> bool {
+        self.free_race_progress()
+            .is_some_and(|(need, left)| left <= need.saturating_add(slack))
+    }
+
+    /// 未来 `horizon` 回合内是否存在尚未达标的発表会 / 本番检查点
+    pub(crate) fn is_checkpoint_tight(&self, horizon: i32) -> bool {
+        self.data.schedule.iter().any(|schedule| {
+            let gap = schedule.turn - self.turn;
+            (0..=horizon).contains(&gap)
+                && (self
+                    .acts
+                    .level
+                    .iter()
+                    .filter(|&&lv| lv >= schedule.need_act_level)
+                    .count() as i32)
+                    < schedule.need_act_num
+        })
+    }
+
     /// 普通训练等级上限（剧本资产规则；`train_level` 的夹取来源）
     pub(crate) fn max_normal_train_level(&self) -> usize {
         self.data.rules.normal_train_level_max.max(1) as usize

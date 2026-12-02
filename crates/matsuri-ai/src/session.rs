@@ -27,8 +27,8 @@ use matsuri_core::game::advice::advice_display_name;
 use matsuri_core::game::restore::RestoreInput;
 use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker};
 use matsuri_core::{
-    Action, DEFAULT_DECK, MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer,
-    MatsuriTrainer, RolloutHealth, SearchSummary, Stage, deck_comp,
+    Action, DEFAULT_DECK, ExternalLuck, MatsuriConfig, MatsuriData, MatsuriGame,
+    MatsuriSearchTrainer, MatsuriTrainer, RolloutHealth, SearchSummary, Stage, deck_comp,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -460,10 +460,13 @@ impl OnlineSession {
                 // `isAfterTraining`。保留 `plan.advice_window` 让落位先验同口径。
                 let mut search_game = game.clone();
                 search_game.stage = online::advice_stage(&search_game);
-                let index =
+                self.prepare_trainer_luck(&frame, DecisionSurface::Advice);
+                let select_res =
                     self.trainer
                         .as_dyn()
-                        .select_action(&search_game, &actions, &mut rng)?;
+                        .select_action(&search_game, &actions, &mut rng);
+                self.clear_trainer_luck();
+                let index = select_res?;
                 let raw_summary = match &self.trainer {
                     TrainerChoice::Search(trainer) => trainer.last_search(),
                     TrainerChoice::Hand(_) => None,
@@ -534,10 +537,13 @@ impl OnlineSession {
                 before_search(&game, &actions)?;
                 let mut rng =
                     StdRng::seed_from_u64(online::decision_seed(self.master, &game, Route::Train)?);
-                let index = self
+                self.prepare_trainer_luck(&frame, DecisionSurface::Train);
+                let select_res = self
                     .trainer
                     .as_dyn()
-                    .select_action(&game, &actions, &mut rng)?;
+                    .select_action(&game, &actions, &mut rng);
+                self.clear_trainer_luck();
+                let index = select_res?;
                 // 手写档：解释与实际决策同源（`explain_action` 内部走同一个 `choose_action`）；
                 // 搜索档：把最近一次搜索的候选均分 / 样本数带进记录（fallback 时保持无分）
                 let (record, candidate_scores, search_backed, summary) = match &self.trainer {
@@ -570,6 +576,12 @@ impl OnlineSession {
                                 .iter()
                                 .map(|candidate| candidate.n)
                                 .collect();
+                            let reason = match summary.darc {
+                                Some(trace) if trace.flipped => {
+                                    format!("搜索（D-ARC λ={:.2}，风险预算切换）", trace.lambda)
+                                }
+                                _ => "搜索：候选排名加权均分最高".to_string(),
+                            };
                             let record = online::train_record(
                                 &game,
                                 &actions,
@@ -578,7 +590,7 @@ impl OnlineSession {
                                     candidates: candidates.as_slice(),
                                     counts: Some(counts.as_slice()),
                                     chosen: index,
-                                    reason: "搜索：候选排名加权均分最高".to_string(),
+                                    reason,
                                 }),
                             )?;
                             (record, candidates, true, Some(summary))
@@ -760,6 +772,47 @@ impl OnlineSession {
         self.last_luck_p90 = None;
         self.last_luck_p90_key = None;
         self.last_luck_p90_turn = None;
+    }
+
+    /// 构造本帧传给搜索档 D-ARC 的只读权威运气上下文（不修改 `self.luck_tracker`）
+    fn build_external_luck(&self, frame: &ParsedFrame, surface: DecisionSurface) -> ExternalLuck {
+        if self.last_luck_p90_key == Some((frame.status.turn, surface)) {
+            return ExternalLuck::Resolved {
+                z_luck: self.luck_tracker.z_luck(),
+                sigma_rem: self.luck_tracker.sigma_rem(),
+            };
+        }
+        let mut preview = self.luck_tracker.clone();
+        if self
+            .last_luck_p90_turn
+            .is_some_and(|prev| frame.status.turn < prev)
+        {
+            preview.reset();
+        } else if let Some(pending) = &self.pending_decision {
+            let matched = pending.resolve_actual(frame);
+            if let Some(actual) = pending.to_actual_choice_input(matched) {
+                let _ = preview.record_actual(actual);
+            }
+        }
+        ExternalLuck::Preview(preview)
+    }
+
+    /// 为搜索档 D-ARC 注入本帧零滞后权威运气上下文
+    fn prepare_trainer_luck(&self, frame: &ParsedFrame, surface: DecisionSurface) {
+        let TrainerChoice::Search(trainer) = &self.trainer else {
+            return;
+        };
+        if !self.config.search.darc.enabled {
+            return;
+        }
+        trainer.set_external_luck(Some(self.build_external_luck(frame, surface)));
+    }
+
+    /// 清空搜索训练员上的临时外部运气上下文（防止串帧泄漏）
+    fn clear_trainer_luck(&self) {
+        if let TrainerChoice::Search(trainer) = &self.trainer {
+            trainer.set_external_luck(None);
+        }
     }
 
     /// 推进在线零漂移运气与 P90 早期重开状态机（仅 `Train`/`Advice` 搜索帧进入）
@@ -1174,6 +1227,7 @@ mod tests {
             baseline_stdev: 1200.0,
             expected_score: chosen_q,
             expected_rank: String::new(),
+            darc: None,
         };
 
         // 1. T0 首次观测 -> mid_entry = false
@@ -1217,5 +1271,144 @@ mod tests {
         assert!(snap_back.mid_entry, "回退至 T1>0 应按中途介入降级");
         assert_eq!(snap_back.delta_luck, None, "读档回退不应把旧分差记为运气");
         assert_eq!(snap_back.total_luck, 0.0);
+    }
+
+    /// 在线 D-ARC 门控注入：玩家偏离 AI 一选后，preview 必须经 `actual_action` 修正，
+    /// 且同 `(turn, surface)` 重复帧幂等退化为 `ExternalLuck::Resolved`。
+    #[test]
+    fn online_session_injects_authoritative_luck_into_darc() {
+        let data_root = data_dir();
+        ensure_data(&data_root).expect("静态数据");
+        let engine_cfg = umaai::Config::load_with_overlay_file(&data_root, ".").expect("engine");
+        let data = Arc::new(MatsuriData::load(&data_root).expect("data"));
+        let mut config = MatsuriConfig::load_with_overlay_file(&data_root, ".").expect("config");
+        config.search.search_n = 4;
+        config.search.darc.enabled = true;
+        let mut session = OnlineSession::new(&engine_cfg, data, config, TrainerKind::Search, false)
+            .expect("session");
+        let game = matsuri_core::testing::sample_game();
+        let actions = vec![Action::Train(0), Action::Train(2)];
+
+        let mk_frame = |turn: i32, train2_cnt: i32| {
+            let mut f = ParsedFrame {
+                status: umaai::BaseStatus::default(),
+                festa: matsuri_core::game::festa::FestaState::default(),
+                training: std::collections::BTreeMap::new(),
+                digest: turn as u64,
+                chara_effects: Vec::new(),
+                story_id: None,
+            };
+            f.status.turn = turn;
+            f.status.train_level_count[2] = train2_cnt;
+            f
+        };
+        let mk_summary = |chosen_q: f64, alt_q: f64| SearchSummary {
+            candidates: vec![
+                matsuri_core::SearchCandidate {
+                    index: 0,
+                    description: "速".to_string(),
+                    score: chosen_q,
+                    stdev: 1200.0,
+                    n: 64,
+                    five: [0.0; 5],
+                    pt: 0.0,
+                    official_score: chosen_q,
+                    official_stdev: 1200.0,
+                    career_failed_rate: 0.0,
+                },
+                matsuri_core::SearchCandidate {
+                    index: 1,
+                    description: "力".to_string(),
+                    score: alt_q,
+                    stdev: 1200.0,
+                    n: 64,
+                    five: [0.0; 5],
+                    pt: 0.0,
+                    official_score: alt_q,
+                    official_stdev: 1200.0,
+                    career_failed_rate: 0.0,
+                },
+            ],
+            chosen: 0,
+            hand_index: 1,
+            chosen_unbiased_official_score: Some(chosen_q),
+            baseline: chosen_q,
+            baseline_stdev: 1200.0,
+            expected_score: chosen_q,
+            expected_rank: String::new(),
+            darc: None,
+        };
+
+        // T0: AI 推荐 Train(0) (Q=81000)，次选 Train(2) (Q=80000)
+        let f0 = mk_frame(0, 0);
+        let s0 = mk_summary(81_000.0, 80_000.0);
+        session
+            .step_luck_p90(&game, &f0, DecisionSurface::Train, &actions, Some(&s0))
+            .expect("t0");
+
+        // 同 (T0, Train) 重复帧 -> 必须幂等退化为 ExternalLuck::Resolved
+        match session.build_external_luck(&f0, DecisionSurface::Train) {
+            ExternalLuck::Resolved { z_luck, sigma_rem } => {
+                assert_eq!(z_luck, session.luck_tracker.z_luck());
+                assert_eq!(sigma_rem, session.luck_tracker.sigma_rem());
+            }
+            ExternalLuck::Preview(_) => panic!("重复 (turn, surface) 帧应返回 Resolved"),
+        }
+
+        // T1: 玩家偏离 AI 一选，实际执行了 Train(2) (train_level_count[2] = 1)
+        let f1 = mk_frame(1, 1);
+        let ctx = session.build_external_luck(&f1, DecisionSurface::Train);
+        assert!(
+            session.pending_decision.is_some(),
+            "build_external_luck 不得修改权威 pending_decision"
+        );
+        let ExternalLuck::Preview(mut preview) = ctx else {
+            panic!("新回合应返回 ExternalLuck::Preview");
+        };
+        let snap = preview
+            .observe_decision(DecisionInput {
+                turn: 1,
+                surface: DecisionSurface::Train,
+                hand_official_score: 80_500.0,
+                best_official_score: 80_500.0,
+                rollout_stdev: 1200.0,
+                career_failed_rate: 0.0,
+                missed_great_success: false,
+            })
+            .expect("preview observe");
+        // 按实际执行的 Train(2) (80_000) 结算：delta_luck = +500，regret = 1000
+        // （若误按 AI 一选 81_000 结算则会变成 -500）
+        assert_eq!(snap.delta_luck, Some(500.0));
+        assert!((snap.total_luck - 500.0).abs() < 1e-9);
+        assert!((snap.total_regret - 1000.0).abs() < 1e-9);
+        assert!(snap.luck_z > 0.0);
+
+        // 端到端验证 prepare_trainer_luck -> select_action -> clear_trainer_luck
+        let mut search_game = game.clone();
+        search_game.turn = 1;
+        search_game.stage = Stage::Train;
+        search_game.base.distribution = vec![Vec::new(); 5];
+        search_game.set_rule_master(42);
+        let real_actions = search_game.list_actions().expect("actions");
+        session.prepare_trainer_luck(&f1, DecisionSurface::Train);
+        let mut rng = StdRng::seed_from_u64(42);
+        let res = session
+            .trainer
+            .as_dyn()
+            .select_action(&search_game, &real_actions, &mut rng);
+        session.clear_trainer_luck();
+        res.expect("search with injected luck");
+        let TrainerChoice::Search(trainer) = &session.trainer else {
+            unreachable!()
+        };
+        let trace = trainer
+            .last_search()
+            .expect("summary")
+            .darc
+            .expect("darc trace");
+        assert!(
+            trace.z_luck.is_some(),
+            "注入的权威 Preview 应产出本回合实时 z_luck"
+        );
     }
 }

@@ -593,6 +593,7 @@ mod tests {
             baseline_stdev: 1000.0,
             expected_score: 80_000.0,
             expected_rank: String::new(),
+            darc: None,
         }
     }
 

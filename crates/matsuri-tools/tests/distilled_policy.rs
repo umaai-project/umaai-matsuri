@@ -107,3 +107,42 @@ fn conflicting_flags_are_rejected() {
     assert!(!off_conflict.status.success());
     assert!(String::from_utf8_lossy(&off_conflict.stderr).contains("--no-distilled"));
 }
+
+#[test]
+fn external_matsuri_config_falls_back_to_repo_distilled() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ext_matsuri_cfg");
+    std::fs::create_dir_all(&dir).expect("建临时目录");
+    let _ = std::fs::remove_file(dir.join("distilled.toml"));
+    let src = matsuri_core::testing::repo_root().join("data/matsuri_config.toml");
+    let ext_cfg = dir.join("matsuri_config.toml");
+    std::fs::copy(&src, &ext_cfg).expect("复制 matsuri_config.toml 到临时目录");
+    let ext_path = ext_cfg.to_string_lossy().to_string();
+
+    let inline = game(&["--search-n", "0"]);
+    let ext = game(&["--search-n", "0", "--matsuri-config", ext_path.as_str()]);
+    let plain = game(&["--search-n", "0", "--no-distilled"]);
+    let ext_plain = game(&[
+        "--search-n",
+        "0",
+        "--matsuri-config",
+        ext_path.as_str(),
+        "--no-distilled",
+    ]);
+    for out in [&inline, &ext, &plain, &ext_plain] {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(
+        score(&ext),
+        score(&inline),
+        "外部 --matsuri-config 无同目录 distilled.toml 时必须回退仓内 data/distilled.toml"
+    );
+    assert_eq!(
+        score(&ext_plain),
+        score(&plain),
+        "外部 --matsuri-config 配合 --no-distilled 必须仍可显式关闭蒸馏"
+    );
+}
