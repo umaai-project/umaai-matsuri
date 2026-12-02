@@ -59,6 +59,20 @@ event = true
 # 刷 PT 档示例：pt_favor_rate = 5.0（配合 --search-n 才有意义）
 # pt_favor_rate = 5.0
 
+# D-ARC 阶段 1 分布风险控制（默认关闭，开启时锁定均匀采样并按实时运气 Z 调度右尾权重）
+[search.darc]
+enabled = false
+alpha = 0.15
+lambda_max = 0.35
+k = 2.5
+z0 = 0.75
+z_cut = 0.20
+lambda_eps = 0.02
+delta_ratio = 0.15
+delta_floor = 150.0
+mu = 6.0
+min_turn = 12
+
 # 零漂移运气追踪与 P90 早期重开策略（置于本文件以保留引擎 ai_config.toml 的严格未知键校验）
 [p90]
 enabled = true

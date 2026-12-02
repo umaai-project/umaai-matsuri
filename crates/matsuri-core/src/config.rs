@@ -15,6 +15,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use umaai::config::{OverlayConfig, parse_with_overlay};
 
+use crate::darc::DarcConfig;
 use crate::deck_config::{DeckParams, DeckTable};
 use crate::luck::P90Config;
 
@@ -76,6 +77,9 @@ pub struct SearchScopeConfig {
     /// 只作用于搜索排序与搜索侧期望分换算；手写训练员（剪枝 / fallback / rollout 教师）
     /// 仍读 [decks.<档>].trainer.pt_favor_rate。用于「评分档手写 + 刷 PT 档搜索」并行取参。
     pub pt_favor_rate: Option<f64>,
+    /// D-ARC 阶段 1 分布风险控制配置（默认关闭，走引擎原生快路径）
+    #[serde(default)]
+    pub darc: DarcConfig,
 }
 
 impl Default for SearchScopeConfig {
@@ -88,6 +92,7 @@ impl Default for SearchScopeConfig {
             advice: true,
             event: true,
             pt_favor_rate: None,
+            darc: DarcConfig::default(),
         }
     }
 }
@@ -424,6 +429,10 @@ impl MatsuriConfig {
         self.p90
             .validate()
             .map_err(|msg| anyhow::anyhow!("p90 配置非法: {msg}"))?;
+        self.search
+            .darc
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("search.darc 配置非法: {msg}"))?;
         if let Some(policy) = &self.distilled {
             policy.validate()?;
         }
@@ -666,5 +675,36 @@ mod tests {
         let resolved = cfg.for_profile("default").expect("default 档应存在");
         assert_eq!(*resolved.deck, DeckParams::default());
         assert!(cfg.for_profile("missing").is_err(), "未知档应报错");
+    }
+
+    #[test]
+    fn search_darc_default_overlay_and_validation() {
+        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
+        assert!(!cfg.search.darc.enabled, "生产默认必须关闭 D-ARC");
+        assert_eq!(cfg.search.darc, DarcConfig::default());
+
+        let overlay = "[search]\nsearch_n = 2048\n[search.darc]\nenabled = true\nalpha = 0.20\nlambda_max = 0.40\n";
+        let merged = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("覆盖层应可合并");
+        assert_eq!(merged.search.search_n, 2048);
+        assert!(merged.search.darc.enabled);
+        assert_eq!(merged.search.darc.alpha, 0.20);
+        assert_eq!(merged.search.darc.lambda_max, 0.40);
+        assert_eq!(merged.search.darc.mu, DarcConfig::default().mu);
+
+        let bad_alpha = "[search.darc]\nalpha = 0.0\n";
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some(bad_alpha)).is_err(),
+            "非法 alpha 必须被拒绝"
+        );
+        let bad_k = "[search.darc]\nk = -1.0\n";
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some(bad_k)).is_err(),
+            "非正 k 必须被拒绝"
+        );
+        let unknown_key = "[search.darc]\nfoo = 1\n";
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some(unknown_key)).is_err(),
+            "未知键必须被拒绝"
+        );
     }
 }
