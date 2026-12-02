@@ -111,9 +111,9 @@ impl MatsuriTrainer {
         let success = 1.0 - failure;
         let uma = game.uma();
         let mut features = [0.0; 10];
-        for i in 0..5 {
+        for (i, slot_feature) in features.iter_mut().enumerate().take(5) {
             let headroom = f64::from((uma.five_status_limit[i] - uma.five_status[i]).max(0));
-            features[i] = f64::from(p.value.status_pt[i]) * success / headroom.max(200.0);
+            *slot_feature = f64::from(p.value.status_pt[i]) * success / headroom.max(200.0);
         }
         features[5] = f64::from(p.value.status_pt[5]) * success / 100.0;
         features[6] = f64::from(p.value.vital) / f64::from(uma.max_vital.max(1));
