@@ -7,7 +7,11 @@
 
 ## 1. 定位与默认开关
 
-- **生产默认关闭**：`[search.darc] enabled = false` 时 100% 走引擎原生快路径，零额外开销，`SearchSummary.darc` 恒为 `None`。
+- **生产默认关闭（不会在对局中自动开启）**：`[search.darc] enabled = false` 是功能总开关，关闭时 100% 走引擎原生 UCB 快路径，零额外开销，`SearchSummary.darc` 恒为 `None`。仅当用户在配置或工作目录覆盖层显式设置 `enabled = true` 后，对局中才会按实时运气 $Z_{\text{luck}}(t)$ 与安全门控动态调节 $\lambda(s_t)$。
+- **阶段 1 默认关闭的原因**：
+  1. **实机算力代价**：在引擎级配对 Successive Halving（Wave 4A）落地前，开启 D-ARC 必须锁定 `use_ucb = false`（均匀 CRN 采样）以消除不等样本右尾偏差，在 `search_n = 8192` 下单回合 rollout 总量约为 UCB 的 **3.5–4 倍**，不适合直接作为全体玩家默认配置；
+  2. **1-ply 收益定位**：阶段 1 仅在根节点做 1-ply 分布重排，核心目标是先打牢「零漂移、零早盘噪声、跨构筑不崩盘」地基，真正显著拉开 P90/P95/P99 天花板需等后续配对 SH + 分位数网络与多步截断随机树落地后再评估默认开启；
+  3. **零回归风险**：保持默认关闭可确保现有玩家与历史回归基线逐位不变，同时需要体验或调参时在覆盖层写入 `[search.darc]` + `enabled = true` 即可启用。
 - **开启期约束**：`enabled = true` 时，构造期锁定主搜索器 `radical_factor_max = 0.0`、`use_ucb = false`（均匀 CRN 采样）、`record_ordered_rollouts = true`（`coarse_advice` 同步开启），并预建默认无偏复评器 `unbiased_eval_n = 256.min(search_n)`（外部显式调用 `.with_unbiased_eval_n(n)` 时按调用方覆盖）。
 - **零侵入引擎仓**：全部逻辑位于本仓，不改动 `umaai_next/`。
 
