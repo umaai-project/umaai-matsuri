@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{Result, bail};
-use rand::SeedableRng;
 use rand::rngs::StdRng;
+use rand::{RngCore, SeedableRng};
 use umaai_core::Data;
 use umaai_core::gamedata::{EventChoice, EventData};
 use umasim::game::{Game, Trainer, UmaFlagsExt};
@@ -25,20 +25,33 @@ use umasim::search::{
 };
 
 use crate::config::{MatsuriConfig, SearchScopeConfig};
-use crate::darc::{BaselineHistory, DarcConfig, Gate as DarcGate};
+use crate::darc::{self, DarcTrace, Gate as DarcGate};
 use crate::diag;
 use crate::game::{Action, MatsuriGame};
+use crate::luck::{ActualChoiceInput, DecisionInput, DecisionSurface, LuckTracker, P90Config};
 use crate::trainer::MatsuriTrainer;
 
-/// 教诲候选剪枝宽度：120 排列全搜不可行，按 lab / 本轮定档取 16
-const ADVICE_TOPK: usize = 16;
-/// D-ARC 安全门的前瞻窗口：距発表会 / 本番不足这么多回合且达标余量为负 → 关风险预算
-const DARC_GATE_HORIZON: i64 = 6;
+/// 两段教诲 Successive Halving 粗筛候选宽度
+const ADVICE_COARSE_TOPK: usize = 32;
+/// 两段教诲 Successive Halving 粗筛单候选 rollout 上限
+const ADVICE_COARSE_N: usize = 256;
+/// 两段教诲 Successive Halving 精筛基础保送人数
+const ADVICE_FINE_TOPK: usize = 8;
+/// 两段教诲 Successive Halving 精筛置信扩容上限
+const ADVICE_FINE_MAX: usize = 10;
+/// 两段教诲 Successive Halving 边界置信保留 Z 阈值
+const ADVICE_ELIMINATE_Z: f64 = 1.0;
 /// 事件搜索最多支持的候选数（dummy token 容量：5 个 Train + 5 个 ActTrain）
 const EVENT_MAX_CHOICES: usize = 10;
+/// D-ARC 安全门控向前检查発表会 / 本番检查点的回合视界
+const DARC_GATE_HORIZON: i32 = 6;
+/// D-ARC 自选比赛义务区间临近保护的剩余回合宽容度（`left <= need + slack`）
+const DARC_OBLIGATION_SLACK: u32 = 2;
+/// 启用 D-ARC 时离线自博弈默认的单动作无偏重估预算上限
+const DARC_DEFAULT_UNBIASED_EVAL_N: usize = 256;
 
 umasim::define_terminal_record!(
-    /// 一次 rollout 的终局五维 / PT（只做展示，不参与搜索排序）
+    /// 一次 rollout 的终局五维 / PT / 官方评分（只做观测展示，不参与搜索排序）
     MatsuriTerminal,
     /// 逐候选终局统计
     MatsuriTerminalStats {
@@ -49,11 +62,12 @@ umasim::define_terminal_record!(
         wisdom => { key: "wisdom", label: "智力", unit: "status" },
         pt => { key: "pt", label: "PT", unit: "pt" },
         career_failed => { key: "career_failed", label: "育成失败", unit: "flag" },
+        official_score => { key: "official_score", label: "官方评分", unit: "score" },
     }
 );
 
 impl MatsuriTerminal {
-    /// 从终局局面提取展示用事实（`total_pt` 失败只影响展示，记 0）
+    /// 从终局局面提取展示用事实（`total_pt` / `calc_score` 失败只影响展示，记 0）
     fn of(game: &MatsuriGame) -> Self {
         let five = game.uma().five_status;
         Self {
@@ -65,8 +79,169 @@ impl MatsuriTerminal {
             pt: f64::from(game.uma().total_pt().unwrap_or(0)),
             // 育成失败（自选赛未达标）是合法终局，不是 rollout 错误；单独记一维供在线告警
             career_failed: if game.career_failed { 1.0 } else { 0.0 },
+            // 官方终局评分（直接取 `calc_score`，不经 PT 偏好折算，供 TD 运气与 P90 统计）
+            official_score: f64::from(game.uma().calc_score().unwrap_or(0)),
         }
     }
+}
+
+/// 搜索结果收口所需的动作元信息
+struct ChoiceMeta {
+    chosen: usize,
+    hand_index: usize,
+    unbiased_official_score: Option<f64>,
+    darc: Option<DarcTrace>,
+}
+
+/// D-ARC 单次决策排序的中间结果（供后续无偏重估与离线 tracker 提交）
+struct DarcDecision {
+    picked: usize,
+    trace: Option<DarcTrace>,
+    hand_official: f64,
+    best_official: f64,
+    is_external: bool,
+}
+
+/// 在线会话向 [`MatsuriSearchTrainer`] 注入的权威运气上下文
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
+pub enum ExternalLuck {
+    /// 尚未观测本回合的权威 `LuckTracker` 只读克隆（搜索完成后在克隆上试算本回合实时 `z_luck` / `sigma_rem`）
+    Preview(LuckTracker),
+    /// 本 `(turn, surface)` 已完成观测的幂等固定快照（真机重复帧复算时避免重复推进）
+    Resolved {
+        /// 当前已实现运气标准化 Z 值
+        z_luck: Option<f64>,
+        /// 当前经解析上界钳制后的剩余不确定度标准差
+        sigma_rem: Option<f64>,
+    },
+}
+
+/// 离线自博弈的内部零漂移运气追踪状态（由 `Mutex` 保护以保持 `Send + Sync`）
+struct OfflineLuckState {
+    tracker: LuckTracker,
+    last_turn: Option<i32>,
+}
+
+impl OfflineLuckState {
+    fn new(p90: P90Config) -> Result<Self> {
+        let tracker = LuckTracker::new(p90)
+            .map_err(|msg| anyhow::anyhow!("初始化内部 LuckTracker 失败: {msg}"))?;
+        Ok(Self {
+            tracker,
+            last_turn: None,
+        })
+    }
+
+    fn preview_clone(&self, turn: i32) -> LuckTracker {
+        let mut cloned = self.tracker.clone();
+        if turn == 0 || self.last_turn.is_some_and(|prev| turn < prev) {
+            cloned.reset();
+        }
+        cloned
+    }
+
+    fn commit_selfplay(&mut self, decision: DecisionInput, actual: ActualChoiceInput) {
+        if decision.turn == 0 || self.last_turn.is_some_and(|prev| decision.turn < prev) {
+            self.tracker.reset();
+        }
+        if self.tracker.observe_decision(decision).is_ok() {
+            let _ = self.tracker.record_actual(actual);
+        }
+        self.last_turn = Some(decision.turn);
+    }
+}
+
+/// 格式化 `diag!` 末尾的 D-ARC 摘要后缀（未启用时返回空串）
+fn darc_diag_suffix(trace: Option<DarcTrace>) -> String {
+    let Some(t) = trace else {
+        return String::new();
+    };
+    let gate = if t.gate.is_safe() { "ok" } else { "closed" };
+    format!(" darc[λ={:.2} gate={gate} flip={}]", t.lambda, t.flipped)
+}
+
+/// 在只读克隆的 `LuckTracker` 上试算本回合实时 `(z_luck, sigma_rem)`
+fn preview_on_tracker(
+    mut tracker: LuckTracker,
+    input: DecisionInput,
+) -> (Option<f64>, Option<f64>) {
+    if tracker.observe_decision(input).is_ok() {
+        (tracker.z_luck(), tracker.sigma_rem())
+    } else {
+        (None, None)
+    }
+}
+
+/// 从搜索输出提取 `LuckTracker` 所需的 `(hand_official, best_official, rollout_stdev, career_failed_rate)`
+fn extract_luck_stats(
+    out: &SearchOutput<Action, MatsuriTerminalStats>,
+    index_map: &[usize],
+    hand_index: usize,
+    fallback_hand: Option<&SearchCandidate>,
+) -> (f64, f64, f64, f64) {
+    let engine_pick = out.best_action_idx;
+    let engine_official = out
+        .terminal_results
+        .get(engine_pick)
+        .map(|t| t.official_score.mean())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let hand_pos = index_map.iter().position(|&orig| orig == hand_index);
+    let hand_official = hand_pos
+        .and_then(|pos| out.terminal_results.get(pos))
+        .map(|t| t.official_score.mean())
+        .filter(|v| v.is_finite())
+        .or_else(|| {
+            fallback_hand
+                .map(|c| c.official_score)
+                .filter(|v| v.is_finite())
+        })
+        .unwrap_or(engine_official);
+    let mut best_official = out
+        .terminal_results
+        .iter()
+        .map(|t| t.official_score.mean())
+        .filter(|v| v.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    if let Some(hand_cand) = fallback_hand
+        && hand_cand.official_score.is_finite()
+    {
+        best_official = best_official.max(hand_cand.official_score);
+    }
+    if !best_official.is_finite() {
+        best_official = hand_official;
+    }
+    let rollout_stdev = out
+        .terminal_results
+        .get(engine_pick)
+        .map(|t| t.official_score.stdev())
+        .filter(|sd| sd.is_finite() && *sd > 0.0)
+        .or_else(|| {
+            hand_pos
+                .and_then(|pos| out.terminal_results.get(pos))
+                .map(|t| t.official_score.stdev())
+                .filter(|sd| sd.is_finite() && *sd > 0.0)
+        })
+        .or_else(|| {
+            out.action_results
+                .get(engine_pick)
+                .map(|r| r.stdev())
+                .filter(|sd| sd.is_finite() && *sd > 0.0)
+        })
+        .unwrap_or(0.0);
+    let career_failed_rate = out
+        .terminal_results
+        .get(engine_pick)
+        .map(|t| t.career_failed.mean())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    (
+        hand_official,
+        best_official,
+        rollout_stdev,
+        career_failed_rate,
+    )
 }
 
 /// 候选按搜索次数加权的期望分（与 `DecisionRecord::baseline_score` 同口径）
@@ -153,11 +328,17 @@ pub struct SearchCandidate {
     pub five: [f64; 5],
     /// 终局 PT 均值
     pub pt: f64,
+    /// 终局官方评分均值（直接累加 `Uma::calc_score`，不经 `pt_favor_rate` 折算；无样本时为 0.0）
+    pub official_score: f64,
+    /// 终局官方评分样本标准差（无有效样本时为 0.0）
+    pub official_stdev: f64,
+    /// 育成失败（自选赛未达标）比例（0.0–1.0；无样本时为 0.0）
+    pub career_failed_rate: f64,
 }
 
 /// 最近一次搜索的摘要
 ///
-/// `chosen` 与 `candidates[].index` 都在**调用方传入的完整候选空间**里：
+/// `chosen`、`hand_index` 与 `candidates[].index` 都在**调用方传入的完整候选空间**里：
 /// 教诲分配会在剪枝后搜索，本结构负责把子集下标映射回原动作下标。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SearchSummary {
@@ -165,6 +346,10 @@ pub struct SearchSummary {
     pub candidates: Vec<SearchCandidate>,
     /// 中选候选在完整候选空间里的下标
     pub chosen: usize,
+    /// 确定性手写基策（`MatsuriTrainer`）在完整候选空间里选出的下标
+    pub hand_index: usize,
+    /// 对中选动作做独立单动作无偏重估后的官方终局均分（`with_unbiased_eval_n(0)` 时为 `None`）
+    pub chosen_unbiased_official_score: Option<f64>,
     /// 本决策开始的期望分基线（候选按样本数加权；与运气分同口径）
     pub baseline: f64,
     /// 单局终局分标准差（候选样本方差按样本数加权的合并；0 = 无有效样本）
@@ -173,6 +358,8 @@ pub struct SearchSummary {
     pub expected_score: f64,
     /// 期望分对应的评价档次名（`constants.rank_names`；数据未初始化时为空串）
     pub expected_rank: String,
+    /// D-ARC 阶段 1 分布排序诊断摘要（`[search.darc].enabled = false` 或 Event 面时为 `None`）
+    pub darc: Option<DarcTrace>,
 }
 
 /// 一次搜索的 rollout 健康度（在线告警 / eval 样本可信度）
@@ -213,6 +400,12 @@ impl RolloutHealth {
 pub struct MatsuriSearchTrainer {
     /// 引擎扁平搜索内核
     search: FlatSearch<MatsuriGame>,
+    /// 教诲两段 Successive Halving 阶段 1 粗筛搜索器
+    coarse_advice: FlatSearch<MatsuriGame>,
+    /// 可选的单动作无偏重估内核（默认 `None`，零开销；启用时只对中选动作跑独立均匀 rollout）
+    unbiased_eval: Option<FlatSearch<MatsuriGame>>,
+    /// 供 `with_unbiased_eval_n` 构造 rollout 教师的剧本配置快照
+    rollout_config: MatsuriConfig,
     /// 手写基策：fallback + rollout 教师（不带任何搜索）
     fallback: MatsuriTrainer,
     /// 搜索作用面（来自 `matsuri_config [search]`）
@@ -227,10 +420,10 @@ pub struct MatsuriSearchTrainer {
     last_ordered: Mutex<Option<OrderedRollouts>>,
     /// 最近一次搜索的健康度
     last_health: Mutex<Option<RolloutHealth>>,
-    /// D-ARC 排序配置（`[search.darc]`；`enabled = false` 时排序口径逐位不变）
-    darc: DarcConfig,
-    /// 跨回合基线历史（算 `z_t`；只在本实例内累积，换局由调用方新建训练员）
-    baselines: Mutex<BaselineHistory>,
+    /// 离线自博弈的内部零漂移运气追踪状态
+    offline_luck: Mutex<OfflineLuckState>,
+    /// 在线会话注入的单次决策权威运气上下文（消费后自动清空）
+    external_luck: Mutex<Option<ExternalLuck>>,
 }
 
 impl MatsuriSearchTrainer {
@@ -251,34 +444,34 @@ impl MatsuriSearchTrainer {
             .search
             .pt_favor_rate
             .unwrap_or(config.deck.trainer.pt_favor_rate);
+        let darc_enabled = config.search.darc.enabled;
+        if darc_enabled {
+            search.radical_factor_max = 0.0;
+            search.use_ucb = false;
+            search.record_ordered_rollouts = true;
+        }
         let pt_favor_rate = search.pt_favor_rate;
         let scope = config.search.clone();
-        let darc = config.search.darc.clone();
-        if let Err(error) = darc.validate() {
-            bail!("[search.darc] 配置非法：{error}");
-        }
-        // D-ARC 需要「候选 × 配对种子」的原始分；引擎默认不采集。开启后每候选保留
-        // `search_n` 条 f64（8 候选 × 8192 ≈ 512 KiB），关闭时零开销。
-        if darc.enabled {
-            search.record_ordered_rollouts = true;
-            // D-ARC 已用 UCVaR 显式处理右尾；再叠非零 radical_factor 就是双重加权，
-            // 既不可解释也无法调参（评审红线）。开启 D-ARC 时强制锁 0。
-            search.radical_factor_max = 0.0;
-            // 分配阶段不能继续按均值加注：UCB 的 `value` 就是 weighted_mean，等于在末端
-            // D-ARC 之前先用均值把样本倾斜给「当前领先者」，高上限动作根本拿不到样本。
-            // 关掉 UCB → 引擎走 `search_uniform`（每候选等量 search_n），分配与排序解耦。
-            // 代价：总次数 = 候选数 × search_n（16 候选 × 1024 ≈ 16k 次），不再是 UCB 的
-            // 「1024×15 + 8192×1」那种倾斜预算。
-            search.use_ucb = false;
-        }
         let fallback = MatsuriTrainer::new(config.clone());
         let probe = Arc::new(Mutex::new(Vec::new()));
-        let searcher = FlatSearch::<MatsuriGame>::new(search)
-            .with_rollout_trainer(MatsuriTrainer::new(config))
+        let searcher = FlatSearch::<MatsuriGame>::new(search.clone())
+            .with_rollout_trainer(MatsuriTrainer::new(config.clone()))
             .with_parallel(true)
             .with_probe(Arc::clone(&probe));
-        Ok(Self {
+        let mut coarse_cfg = search;
+        coarse_cfg.search_n = coarse_cfg.search_n.clamp(1, ADVICE_COARSE_N);
+        coarse_cfg.use_ucb = false;
+        coarse_cfg.radical_factor_max = 0.0;
+        coarse_cfg.record_ordered_rollouts = darc_enabled;
+        let coarse_advice = FlatSearch::<MatsuriGame>::new(coarse_cfg)
+            .with_rollout_trainer(MatsuriTrainer::new(config.clone()))
+            .with_parallel(true);
+        let offline_luck = OfflineLuckState::new(config.p90.clone())?;
+        let trainer = Self {
             search: searcher,
+            coarse_advice,
+            unbiased_eval: None,
+            rollout_config: config,
             fallback,
             scope,
             pt_favor_rate,
@@ -286,9 +479,323 @@ impl MatsuriSearchTrainer {
             probe,
             last_ordered: Mutex::new(None),
             last_health: Mutex::new(None),
-            darc,
-            baselines: Mutex::new(BaselineHistory::new()),
+            offline_luck: Mutex::new(offline_luck),
+            external_luck: Mutex::new(None),
+        };
+        if darc_enabled {
+            let eval_n = DARC_DEFAULT_UNBIASED_EVAL_N.min(trainer.scope.search_n);
+            Ok(trainer.with_unbiased_eval_n(eval_n))
+        } else {
+            Ok(trainer)
+        }
+    }
+
+    /// 注入或清空在线会话的权威运气上下文（单次决策消费后自动清空，避免串帧泄漏）
+    pub fn set_external_luck(&self, ctx: Option<ExternalLuck>) {
+        *self
+            .external_luck
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = ctx;
+    }
+
+    /// 只读克隆外部运气上下文（供两段教诲 Stage 1 粗筛试算，不提前消费）
+    fn peek_external_luck(&self) -> Option<ExternalLuck> {
+        self.external_luck
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 取出并清空外部运气上下文（供最终决策消费）
+    fn take_external_luck(&self) -> Option<ExternalLuck> {
+        self.external_luck
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    /// 构造当前局面的 D-ARC 安全门控
+    fn build_gate(&self, game: &MatsuriGame) -> DarcGate {
+        DarcGate {
+            early_turn: game.turn() < self.scope.darc.min_turn,
+            obligation_pending: game.is_obligation_pending(DARC_OBLIGATION_SLACK),
+            checkpoint_tight: game.is_checkpoint_tight(DARC_GATE_HORIZON),
+            ill: !game.uma().flags.ill.is_empty(),
+        }
+    }
+
+    /// 在只读上下文上试算本回合实时 `(z_luck, sigma_rem)`（绝不修改任何追踪器）
+    fn preview_luck(
+        &self,
+        external: Option<&ExternalLuck>,
+        input: DecisionInput,
+    ) -> (Option<f64>, Option<f64>) {
+        match external {
+            Some(ExternalLuck::Resolved { z_luck, sigma_rem }) => (*z_luck, *sigma_rem),
+            Some(ExternalLuck::Preview(tracker)) => preview_on_tracker(tracker.clone(), input),
+            None => {
+                let cloned = self
+                    .offline_luck
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .preview_clone(input.turn);
+                preview_on_tracker(cloned, input)
+            }
+        }
+    }
+
+    /// 执行 D-ARC 零滞后排序（消费外部上下文；关闭时直接走引擎首选）
+    fn resolve_darc_decision(
+        &self,
+        game: &MatsuriGame,
+        surface: DecisionSurface,
+        out: &SearchOutput<Action, MatsuriTerminalStats>,
+        index_map: &[usize],
+        hand_index: usize,
+        fallback_hand: Option<&SearchCandidate>,
+    ) -> DarcDecision {
+        let external = self.take_external_luck();
+        let engine_pick = out.best_action_idx;
+        if !self.scope.darc.enabled {
+            return DarcDecision {
+                picked: engine_pick,
+                trace: None,
+                hand_official: 0.0,
+                best_official: 0.0,
+                is_external: external.is_some(),
+            };
+        }
+        let (hand_official, best_official, rollout_stdev, career_failed_rate) =
+            extract_luck_stats(out, index_map, hand_index, fallback_hand);
+        let preview_input = DecisionInput {
+            turn: game.turn(),
+            surface,
+            hand_official_score: hand_official,
+            best_official_score: best_official,
+            rollout_stdev,
+            career_failed_rate,
+            missed_great_success: false,
+        };
+        let (z_luck, sigma_rem) = self.preview_luck(external.as_ref(), preview_input);
+        let gate = self.build_gate(game);
+        let picked_darc = out.ordered_rollouts.as_ref().and_then(|ordered| {
+            darc::pick(
+                &ordered.per_candidate,
+                engine_pick,
+                &self.scope.darc,
+                z_luck,
+                sigma_rem,
+                gate,
+            )
+        });
+        let (picked, trace) = match picked_darc {
+            Some(best) => {
+                let chosen_orig = index_map[best.index];
+                let engine_orig = index_map[engine_pick];
+                (
+                    best.index,
+                    Some(DarcTrace {
+                        lambda: best.lambda,
+                        z_luck,
+                        sigma_rem,
+                        delta: best.delta,
+                        gate,
+                        engine_pick: engine_orig,
+                        flipped: chosen_orig != engine_orig,
+                        chosen_ucvar: best.ucvar,
+                        chosen_objective: best.objective,
+                        chosen_penalty: best.penalty,
+                    }),
+                )
+            }
+            None => (engine_pick, None),
+        };
+        DarcDecision {
+            picked,
+            trace,
+            hand_official,
+            best_official,
+            is_external: external.is_some(),
+        }
+    }
+
+    /// 离线模式下向内部 `LuckTracker` 提交本回合观测与实际动作（含无偏重估）
+    fn commit_offline_darc_luck(
+        &self,
+        game: &MatsuriGame,
+        surface: DecisionSurface,
+        out: &SearchOutput<Action, MatsuriTerminalStats>,
+        decision: &DarcDecision,
+        unbiased_official: Option<f64>,
+    ) {
+        if !self.scope.darc.enabled || decision.is_external {
+            return;
+        }
+        let chosen_official = out
+            .terminal_results
+            .get(decision.picked)
+            .map(|t| t.official_score.mean())
+            .filter(|v| v.is_finite())
+            .unwrap_or(decision.hand_official);
+        let rollout_stdev = out
+            .terminal_results
+            .get(decision.picked)
+            .map(|t| t.official_score.stdev())
+            .filter(|sd| sd.is_finite() && *sd > 0.0)
+            .or_else(|| {
+                out.action_results
+                    .get(decision.picked)
+                    .map(|r| r.stdev())
+                    .filter(|sd| sd.is_finite() && *sd > 0.0)
+            })
+            .unwrap_or(0.0);
+        let career_failed_rate = out
+            .terminal_results
+            .get(decision.picked)
+            .map(|t| t.career_failed.mean())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let input = DecisionInput {
+            turn: game.turn(),
+            surface,
+            hand_official_score: decision.hand_official,
+            best_official_score: decision.best_official,
+            rollout_stdev,
+            career_failed_rate,
+            missed_great_success: false,
+        };
+        let actual = ActualChoiceInput {
+            hand_official_score: decision.hand_official,
+            best_official_score: decision.best_official,
+            actual_official_score: chosen_official,
+            unbiased_actual_official_score: unbiased_official,
+        };
+        self.offline_luck
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .commit_selfplay(input, actual);
+    }
+
+    /// 启用中选动作的独立单动作无偏重估（默认 `0` = 关闭，零额外开销）
+    ///
+    /// 当 `n > 0` 时，每次搜索选出 `chosen` 后，使用由当前决策 RNG 克隆并加盐派生的独立种子
+    /// （绝不修改主 `rng`），仅对 `chosen` 单独跑 `n` 次均匀 rollout 并取官方评分均值写入
+    /// [`SearchSummary::chosen_unbiased_official_score`]，以消除 argmax 赢家诅咒偏差。
+    #[must_use]
+    pub fn with_unbiased_eval_n(mut self, n: usize) -> Self {
+        if n == 0 {
+            self.unbiased_eval = None;
+            return self;
+        }
+        let mut cfg = self.search.config().clone();
+        cfg.search_n = n;
+        cfg.use_ucb = false;
+        cfg.record_ordered_rollouts = false;
+        self.unbiased_eval = Some(
+            FlatSearch::<MatsuriGame>::new(cfg)
+                .with_rollout_trainer(MatsuriTrainer::new(self.rollout_config.clone()))
+                .with_parallel(true),
+        );
+        self
+    }
+
+    /// 由主决策 RNG 的只读快照派生独立无偏重估 RNG（不消耗主 `rng`）
+    fn derive_unbiased_rng(rng_snapshot: &StdRng, turn: i32, chosen: usize) -> StdRng {
+        let mut cloned = rng_snapshot.clone();
+        let seed = cloned.next_u64()
+            ^ 0x9E37_79B9_7F4A_7C15
+            ^ (turn as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            ^ (chosen as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+        StdRng::seed_from_u64(seed)
+    }
+
+    /// 对单个动作（Train / Advice）执行独立无偏重估，返回官方评分均值
+    fn eval_action_unbiased(
+        &self,
+        game: &MatsuriGame,
+        action: &Action,
+        chosen: usize,
+        rng_snapshot: &StdRng,
+    ) -> Result<Option<f64>> {
+        let Some(eval) = &self.unbiased_eval else {
+            return Ok(None);
+        };
+        let mut eval_rng = Self::derive_unbiased_rng(rng_snapshot, game.turn(), chosen);
+        let out = eval.search::<MatsuriTerminal, _>(
+            game,
+            std::slice::from_ref(action),
+            &mut eval_rng,
+            MatsuriTerminal::of,
+        )?;
+        Ok(out
+            .terminal_results
+            .first()
+            .map(|t| t.official_score.mean())
+            .filter(|v| v.is_finite()))
+    }
+
+    /// 事件单次 rollout 执行体（供 `search_event` 与独立无偏重估共享）
+    fn run_event_rollout(
+        &self,
+        game: &MatsuriGame,
+        event: &EventData,
+        token: &Action,
+        seed: u64,
+    ) -> Result<RolloutOutcome<MatsuriTerminal>> {
+        let choice = choice_of_token(token)?;
+        let mut sim = game.fork_for_rollout(seed);
+        if !sim.has_pending_event() {
+            bail!("事件搜索缺少事件队列游标");
+        }
+        let mut streams = sim.base.take_rule_streams()?;
+        sim.apply_event(event, choice, &mut streams.event)?;
+        sim.event_cursor += 1;
+        let mut sim_rng = StdRng::seed_from_u64(seed);
+        while sim.has_pending_event() {
+            let next = sim
+                .take_event_at_cursor()
+                .ok_or_else(|| anyhow::anyhow!("事件队列游标越界"))?;
+            sim.run_event(&next, &self.fallback, &mut sim_rng, &mut streams.event)?;
+            sim.event_cursor += 1;
+        }
+        sim.reset_event_queue();
+        sim.base.put_rule_streams(streams);
+        sim.finish_root_stage(token, &self.fallback, &mut sim_rng)?;
+        while sim.next() {
+            sim.run_stage(&self.fallback, &mut sim_rng)?;
+        }
+        sim.on_simulation_end(&self.fallback, &mut sim_rng)?;
+        let score = sim.search_score(self.pt_favor_rate)?;
+        Ok(RolloutOutcome {
+            score,
+            terminal: MatsuriTerminal::of(&sim),
         })
+    }
+
+    /// 对单个事件选项执行独立无偏重估，返回官方评分均值
+    fn eval_event_unbiased(
+        &self,
+        game: &MatsuriGame,
+        event: &EventData,
+        chosen: usize,
+        rng_snapshot: &StdRng,
+    ) -> Result<Option<f64>> {
+        let Some(eval) = &self.unbiased_eval else {
+            return Ok(None);
+        };
+        let token = event_token(chosen);
+        let mut eval_rng = Self::derive_unbiased_rng(rng_snapshot, game.turn(), chosen);
+        let out = eval.search_with_terminal(
+            game,
+            std::slice::from_ref(&token),
+            &mut eval_rng,
+            |g, tok, seed| self.run_event_rollout(g, event, tok, seed),
+        )?;
+        Ok(out
+            .terminal_results
+            .first()
+            .map(|t| t.official_score.mean())
+            .filter(|v| v.is_finite()))
     }
 
     /// 最近一次搜索摘要（在线档在 `select_action` / `select_event_choice` 之后取）
@@ -374,118 +881,52 @@ impl MatsuriSearchTrainer {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(health);
     }
 
-    /// D-ARC 排序：用配对原始分替换引擎的均值 argmax
-    ///
-    /// 回退链（任一步不满足即回落到引擎选择，不改任何其它字段口径）：
-    /// 未启用 → 引擎选择；无 `ordered_rollouts` → 引擎选择；配对行不足 → 引擎选择。
-    fn darc_pick(
-        &self,
-        game: &MatsuriGame,
+    /// 从 `SearchOutput` 的第 `position` 个候选构造 [`SearchCandidate`]
+    fn candidate_of(
         out: &SearchOutput<Action, MatsuriTerminalStats>,
-        obligation_pending: bool,
-    ) -> usize {
-        let engine_pick = out.best_action_idx;
-        if !self.darc.enabled {
-            return engine_pick;
-        }
-        let Some(ordered) = out.ordered_rollouts.as_ref() else {
-            return engine_pick;
-        };
-        let candidates = out.action_results.len();
-        if candidates == 0 || ordered.per_candidate.len() != candidates {
-            return engine_pick;
-        }
-        // 任一行短槽 / 失败槽 / 非有限分 → 本次不重排：不能用「仅成功的子集」冒充原分布
-        // （失败若与动作相关，筛掉失败行会把高风险动作的分布系统性抬高）
-        let per = &ordered.per_candidate;
-        let depth = per[0].len();
-        if depth == 0 || per.iter().any(|row| row.len() != depth) {
-            return engine_pick;
-        }
-        let rows: Option<Vec<Vec<f64>>> = per
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .map(|&slot| slot.filter(|v| v.is_finite()))
-                    .collect()
-            })
-            .collect();
-        let Some(rows) = rows else {
-            return engine_pick;
-        };
-        // 本回合基线：各候选等样本，故为「各候选样本均值」的平均
-        let current_baseline = rows
-            .iter()
-            .map(|row| row.iter().sum::<f64>() / row.len() as f64)
-            .sum::<f64>()
-            / candidates as f64;
-        let (z, gate) = {
-            let mut history = self
-                .baselines
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let z = history.z(current_baseline, self.darc.min_history);
-            history.push(current_baseline);
-            (z, self.darc_gate(game, obligation_pending))
-        };
-        match crate::darc::pick(&rows, engine_pick, &self.darc, z, gate) {
-            Some(pick) => {
-                if std::env::var_os("MATSURI_DARC_AUDIT").is_some() {
-                    let cfg = self.search.config();
-                    eprintln!(
-                        "【D-ARC】 radical_factor_max={} use_ucb={} ordered={} candidates={} samples_each={} lambda={}",
-                        cfg.radical_factor_max,
-                        cfg.use_ucb,
-                        cfg.record_ordered_rollouts,
-                        candidates,
-                        depth,
-                        pick.lambda
-                    );
-                }
-                if pick.index != engine_pick {
-                    diag!(
-                        "【D-ARC】T{} 均值首选 #{} → 分布首选 #{} \
-                         λ={:.2} 引擎首选均值={} 中选P50={:.0} UCVaR={:.0} J={:.0}",
-                        game.turn(),
-                        engine_pick,
-                        pick.index,
-                        pick.lambda,
-                        out.action_results[engine_pick].mean().round(),
-                        pick.stats.median,
-                        pick.stats.ucv,
-                        pick.objective
-                    );
-                }
-                pick.index
-            }
-            None => engine_pick,
-        }
-    }
-
-    /// 安全门控：义务赛 / 発表会达标余量 / 异常状态
-    ///
-    /// 义务赛与达标余量都在「事后无法补救」的位置关风险预算：宁可少一次搏命，
-    /// 不能把左尾打穿。异常状态位（变胖 / 不调）首版未接，见 `docs/darc.md` 待接项。
-    fn darc_gate(&self, game: &MatsuriGame, obligation_pending: bool) -> DarcGate {
-        let turn = i64::from(game.turn());
-        let checkpoint_tight = game.data.schedule.iter().any(|schedule| {
-            let left = i64::from(schedule.turn) - turn;
-            if !(0..=DARC_GATE_HORIZON).contains(&left) {
-                return false;
-            }
-            let reached = game
-                .acts
-                .level
-                .iter()
-                .filter(|level| **level >= schedule.need_act_level)
-                .count() as i32;
-            reached < schedule.need_act_num
-        });
-        DarcGate {
-            obligation_pending,
-            checkpoint_tight,
-            ill: false,
-        }
+        position: usize,
+        index: usize,
+        description: String,
+    ) -> Option<SearchCandidate> {
+        let result = out.action_results.get(position)?;
+        let terminal = out
+            .terminal_results
+            .get(position)
+            .copied()
+            .unwrap_or_default();
+        let official_score = terminal.official_score.mean();
+        let official_stdev = terminal.official_score.stdev();
+        let career_failed_rate = terminal.career_failed.mean();
+        Some(SearchCandidate {
+            index,
+            description,
+            score: result.weighted_mean(out.radical_factor),
+            stdev: result.stdev(),
+            n: result.count(),
+            five: [
+                terminal.speed.mean(),
+                terminal.stamina.mean(),
+                terminal.power.mean(),
+                terminal.guts.mean(),
+                terminal.wisdom.mean(),
+            ],
+            pt: terminal.pt.mean(),
+            official_score: if official_score.is_finite() {
+                official_score
+            } else {
+                0.0
+            },
+            official_stdev: if official_stdev.is_finite() {
+                official_stdev
+            } else {
+                0.0
+            },
+            career_failed_rate: if career_failed_rate.is_finite() {
+                career_failed_rate
+            } else {
+                0.0
+            },
+        })
     }
 
     /// 搜索结果 → 摘要（`index_map` 把搜索输入下标映射回完整候选空间）
@@ -498,34 +939,12 @@ impl MatsuriSearchTrainer {
         out: &SearchOutput<Action, MatsuriTerminalStats>,
         index_map: impl Fn(usize) -> usize,
         describe: impl Fn(usize) -> String,
-        chosen: usize,
+        meta: ChoiceMeta,
     ) -> SearchSummary {
-        let candidates: Vec<SearchCandidate> = out
-            .action_results
-            .iter()
-            .enumerate()
-            .map(|(position, result)| {
-                let terminal = out
-                    .terminal_results
-                    .get(position)
-                    .copied()
-                    .unwrap_or_default();
+        let candidates: Vec<SearchCandidate> = (0..out.action_results.len())
+            .filter_map(|position| {
                 let index = index_map(position);
-                SearchCandidate {
-                    index,
-                    description: describe(index),
-                    score: result.weighted_mean(out.radical_factor),
-                    stdev: result.stdev(),
-                    n: result.count(),
-                    five: [
-                        terminal.speed.mean(),
-                        terminal.stamina.mean(),
-                        terminal.power.mean(),
-                        terminal.guts.mean(),
-                        terminal.wisdom.mean(),
-                    ],
-                    pt: terminal.pt.mean(),
-                }
+                Self::candidate_of(out, position, index, describe(index))
             })
             .collect();
         let baseline = weighted_baseline(&candidates);
@@ -549,21 +968,24 @@ impl MatsuriSearchTrainer {
             .unwrap_or_default();
         SearchSummary {
             candidates,
-            chosen,
+            chosen: meta.chosen,
+            hand_index: meta.hand_index,
+            chosen_unbiased_official_score: meta.unbiased_official_score,
             baseline,
             baseline_stdev,
             expected_score,
             expected_rank,
+            darc: meta.darc,
         }
     }
 
-    /// 候选剪枝：手写分排序取前 K，并强制并入手写 argmax
+    /// 候选剪枝：手写分排序取前 K，并强制并入手写 argmax；返回 `(子集动作, 原下标表, 手写 argmax 原下标)`
     fn prune(
         &self,
         game: &MatsuriGame,
         actions: &[Action],
         topk: usize,
-    ) -> Result<(Vec<Action>, Vec<usize>)> {
+    ) -> Result<(Vec<Action>, Vec<usize>, usize)> {
         let mut scored = self.fallback.score_actions(game, actions)?;
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         // 保证搜索空间不劣于「本点走纯手写」：手写 argmax 必须在子集里。
@@ -577,15 +999,17 @@ impl MatsuriSearchTrainer {
             .take(topk)
             .map(|(i, _)| i)
             .collect();
-        if !keep.contains(&hand)
-            && let Some(last) = keep.last_mut()
-        {
-            *last = hand;
+        if !keep.contains(&hand) {
+            if let Some(last) = keep.last_mut() {
+                *last = hand;
+            } else {
+                keep.push(hand);
+            }
         }
         keep.sort_unstable();
         keep.dedup();
         let subset = keep.iter().map(|&index| actions[index].clone()).collect();
-        Ok((subset, keep))
+        Ok((subset, keep, hand))
     }
 
     /// Train 主动作搜索
@@ -595,6 +1019,8 @@ impl MatsuriSearchTrainer {
         actions: &[Action],
         rng: &mut StdRng,
     ) -> Result<usize> {
+        let mut dummy_rng = StdRng::seed_from_u64(0);
+        let hand_index = self.fallback.select_action(game, actions, &mut dummy_rng)?;
         // Train 全候选（ramen 口径）；唯一例外是自选比赛最后期限：其余动作必然育成失败，
         // 只搜比赛——必败候选不占预算、不进期望基线（否则该回合期望 / 运气被拉低、下回合弹回）
         let keep: Vec<usize> = match game.forced_race(actions) {
@@ -608,70 +1034,304 @@ impl MatsuriSearchTrainer {
         let out =
             self.search
                 .search::<MatsuriTerminal, _>(game, &subset, rng, MatsuriTerminal::of)?;
-        let picked = self.darc_pick(game, &out, game.forced_race(actions).is_some());
+        let darc_decision =
+            self.resolve_darc_decision(game, DecisionSurface::Train, &out, &keep, hand_index, None);
+        let picked = darc_decision.picked;
         let chosen = keep[picked];
+        let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
+        self.commit_offline_darc_luck(game, DecisionSurface::Train, &out, &darc_decision, unbiased);
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
+        let darc_suffix = darc_diag_suffix(darc_decision.trace);
         self.set_last(self.summary_of(
             game,
             &out,
             |position| keep[position],
             |index| actions[index].decision_label(),
-            chosen,
+            ChoiceMeta {
+                chosen,
+                hand_index,
+                unbiased_official_score: unbiased,
+                darc: darc_decision.trace,
+            },
         ));
         self.record_rollout(&out);
         diag!(
-            "【搜索】T{} Train 候选 {} × {} → #{} {} 均值={:.0} 耗时={}ms",
+            "【搜索】T{} Train 候选 {} × {} → #{} {} 均值={:.0} 耗时={}ms{}",
             game.turn(),
             subset.len(),
             self.search.config().search_n,
             chosen,
             actions[chosen],
             mean,
-            started.elapsed().as_millis()
+            started.elapsed().as_millis(),
+            darc_suffix
         );
         Ok(chosen)
     }
 
-    /// 教诲分配搜索：手写价值矩阵剪枝后交给 FlatSearch
+    /// 教诲分配搜索：超过 `ADVICE_FINE_TOPK` 候选时走 32→8..10 两段 Successive Halving，否则直接精筛
     fn search_advice(
         &self,
         game: &MatsuriGame,
         actions: &[Action],
         rng: &mut StdRng,
     ) -> Result<usize> {
-        let (subset, map) = self.prune(game, actions, ADVICE_TOPK)?;
+        if actions.len() > ADVICE_FINE_TOPK {
+            return self.search_advice_two_stage(&self.coarse_advice, game, actions, rng);
+        }
+        let (subset, map, hand_index) = self.prune(game, actions, ADVICE_FINE_TOPK)?;
         if subset.len() < 2 {
+            self.set_external_luck(None);
             return self.fallback.select_action(game, actions, rng);
         }
         let started = Instant::now();
         let out =
             self.search
                 .search::<MatsuriTerminal, _>(game, &subset, rng, MatsuriTerminal::of)?;
-        let picked = self.darc_pick(game, &out, false);
+        let darc_decision =
+            self.resolve_darc_decision(game, DecisionSurface::Advice, &out, &map, hand_index, None);
+        let picked = darc_decision.picked;
         let chosen = map[picked];
+        let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
+        self.commit_offline_darc_luck(
+            game,
+            DecisionSurface::Advice,
+            &out,
+            &darc_decision,
+            unbiased,
+        );
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
+        let darc_suffix = darc_diag_suffix(darc_decision.trace);
         self.set_last(self.summary_of(
             game,
             &out,
             |position| map[position],
-            |index| match &actions[index] {
-                Action::AssignAdvice(assign) => {
-                    assign.describe(&game.advice_slots(), &game.advice_fused())
-                }
-                other => other.decision_label(),
+            |index| Self::describe_advice_action(game, &actions[index]),
+            ChoiceMeta {
+                chosen,
+                hand_index,
+                unbiased_official_score: unbiased,
+                darc: darc_decision.trace,
             },
-            chosen,
         ));
         self.record_rollout(&out);
         diag!(
-            "【搜索】T{} 教诲 候选 {}→{} × {} → 方案{} 均值={:.0} 耗时={}ms",
+            "【搜索】T{} 教诲 候选 {}→{} × {} → 方案{} 均值={:.0} 耗时={}ms{}",
             game.turn(),
             actions.len(),
             subset.len(),
             self.search.config().search_n,
             chosen,
             mean,
-            started.elapsed().as_millis()
+            started.elapsed().as_millis(),
+            darc_suffix
+        );
+        Ok(chosen)
+    }
+
+    fn describe_advice_action(game: &MatsuriGame, action: &Action) -> String {
+        match action {
+            Action::AssignAdvice(assign) => {
+                assign.describe(&game.advice_slots(), &game.advice_fused())
+            }
+            other => other.decision_label(),
+        }
+    }
+
+    /// 两段教诲 Successive Halving：Stage 1 粗筛 top-32（均匀配对 `<=256`）→ 置信保留 8..=10 → Stage 2 精筛
+    ///
+    /// 若手写 `hand_index` 未晋级 Stage 2，仍将其 Stage 1 的无偏 [`SearchCandidate`] 追加进最终
+    /// [`SearchSummary::candidates`]，保证 `LuckTracker` 始终可解析 `hand_index`，同时 `chosen`
+    /// 严格仅从 Stage 2 晋级候选中产生。
+    fn search_advice_two_stage(
+        &self,
+        coarse: &FlatSearch<MatsuriGame>,
+        game: &MatsuriGame,
+        actions: &[Action],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        let (coarse_subset, coarse_map, hand_index) =
+            self.prune(game, actions, ADVICE_COARSE_TOPK)?;
+        if coarse_subset.len() < 2 {
+            self.set_external_luck(None);
+            return self.fallback.select_action(game, actions, rng);
+        }
+        let started = Instant::now();
+        // 保持契约「每次搜索恰好消费决策流 1 次 next_u64」：由单字派生两段互不相交的子流
+        let base_seed = rng.next_u64();
+        let mut coarse_rng = StdRng::seed_from_u64(base_seed ^ 0x517C_C1B7_2722_0A95);
+        let mut fine_rng = StdRng::seed_from_u64(base_seed ^ 0x94D0_49BB_1331_11EB);
+        let coarse_out = coarse.search::<MatsuriTerminal, _>(
+            game,
+            &coarse_subset,
+            &mut coarse_rng,
+            MatsuriTerminal::of,
+        )?;
+
+        let se_of = |pos: usize| -> f64 {
+            let res = &coarse_out.action_results[pos];
+            let n = res.count();
+            if n > 0 {
+                res.stdev() / (n as f64).sqrt()
+            } else {
+                0.0
+            }
+        };
+        let ranked: Vec<(usize, usize, f64, f64)> = if self.scope.darc.enabled {
+            let external_peek = self.peek_external_luck();
+            let (hand_official, best_official, rollout_stdev, career_failed_rate) =
+                extract_luck_stats(&coarse_out, &coarse_map, hand_index, None);
+            let preview_input = DecisionInput {
+                turn: game.turn(),
+                surface: DecisionSurface::Advice,
+                hand_official_score: hand_official,
+                best_official_score: best_official,
+                rollout_stdev,
+                career_failed_rate,
+                missed_great_success: false,
+            };
+            let (z_luck, sigma_rem) = self.preview_luck(external_peek.as_ref(), preview_input);
+            let gate = self.build_gate(game);
+            let darc_picks = coarse_out.ordered_rollouts.as_ref().and_then(|ordered| {
+                darc::rank(
+                    &ordered.per_candidate,
+                    coarse_out.best_action_idx,
+                    &self.scope.darc,
+                    z_luck,
+                    sigma_rem,
+                    gate,
+                )
+            });
+            if let Some(picks) = darc_picks {
+                picks
+                    .into_iter()
+                    .map(|p| (p.index, coarse_map[p.index], p.objective, se_of(p.index)))
+                    .collect()
+            } else {
+                let mut fallback_ranked: Vec<(usize, usize, f64, f64)> = coarse_out
+                    .action_results
+                    .iter()
+                    .enumerate()
+                    .map(|(pos, res)| {
+                        (
+                            pos,
+                            coarse_map[pos],
+                            res.weighted_mean(coarse_out.radical_factor),
+                            se_of(pos),
+                        )
+                    })
+                    .collect();
+                fallback_ranked.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+                fallback_ranked
+            }
+        } else {
+            let mut mean_ranked: Vec<(usize, usize, f64, f64)> = coarse_out
+                .action_results
+                .iter()
+                .enumerate()
+                .map(|(pos, res)| {
+                    (
+                        pos,
+                        coarse_map[pos],
+                        res.weighted_mean(coarse_out.radical_factor),
+                        se_of(pos),
+                    )
+                })
+                .collect();
+            mean_ranked.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+            mean_ranked
+        };
+
+        let n_coarse = ranked.len();
+        let mut keep = ADVICE_FINE_TOPK.min(n_coarse);
+        let max_keep = ADVICE_FINE_MAX.min(n_coarse);
+        while keep < max_keep {
+            let prev = ranked[keep - 1];
+            let next = ranked[keep];
+            let gap = (prev.2 - next.2).abs();
+            let bound = ADVICE_ELIMINATE_Z * prev.3.hypot(next.3);
+            if gap < bound {
+                keep += 1;
+            } else {
+                break;
+            }
+        }
+
+        let mut fine_map: Vec<usize> = ranked[..keep].iter().map(|&(_, orig, _, _)| orig).collect();
+        fine_map.sort_unstable();
+
+        // 若 hand 未进 Stage 2，保留 Stage 1 的候选观测供 LuckTracker 解析 hand_official_score
+        let extra_hand_candidate = if fine_map.contains(&hand_index) {
+            None
+        } else {
+            coarse_map
+                .iter()
+                .position(|&orig| orig == hand_index)
+                .and_then(|pos| {
+                    Self::candidate_of(
+                        &coarse_out,
+                        pos,
+                        hand_index,
+                        Self::describe_advice_action(game, &actions[hand_index]),
+                    )
+                })
+        };
+
+        let fine_subset: Vec<Action> = fine_map.iter().map(|&idx| actions[idx].clone()).collect();
+        let fine_out = self.search.search::<MatsuriTerminal, _>(
+            game,
+            &fine_subset,
+            &mut fine_rng,
+            MatsuriTerminal::of,
+        )?;
+        let darc_decision = self.resolve_darc_decision(
+            game,
+            DecisionSurface::Advice,
+            &fine_out,
+            &fine_map,
+            hand_index,
+            extra_hand_candidate.as_ref(),
+        );
+        let picked = darc_decision.picked;
+        let chosen = fine_map[picked];
+        let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
+        self.commit_offline_darc_luck(
+            game,
+            DecisionSurface::Advice,
+            &fine_out,
+            &darc_decision,
+            unbiased,
+        );
+        let mean = fine_out.action_results[picked].weighted_mean(fine_out.radical_factor);
+        let darc_suffix = darc_diag_suffix(darc_decision.trace);
+        let mut summary = self.summary_of(
+            game,
+            &fine_out,
+            |position| fine_map[position],
+            |index| Self::describe_advice_action(game, &actions[index]),
+            ChoiceMeta {
+                chosen,
+                hand_index,
+                unbiased_official_score: unbiased,
+                darc: darc_decision.trace,
+            },
+        );
+        if let Some(hand_cand) = extra_hand_candidate {
+            summary.candidates.push(hand_cand);
+        }
+        self.set_last(summary);
+        self.record_rollout(&fine_out);
+        diag!(
+            "【搜索】T{} 教诲SH 候选 {}→{}→{} × {} → 方案{} 均值={:.0} 耗时={}ms{}",
+            game.turn(),
+            actions.len(),
+            coarse_subset.len(),
+            fine_subset.len(),
+            self.search.config().search_n,
+            chosen,
+            mean,
+            started.elapsed().as_millis(),
+            darc_suffix
         );
         Ok(chosen)
     }
@@ -688,55 +1348,50 @@ impl MatsuriSearchTrainer {
         choices: &[Vec<EventChoice>],
         rng: &mut StdRng,
     ) -> Result<usize> {
+        let mut dummy_rng = StdRng::seed_from_u64(0);
+        let hand_index = self
+            .fallback
+            .select_event_choice(game, event, choices, &mut dummy_rng)?;
         let tokens: Vec<Action> = (0..choices.len()).map(event_token).collect();
         let started = Instant::now();
-        let pt = self.pt_favor_rate;
-        let fallback = &self.fallback;
         let out = self
             .search
             .search_with_terminal(game, &tokens, rng, |g, token, seed| {
-                let choice = choice_of_token(token)?;
-                let mut sim = g.fork_for_rollout(seed);
-                if !sim.has_pending_event() {
-                    bail!("事件搜索缺少事件队列游标");
-                }
-                let mut streams = sim.base.take_rule_streams()?;
-                // 当前事件选项
-                sim.apply_event(event, choice, &mut streams.event)?;
-                sim.event_cursor += 1;
-                // 同一 stage 的剩余事件从下一个继续（fallback 决策 / 结算）
-                let mut sim_rng = StdRng::seed_from_u64(seed);
-                while sim.has_pending_event() {
-                    // 与 `run_event_queue` 同口径：取走当前槽留占位，避免每事件一次深拷贝
-                    let next = sim
-                        .take_event_at_cursor()
-                        .ok_or_else(|| anyhow::anyhow!("事件队列游标越界"))?;
-                    sim.run_event(&next, fallback, &mut sim_rng, &mut streams.event)?;
-                    sim.event_cursor += 1;
-                }
-                sim.reset_event_queue();
-                sim.base.put_rule_streams(streams);
-                // 事件可能在 Begin / End 内部结算：由剧本按根动作补完当前阶段
-                // （Begin 补 begin_tail，End 补教诲窗口与尾部），再推进到下一阶段。
-                sim.finish_root_stage(token, fallback, &mut sim_rng)?;
-                while sim.next() {
-                    sim.run_stage(fallback, &mut sim_rng)?;
-                }
-                sim.on_simulation_end(fallback, &mut sim_rng)?;
-                let score = sim.search_score(pt)?;
-                Ok(RolloutOutcome {
-                    score,
-                    terminal: MatsuriTerminal::of(&sim),
-                })
+                self.run_event_rollout(g, event, token, seed)
             })?;
-        let picked = self.darc_pick(game, &out, false);
+        let picked = out.best_action_idx;
+        let unbiased = self.eval_event_unbiased(game, event, picked, rng)?;
+        if self.scope.darc.enabled && self.peek_external_luck().is_none() {
+            let index_map: Vec<usize> = (0..choices.len()).collect();
+            let (hand_official, best_official, _, _) =
+                extract_luck_stats(&out, &index_map, hand_index, None);
+            let event_decision = DarcDecision {
+                picked,
+                trace: None,
+                hand_official,
+                best_official,
+                is_external: false,
+            };
+            self.commit_offline_darc_luck(
+                game,
+                DecisionSurface::Event,
+                &out,
+                &event_decision,
+                unbiased,
+            );
+        }
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
         self.set_last(self.summary_of(
             game,
             &out,
             |position| position,
             |index| format!("选项{}", index + 1),
-            picked,
+            ChoiceMeta {
+                chosen: picked,
+                hand_index,
+                unbiased_official_score: unbiased,
+                darc: None,
+            },
         ));
         self.record_rollout(&out);
         diag!(
@@ -767,6 +1422,7 @@ impl Trainer<MatsuriGame> for MatsuriSearchTrainer {
             bail!("候选动作为空，无法选择");
         }
         if actions.len() == 1 {
+            self.set_external_luck(None);
             return self.fallback.select_action(game, actions, rng);
         }
         if actions
@@ -776,12 +1432,14 @@ impl Trainer<MatsuriGame> for MatsuriSearchTrainer {
             return if self.scope.advice {
                 self.search_advice(game, actions, rng)
             } else {
+                self.set_external_luck(None);
                 self.fallback.select_action(game, actions, rng)
             };
         }
         if self.scope.train {
             self.search_train(game, actions, rng)
         } else {
+            self.set_external_luck(None);
             self.fallback.select_action(game, actions, rng)
         }
     }
@@ -862,6 +1520,9 @@ mod tests {
             n,
             five: [0.0; 5],
             pt: score,
+            official_score: score,
+            official_stdev: stdev,
+            career_failed_rate: 0.0,
         };
         let candidates = [candidate(100.0, 10.0, 3), candidate(200.0, 20.0, 1)];
         assert!(
@@ -900,19 +1561,6 @@ mod tests {
             game.search_score(1.0).expect("搜索分"),
             "占位叶估应等于 pt_favor=1.0 的搜索分"
         );
-    }
-
-    /// 开启 D-ARC 必须同时：记录配对原始分、锁 radical_factor、关 UCB 分配
-    #[test]
-    fn darc_forces_paired_recording_zero_radical_and_uniform_alloc() {
-        let mut cfg = MatsuriConfig::default();
-        cfg.search.search_n = 4;
-        cfg.search.darc.enabled = true;
-        let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default()).expect("搜索训练员");
-        let search = trainer.search.config();
-        assert!(search.record_ordered_rollouts, "D-ARC 需要配对原始分");
-        assert_eq!(search.radical_factor_max, 0.0, "radical 必须锁 0");
-        assert!(!search.use_ucb, "分配必须走 uniform，不能按均值加注");
     }
 
     /// 最近一次搜索摘要：候选分 / 样本数 / 中选下标与返回值一致；fallback 时清空
@@ -1023,5 +1671,884 @@ mod tests {
         );
         probe.next_u64();
         assert_eq!(rng.next_u64(), probe.next_u64(), "决策流仍只消费一个随机字");
+    }
+
+    /// `MatsuriTerminal::of` 的 `official_score` 与 `uma.calc_score()` 逐点相等（含切者激活）
+    #[test]
+    fn official_score_matches_uma_score() {
+        let mut game = crate::testing::sample_game();
+        game.base.uma.skill_pt = 1500;
+        let normal_score = game.uma().calc_score().expect("常规评分");
+        let normal_term = MatsuriTerminal::of(&game);
+        assert_eq!(
+            normal_term.official_score,
+            f64::from(normal_score),
+            "常规状态下 official_score 应精确等于 calc_score"
+        );
+
+        // 开启切者（改变 pt_score_rate_factor）：official_score 仍应精确等于 calc_score
+        game.base.uma.flags.qiezhe = true;
+        game.base.uma.flags.xiaoqie = false;
+        let qiezhe_score = game.uma().calc_score().expect("切者评分");
+        assert_ne!(
+            qiezhe_score, normal_score,
+            "切者应改变有 skill_pt 时的官方评分"
+        );
+        let qiezhe_term = MatsuriTerminal::of(&game);
+        assert_eq!(
+            qiezhe_term.official_score,
+            f64::from(qiezhe_score),
+            "切者激活时 official_score 应精确等于 calc_score，无反推漂移"
+        );
+    }
+
+    /// Train / Advice / Event 三决策面的 `hand_index` 与 `MatsuriTrainer` 一致且在搜索候选内
+    #[test]
+    fn hand_index_matches_fallback_across_surfaces() {
+        let mut cfg = MatsuriConfig::default();
+        cfg.search.search_n = 1;
+        cfg.search.train = true;
+        cfg.search.advice = true;
+        cfg.search.event = true;
+        let fallback = MatsuriTrainer::new(cfg.clone());
+        let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(1))
+            .expect("搜索训练员");
+
+        // 1. Train 决策面
+        let mut train_game = crate::testing::sample_game();
+        train_game.stage = Stage::Train;
+        train_game.plan = train_game.derive_plan();
+        train_game.base.distribution = vec![Vec::new(); 5];
+        let train_actions = vec![Action::Train(0), Action::Train(4), Action::Rest];
+        let expected_train = fallback
+            .select_action(&train_game, &train_actions, &mut StdRng::seed_from_u64(0))
+            .expect("Train 手写");
+        let mut rng = StdRng::seed_from_u64(77);
+        let mut probe = StdRng::seed_from_u64(77);
+        trainer
+            .select_action(&train_game, &train_actions, &mut rng)
+            .expect("Train 搜索");
+        let train_summary = trainer.last_search().expect("Train 摘要");
+        assert_eq!(train_summary.hand_index, expected_train);
+        assert!(
+            train_summary
+                .candidates
+                .iter()
+                .any(|c| c.index == train_summary.hand_index),
+            "Train hand_index 应在 candidates 内"
+        );
+        for c in &train_summary.candidates {
+            assert!(c.official_score.is_finite());
+            assert!(c.official_stdev >= 0.0 && c.official_stdev.is_finite());
+        }
+        probe.next_u64();
+        assert_eq!(rng.next_u64(), probe.next_u64(), "Train 决策流仅消费 1 字");
+
+        // 2. Advice 决策面（120 候选剪枝到 top-16，hand_index 必须保留在候选子集内）
+        let mut advice_game = crate::testing::sample_game();
+        advice_game.stage = Stage::Begin;
+        advice_game.ensure_base_advice();
+        let advice_actions = advice_game.advice_actions();
+        assert!(advice_actions.len() > ADVICE_FINE_TOPK);
+        let expected_advice = fallback
+            .select_action(&advice_game, &advice_actions, &mut StdRng::seed_from_u64(0))
+            .expect("Advice 手写");
+        let mut rng = StdRng::seed_from_u64(88);
+        let mut probe = StdRng::seed_from_u64(88);
+        trainer
+            .select_action(&advice_game, &advice_actions, &mut rng)
+            .expect("Advice 搜索");
+        let advice_summary = trainer.last_search().expect("Advice 摘要");
+        assert_eq!(advice_summary.hand_index, expected_advice);
+        assert!(
+            advice_summary
+                .candidates
+                .iter()
+                .any(|c| c.index == advice_summary.hand_index),
+            "Advice 剪枝后 hand_index 必须在 candidates 内"
+        );
+        for c in &advice_summary.candidates {
+            assert!(c.official_score.is_finite());
+            assert!(c.official_stdev >= 0.0 && c.official_stdev.is_finite());
+        }
+        probe.next_u64();
+        assert_eq!(rng.next_u64(), probe.next_u64(), "Advice 决策流仅消费 1 字");
+
+        // 3. Event 决策面
+        let mut event_game = crate::testing::sample_game();
+        event_game.stage = Stage::Begin;
+        event_game.plan = event_game.derive_plan();
+        let event = EventData {
+            id: 999_001,
+            name: "测试双选事件".to_string(),
+            choices: vec![
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        status_pt: [20, 0, 0, 0, 0, 10],
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        vital: 20,
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+            ],
+            ..EventData::default()
+        };
+        event_game.set_pending_events(vec![event.clone()]);
+        let expected_event = fallback
+            .select_event_choice(
+                &event_game,
+                &event,
+                &event.choices,
+                &mut StdRng::seed_from_u64(0),
+            )
+            .expect("Event 手写");
+        let mut rng = StdRng::seed_from_u64(99);
+        let mut probe = StdRng::seed_from_u64(99);
+        trainer
+            .select_event_choice(&event_game, &event, &event.choices, &mut rng)
+            .expect("Event 搜索");
+        let event_summary = trainer.last_search().expect("Event 摘要");
+        assert_eq!(event_summary.hand_index, expected_event);
+        assert!(
+            event_summary
+                .candidates
+                .iter()
+                .any(|c| c.index == event_summary.hand_index),
+            "Event hand_index 应在 candidates 内"
+        );
+        for c in &event_summary.candidates {
+            assert!(c.official_score.is_finite());
+            assert!(c.official_stdev >= 0.0 && c.official_stdev.is_finite());
+        }
+        probe.next_u64();
+        assert_eq!(rng.next_u64(), probe.next_u64(), "Event 决策流仅消费 1 字");
+    }
+
+    /// 开启 `with_unbiased_eval_n` 不改变中选动作与主决策 RNG，且三决策面均产出有限无偏官方评分
+    #[test]
+    fn unbiased_eval_preserves_rng_and_choice_across_surfaces() {
+        let mut cfg = MatsuriConfig::default();
+        cfg.search.search_n = 2;
+        cfg.search.train = true;
+        cfg.search.advice = true;
+        cfg.search.event = true;
+        let plain =
+            MatsuriSearchTrainer::new(cfg.clone(), SearchConfig::default().with_search_n(2))
+                .expect("plain");
+        let eval = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(2))
+            .expect("eval")
+            .with_unbiased_eval_n(4);
+
+        // 1. Train
+        let mut train_game = crate::testing::sample_game();
+        train_game.stage = Stage::Train;
+        train_game.plan = train_game.derive_plan();
+        train_game.base.distribution = vec![Vec::new(); 5];
+        let train_actions = vec![Action::Train(0), Action::Rest];
+        let mut rng_plain = StdRng::seed_from_u64(314);
+        let mut rng_eval = StdRng::seed_from_u64(314);
+        let c_plain = plain
+            .select_action(&train_game, &train_actions, &mut rng_plain)
+            .expect("plain train");
+        let c_eval = eval
+            .select_action(&train_game, &train_actions, &mut rng_eval)
+            .expect("eval train");
+        assert_eq!(c_plain, c_eval, "Train 中选动作应逐比特一致");
+        assert_eq!(
+            rng_plain.next_u64(),
+            rng_eval.next_u64(),
+            "Train 主 RNG 不变"
+        );
+        assert!(
+            plain
+                .last_search()
+                .expect("plain")
+                .chosen_unbiased_official_score
+                .is_none()
+        );
+        let u_train = eval
+            .last_search()
+            .expect("eval")
+            .chosen_unbiased_official_score
+            .expect("Train 应产出无偏评分");
+        assert!(u_train.is_finite() && u_train > 0.0);
+
+        // 2. Advice
+        let mut advice_game = crate::testing::sample_game();
+        advice_game.stage = Stage::Begin;
+        advice_game.ensure_base_advice();
+        let advice_actions = advice_game.advice_actions();
+        let mut rng_plain = StdRng::seed_from_u64(271);
+        let mut rng_eval = StdRng::seed_from_u64(271);
+        let c_plain = plain
+            .select_action(&advice_game, &advice_actions, &mut rng_plain)
+            .expect("plain advice");
+        let c_eval = eval
+            .select_action(&advice_game, &advice_actions, &mut rng_eval)
+            .expect("eval advice");
+        assert_eq!(c_plain, c_eval, "Advice 中选动作应逐比特一致");
+        assert_eq!(
+            rng_plain.next_u64(),
+            rng_eval.next_u64(),
+            "Advice 主 RNG 不变"
+        );
+        let u_advice = eval
+            .last_search()
+            .expect("eval")
+            .chosen_unbiased_official_score
+            .expect("Advice 应产出无偏评分");
+        assert!(u_advice.is_finite() && u_advice > 0.0);
+
+        // 3. Event
+        let mut event_game = crate::testing::sample_game();
+        event_game.stage = Stage::Begin;
+        event_game.plan = event_game.derive_plan();
+        let event = EventData {
+            id: 999_002,
+            name: "无偏重估事件测试".to_string(),
+            choices: vec![
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        status_pt: [15, 0, 0, 0, 0, 10],
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        vital: 15,
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+            ],
+            ..EventData::default()
+        };
+        event_game.set_pending_events(vec![event.clone()]);
+        let mut rng_plain = StdRng::seed_from_u64(161);
+        let mut rng_eval = StdRng::seed_from_u64(161);
+        let c_plain = plain
+            .select_event_choice(&event_game, &event, &event.choices, &mut rng_plain)
+            .expect("plain event");
+        let c_eval = eval
+            .select_event_choice(&event_game, &event, &event.choices, &mut rng_eval)
+            .expect("eval event");
+        assert_eq!(c_plain, c_eval, "Event 中选选项应逐比特一致");
+        assert_eq!(
+            rng_plain.next_u64(),
+            rng_eval.next_u64(),
+            "Event 主 RNG 不变"
+        );
+        let u_event = eval
+            .last_search()
+            .expect("eval")
+            .chosen_unbiased_official_score
+            .expect("Event 应产出无偏评分");
+        assert!(u_event.is_finite() && u_event > 0.0);
+    }
+
+    #[test]
+    fn route_dropped_on_substituted_fusion_and_non_standard_comp() {
+        // 1. 标准默认卡组 [2,1,1,0,1] + 预设融合：is_route_deviated 必须为 false
+        let mut std_game = crate::testing::sample_game();
+        std_game.turn = 23;
+        std_game.plan = std_game.derive_plan();
+        std_game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        assert!(
+            !std_game.is_route_deviated(),
+            "标准默认卡组在预设路线内不应触发偏离"
+        );
+        std_game.apply_window_fusion(2).expect("预设融合");
+        assert!(
+            !std_game.is_route_deviated(),
+            "按预设完成的融合不应触发偏离"
+        );
+
+        // 2. 融合偏离（非预设 fused 配对 / 顶替）：is_route_deviated == true，且 route 权重自动失效（改大 route 不影响打分）
+        let mut dev_game = crate::testing::sample_game();
+        dev_game.turn = 47;
+        dev_game.plan = dev_game.derive_plan();
+        // 默认档 year2 融合 101->601, 201->701；此处改为 501->601（非预设配对）
+        dev_game.set_advice(true, [101, 201, 301, 401, 501], [0, 0, 0, 0, 601]);
+        assert!(
+            dev_game.is_route_deviated(),
+            "非预设融合配对必须触发 is_route_deviated"
+        );
+        let actions: Vec<Action> = dev_game
+            .assignment_candidates()
+            .into_iter()
+            .map(Action::AssignAdvice)
+            .collect();
+        let mut cfg_zero_route = dev_game.config.clone();
+        let mut deck_zero = (*cfg_zero_route.deck).clone();
+        deck_zero.trainer.advice.route = 0.0;
+        cfg_zero_route.deck = Arc::new(deck_zero);
+        let mut cfg_huge_route = dev_game.config.clone();
+        let mut deck_huge = (*cfg_huge_route.deck).clone();
+        deck_huge.trainer.advice.route = 500.0;
+        cfg_huge_route.deck = Arc::new(deck_huge);
+        let scores_zero = MatsuriTrainer::new(cfg_zero_route)
+            .score_actions(&dev_game, &actions)
+            .expect("zero route scores");
+        let scores_huge = MatsuriTrainer::new(cfg_huge_route)
+            .score_actions(&dev_game, &actions)
+            .expect("huge route scores");
+        let max_diff = scores_zero
+            .iter()
+            .zip(scores_huge.iter())
+            .map(|(a, b)| (a.1 - b.1).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_diff < 1e-9,
+            "偏离时 route 先验必须完全失效（max_diff={max_diff}）"
+        );
+
+        // 3. 非标准 3 速卡组 [3,1,0,0,1]（回落 default 且 != [2,1,1,0,1]）：is_route_deviated == true
+        let mut non_std = crate::testing::sample_game();
+        // 将第 3 张力量卡（card_type=2）改为速卡（card_type=0），构造 [3,1,0,0,1]
+        for card in &mut non_std.base.deck {
+            if card.card_type == 2 {
+                card.card_type = 0;
+                break;
+            }
+        }
+        assert!(
+            non_std.is_route_deviated(),
+            "非标准 3 速卡组回落 default 时必须触发 is_route_deviated"
+        );
+    }
+
+    #[test]
+    fn two_stage_advice_sh_deterministic_and_preserves_hand_candidate() {
+        let mut game = crate::testing::sample_game();
+        game.turn = 23;
+        game.plan = game.derive_plan();
+        game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        game.apply_window_fusion(2).expect("year2 fusion");
+        let actions: Vec<Action> = game
+            .assignment_candidates()
+            .into_iter()
+            .map(Action::AssignAdvice)
+            .collect();
+        assert_eq!(actions.len(), 120);
+
+        let mut cfg = game.config.clone();
+        cfg.search.search_n = 16;
+        let search_cfg = SearchConfig::default().with_search_n(16);
+        let t1 = MatsuriSearchTrainer::new(cfg.clone(), search_cfg.clone())
+            .expect("t1")
+            .with_unbiased_eval_n(8);
+        let t2 = MatsuriSearchTrainer::new(cfg, search_cfg)
+            .expect("t2")
+            .with_unbiased_eval_n(8);
+
+        let mut rng1 = StdRng::seed_from_u64(4242);
+        let mut rng2 = StdRng::seed_from_u64(4242);
+        let c1 = t1.select_action(&game, &actions, &mut rng1).expect("c1");
+        let c2 = t2.select_action(&game, &actions, &mut rng2).expect("c2");
+        assert_eq!(c1, c2, "两段教诲 SH 同种子应逐位确定性一致");
+
+        let summary = t1.last_search().expect("应产出 SearchSummary");
+        assert_eq!(summary.chosen, c1);
+        assert!(
+            summary.candidates.iter().any(|c| c.index == summary.chosen),
+            "chosen 必须在候选列表中"
+        );
+        let hand_cand = summary
+            .candidates
+            .iter()
+            .find(|c| c.index == summary.hand_index)
+            .expect("LuckTracker 契约：hand_index 必须始终可在 summary.candidates 中解析");
+        assert!(hand_cand.official_score.is_finite() && hand_cand.official_score > 0.0);
+        // Stage 2 候选数位于 8..=10，若追加 hand 则最多 11
+        assert!(
+            (ADVICE_FINE_TOPK..=ADVICE_FINE_MAX + 1).contains(&summary.candidates.len()),
+            "两段 SH 最终候选数应在 8..=11，实得 {}",
+            summary.candidates.len()
+        );
+    }
+
+    /// `darc.enabled = false` 与原生 `use_ucb = true` 逐位一致且 `summary.darc == None`；
+    /// `darc.enabled = true, lambda_max = 0.0` 与均匀引擎基线在 Train / Advice 两面逐位一致。
+    #[test]
+    fn darc_disabled_and_lambda_zero_bitwise_match_engine() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<MatsuriSearchTrainer>();
+
+        // 1. darc.enabled = false vs 原生 UCB
+        let mut cfg_off = MatsuriConfig::default();
+        cfg_off.search.search_n = 8;
+        cfg_off.search.darc.enabled = false;
+        let search_ucb = SearchConfig::default().with_search_n(8);
+        let t_off_a =
+            MatsuriSearchTrainer::new(cfg_off.clone(), search_ucb.clone()).expect("off_a");
+        let t_off_b = MatsuriSearchTrainer::new(cfg_off, search_ucb).expect("off_b");
+
+        let mut train_game = crate::testing::sample_game();
+        train_game.stage = Stage::Train;
+        train_game.plan = train_game.derive_plan();
+        train_game.base.distribution = vec![Vec::new(); 5];
+        let train_actions = vec![Action::Train(0), Action::Train(4), Action::Rest];
+
+        let mut rng_a = StdRng::seed_from_u64(1010);
+        let mut rng_b = StdRng::seed_from_u64(1010);
+        let ca = t_off_a
+            .select_action(&train_game, &train_actions, &mut rng_a)
+            .expect("off_a train");
+        let cb = t_off_b
+            .select_action(&train_game, &train_actions, &mut rng_b)
+            .expect("off_b train");
+        assert_eq!(ca, cb);
+        assert!(
+            t_off_a.last_search().expect("summary").darc.is_none(),
+            "darc 关闭时 summary.darc 必须为 None"
+        );
+
+        // 2. darc.enabled = true, lambda_max = 0.0 vs 均匀引擎基线（Train + Advice 两面）
+        let mut cfg_uniform = MatsuriConfig::default();
+        cfg_uniform.search.search_n = 8;
+        cfg_uniform.search.darc.enabled = false;
+        let mut search_uniform = SearchConfig::default().with_search_n(8);
+        search_uniform.use_ucb = false;
+        search_uniform.radical_factor_max = 0.0;
+
+        let mut cfg_darc_zero = MatsuriConfig::default();
+        cfg_darc_zero.search.search_n = 8;
+        cfg_darc_zero.search.darc.enabled = true;
+        cfg_darc_zero.search.darc.lambda_max = 0.0;
+
+        let t_base = MatsuriSearchTrainer::new(cfg_uniform, search_uniform).expect("uniform base");
+        // 即使传入 use_ucb=true + radical>0，darc.enabled=true 也会锁定均匀 + radical=0
+        let mut search_with_ucb = SearchConfig::default().with_search_n(8);
+        search_with_ucb.use_ucb = true;
+        search_with_ucb.radical_factor_max = 0.5;
+        let t_darc =
+            MatsuriSearchTrainer::new(cfg_darc_zero, search_with_ucb).expect("darc lambda=0");
+
+        // Train 面逐位一致
+        let mut rng_base = StdRng::seed_from_u64(2020);
+        let mut rng_darc = StdRng::seed_from_u64(2020);
+        let c_base = t_base
+            .select_action(&train_game, &train_actions, &mut rng_base)
+            .expect("base train");
+        let c_darc = t_darc
+            .select_action(&train_game, &train_actions, &mut rng_darc)
+            .expect("darc train");
+        assert_eq!(
+            c_base, c_darc,
+            "lambda_max=0 在 Train 面应与均匀基线逐位一致"
+        );
+        let trace_train = t_darc
+            .last_search()
+            .expect("darc summary")
+            .darc
+            .expect("darc.enabled=true 应写出 DarcTrace");
+        assert_eq!(trace_train.lambda, 0.0);
+        assert!(!trace_train.flipped);
+        assert_eq!(rng_base.next_u64(), rng_darc.next_u64());
+
+        // Advice 两段 SH 面逐位一致
+        let mut advice_game = crate::testing::sample_game();
+        advice_game.turn = 23;
+        advice_game.plan = advice_game.derive_plan();
+        advice_game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        advice_game.apply_window_fusion(2).expect("year2 fusion");
+        let advice_actions: Vec<Action> = advice_game
+            .assignment_candidates()
+            .into_iter()
+            .map(Action::AssignAdvice)
+            .collect();
+
+        let mut rng_base = StdRng::seed_from_u64(3030);
+        let mut rng_darc = StdRng::seed_from_u64(3030);
+        let a_base = t_base
+            .select_action(&advice_game, &advice_actions, &mut rng_base)
+            .expect("base advice");
+        let a_darc = t_darc
+            .select_action(&advice_game, &advice_actions, &mut rng_darc)
+            .expect("darc advice");
+        assert_eq!(
+            a_base, a_darc,
+            "lambda_max=0 在 Advice 面应与均匀基线逐位一致"
+        );
+        let trace_advice = t_darc
+            .last_search()
+            .expect("darc advice summary")
+            .darc
+            .expect("Advice 应写出 DarcTrace");
+        assert_eq!(trace_advice.lambda, 0.0);
+        assert!(!trace_advice.flipped);
+        assert_eq!(rng_base.next_u64(), rng_darc.next_u64());
+    }
+
+    /// 离线内部 `LuckTracker` 与在线 `ExternalLuck::Preview` / `Resolved` 给出完全一致的
+    /// `(z_luck, sigma_rem, lambda)`，重复帧幂等，且 `search_event` 不受 D-ARC 影响。
+    #[test]
+    fn darc_zero_lag_offline_and_external_luck_match() {
+        let mut cfg = MatsuriConfig::default();
+        cfg.search.search_n = 8;
+        cfg.search.darc.enabled = true;
+        // 放宽死区以确保能观测到非零 lambda（若 z_luck 为正）或稳定有限信号
+        cfg.search.darc.z_cut = -10.0;
+        cfg.search.darc.lambda_eps = 0.0;
+
+        let search_cfg = SearchConfig::default().with_search_n(8);
+        let t_offline = MatsuriSearchTrainer::new(cfg.clone(), search_cfg.clone())
+            .expect("offline")
+            .with_unbiased_eval_n(4);
+        let t_external = MatsuriSearchTrainer::new(cfg.clone(), search_cfg)
+            .expect("external")
+            .with_unbiased_eval_n(4);
+
+        // Turn 0：离线跑一次建立首回合基准；同时用外部 LuckTracker 复现同一笔结算
+        let mut g0 = crate::testing::sample_game();
+        g0.turn = 0;
+        g0.stage = Stage::Train;
+        g0.plan = g0.derive_plan();
+        g0.base.distribution = vec![Vec::new(); 5];
+        let actions = vec![Action::Train(0), Action::Rest];
+
+        let mut rng_off_0 = StdRng::seed_from_u64(5001);
+        t_offline
+            .select_action(&g0, &actions, &mut rng_off_0)
+            .expect("offline t0");
+        let s0 = t_offline.last_search().expect("s0");
+        let trace0 = s0.darc.expect("t0 trace");
+        assert!(
+            trace0.z_luck.is_none(),
+            "首回合 elapsed_turns=0 尚无 z_luck"
+        );
+
+        // 用外部权威 LuckTracker 按相同 Turn 0 结果推进
+        let mut ext_tracker = LuckTracker::new(cfg.p90.clone()).expect("ext tracker");
+        let hand0 = s0
+            .candidates
+            .iter()
+            .find(|c| c.index == s0.hand_index)
+            .expect("hand0");
+        let chosen0 = s0
+            .candidates
+            .iter()
+            .find(|c| c.index == s0.chosen)
+            .expect("chosen0");
+        let best0 = s0
+            .candidates
+            .iter()
+            .map(|c| c.official_score)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let sd0 = if chosen0.official_stdev > 0.0 {
+            chosen0.official_stdev
+        } else {
+            s0.baseline_stdev
+        };
+        ext_tracker
+            .observe_decision(DecisionInput {
+                turn: 0,
+                surface: DecisionSurface::Train,
+                hand_official_score: hand0.official_score,
+                best_official_score: best0,
+                rollout_stdev: sd0,
+                career_failed_rate: chosen0.career_failed_rate,
+                missed_great_success: false,
+            })
+            .expect("ext observe t0");
+        ext_tracker
+            .record_actual(ActualChoiceInput {
+                hand_official_score: hand0.official_score,
+                best_official_score: best0,
+                actual_official_score: chosen0.official_score,
+                unbiased_actual_official_score: s0.chosen_unbiased_official_score,
+            })
+            .expect("ext actual t0");
+
+        // Turn 2（< min_turn = 12）：即便存在强正 z_luck，早盘保护门控仍必须强制压零 lambda
+        let mut g2 = crate::testing::sample_game();
+        g2.turn = 2;
+        g2.stage = Stage::Train;
+        g2.plan = g2.derive_plan();
+        g2.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        g2.base.distribution = vec![Vec::new(); 5];
+        t_external.set_external_luck(Some(ExternalLuck::Resolved {
+            z_luck: Some(2.5),
+            sigma_rem: Some(500.0),
+        }));
+        let mut rng_ext_2 = StdRng::seed_from_u64(5009);
+        t_external
+            .select_action(&g2, &actions, &mut rng_ext_2)
+            .expect("external resolved t2");
+        let trace_t2 = t_external
+            .last_search()
+            .expect("s2 ext")
+            .darc
+            .expect("t2 ext trace");
+        assert!(
+            trace_t2.gate.early_turn,
+            "T2 < min_turn(12) 必须触发 early_turn 门控"
+        );
+        assert!(!trace_t2.gate.is_safe());
+        assert_eq!(
+            trace_t2.lambda, 0.0,
+            "早盘保护门控生效时即便正 z_luck 也必须严格压零 lambda"
+        );
+
+        // Turn 12（>= min_turn = 12）：离线自动零滞后 vs 在线 ExternalLuck::Preview
+        let mut g12 = crate::testing::sample_game();
+        g12.turn = 12;
+        g12.stage = Stage::Train;
+        g12.plan = g12.derive_plan();
+        g12.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        g12.base.distribution = vec![Vec::new(); 5];
+
+        let mut rng_off_12 = StdRng::seed_from_u64(5002);
+        let c_off = t_offline
+            .select_action(&g12, &actions, &mut rng_off_12)
+            .expect("offline t12");
+        let trace_off = t_offline
+            .last_search()
+            .expect("s12 off")
+            .darc
+            .expect("t12 off trace");
+
+        t_external.set_external_luck(Some(ExternalLuck::Preview(ext_tracker.clone())));
+        let mut rng_ext_12 = StdRng::seed_from_u64(5002);
+        let c_ext = t_external
+            .select_action(&g12, &actions, &mut rng_ext_12)
+            .expect("external preview t12");
+        let s12_off = t_offline.last_search().expect("s12 off");
+        let trace_ext = t_external
+            .last_search()
+            .expect("s12 ext")
+            .darc
+            .expect("t12 ext trace");
+
+        assert_eq!(c_off, c_ext, "离线与在线 Preview 应做出完全一致的选择");
+        assert!(
+            !trace_off.gate.early_turn,
+            "T12 >= min_turn(12) 早盘保护已放行"
+        );
+        assert!(trace_off.z_luck.is_some(), "T12 应产出实时零滞后 z_luck");
+        assert!(trace_off.lambda > 0.0, "T12 放宽死区后应产出正 lambda");
+        assert_eq!(trace_off.z_luck, trace_ext.z_luck);
+        assert_eq!(trace_off.sigma_rem, trace_ext.sigma_rem);
+        assert_eq!(trace_off.lambda, trace_ext.lambda);
+
+        // 重复帧幂等：ExternalLuck::Resolved 注入相同快照，结果完全一致
+        t_external.set_external_luck(Some(ExternalLuck::Resolved {
+            z_luck: trace_ext.z_luck,
+            sigma_rem: trace_ext.sigma_rem,
+        }));
+        let mut rng_dup = StdRng::seed_from_u64(5002);
+        let c_dup = t_external
+            .select_action(&g12, &actions, &mut rng_dup)
+            .expect("external resolved dup");
+        let trace_dup = t_external
+            .last_search()
+            .expect("s12 dup")
+            .darc
+            .expect("t12 dup trace");
+        assert_eq!(c_dup, c_ext);
+        assert_eq!(trace_dup.z_luck, trace_ext.z_luck);
+        assert_eq!(trace_dup.sigma_rem, trace_ext.sigma_rem);
+        assert_eq!(trace_dup.lambda, trace_ext.lambda);
+
+        // 同步推进外部 tracker 的 T12 Train 结算，随后校验 T13 Event 的纯均值与零漂移同步
+        let hand12 = s12_off
+            .candidates
+            .iter()
+            .find(|c| c.index == s12_off.hand_index)
+            .expect("hand12");
+        let chosen12 = s12_off
+            .candidates
+            .iter()
+            .find(|c| c.index == s12_off.chosen)
+            .expect("chosen12");
+        let best12 = s12_off
+            .candidates
+            .iter()
+            .map(|c| c.official_score)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let sd12 = if chosen12.official_stdev > 0.0 {
+            chosen12.official_stdev
+        } else {
+            s12_off.baseline_stdev
+        };
+        ext_tracker
+            .observe_decision(DecisionInput {
+                turn: 12,
+                surface: DecisionSurface::Train,
+                hand_official_score: hand12.official_score,
+                best_official_score: best12,
+                rollout_stdev: sd12,
+                career_failed_rate: chosen12.career_failed_rate,
+                missed_great_success: false,
+            })
+            .expect("ext observe t12");
+        ext_tracker
+            .record_actual(ActualChoiceInput {
+                hand_official_score: hand12.official_score,
+                best_official_score: best12,
+                actual_official_score: chosen12.official_score,
+                unbiased_actual_official_score: s12_off.chosen_unbiased_official_score,
+            })
+            .expect("ext actual t12");
+
+        // T13 Event：保持纯均值（summary.darc == None），同时离线提交 DecisionSurface::Event 防止技术泄漏
+        let mut event_game = crate::testing::sample_game();
+        event_game.turn = 13;
+        event_game.stage = Stage::Begin;
+        event_game.plan = event_game.derive_plan();
+        event_game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        let event = EventData {
+            id: 999_003,
+            name: "D-ARC 事件纯均值校验".to_string(),
+            choices: vec![
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        status_pt: [15, 0, 0, 0, 0, 10],
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        vital: 15,
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+            ],
+            ..EventData::default()
+        };
+        event_game.set_pending_events(vec![event.clone()]);
+        let mut rng_ev = StdRng::seed_from_u64(5003);
+        t_offline
+            .select_event_choice(&event_game, &event, &event.choices, &mut rng_ev)
+            .expect("event search");
+        let s_ev = t_offline.last_search().expect("ev summary");
+        assert!(
+            s_ev.darc.is_none(),
+            "Event 面应保持纯均值，不写入 DarcTrace"
+        );
+        let hand_ev = s_ev
+            .candidates
+            .iter()
+            .find(|c| c.index == s_ev.hand_index)
+            .expect("hand_ev");
+        let chosen_ev = s_ev
+            .candidates
+            .iter()
+            .find(|c| c.index == s_ev.chosen)
+            .expect("chosen_ev");
+        let best_ev = s_ev
+            .candidates
+            .iter()
+            .map(|c| c.official_score)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let sd_ev = if chosen_ev.official_stdev > 0.0 {
+            chosen_ev.official_stdev
+        } else {
+            s_ev.baseline_stdev
+        };
+        ext_tracker
+            .observe_decision(DecisionInput {
+                turn: 13,
+                surface: DecisionSurface::Event,
+                hand_official_score: hand_ev.official_score,
+                best_official_score: best_ev,
+                rollout_stdev: sd_ev,
+                career_failed_rate: chosen_ev.career_failed_rate,
+                missed_great_success: false,
+            })
+            .expect("ext observe t13 event");
+        ext_tracker
+            .record_actual(ActualChoiceInput {
+                hand_official_score: hand_ev.official_score,
+                best_official_score: best_ev,
+                actual_official_score: chosen_ev.official_score,
+                unbiased_actual_official_score: s_ev.chosen_unbiased_official_score,
+            })
+            .expect("ext actual t13 event");
+
+        // T14 Train：离线与包含 T13 Event 结算的外部 tracker 必须给出完全一致的 z_luck / sigma_rem / lambda
+        let mut g14 = crate::testing::sample_game();
+        g14.turn = 14;
+        g14.stage = Stage::Train;
+        g14.plan = g14.derive_plan();
+        g14.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        g14.base.distribution = vec![Vec::new(); 5];
+
+        let mut rng_off_14 = StdRng::seed_from_u64(5004);
+        t_offline
+            .select_action(&g14, &actions, &mut rng_off_14)
+            .expect("offline t14");
+        let trace_off_14 = t_offline
+            .last_search()
+            .expect("s14 off")
+            .darc
+            .expect("t14 off trace");
+
+        t_external.set_external_luck(Some(ExternalLuck::Preview(ext_tracker)));
+        let mut rng_ext_14 = StdRng::seed_from_u64(5004);
+        t_external
+            .select_action(&g14, &actions, &mut rng_ext_14)
+            .expect("external preview t14");
+        let trace_ext_14 = t_external
+            .last_search()
+            .expect("s14 ext")
+            .darc
+            .expect("t14 ext trace");
+
+        assert_eq!(
+            trace_off_14.z_luck, trace_ext_14.z_luck,
+            "Event 提交到 offline_luck 后，后续回合 z_luck 必须与外部全事件追踪逐位一致"
+        );
+        assert_eq!(trace_off_14.sigma_rem, trace_ext_14.sigma_rem);
+        assert_eq!(trace_off_14.lambda, trace_ext_14.lambda);
+    }
+
+    /// 自选比赛义务门控按 `left <= need + 2` 临近触发，`left > need + 2` 不误触
+    #[test]
+    fn darc_obligation_gate_respects_slack() {
+        let mut cfg = MatsuriConfig::default();
+        cfg.search.search_n = 1;
+        let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(1))
+            .expect("trainer");
+        let mut game = crate::testing::sample_game_with_uma(102102);
+        let free = &game.base.uma.free_races[1];
+        let eligible_turns: Vec<i32> = (free.start_turn as i32..=free.end_turn as i32)
+            .filter(|&t| free.mask.contains_turn(t))
+            .collect();
+        let need = free.count as usize;
+        assert!(
+            eligible_turns.len() > need + DARC_OBLIGATION_SLACK as usize,
+            "第二自选赛区间应有足够可赛回合覆盖 slack 边界"
+        );
+
+        // 恰好 left == need + 2（倒数第 need + 2 个可赛回合）：应触发 obligation_pending
+        let tight_turn =
+            eligible_turns[eligible_turns.len() - (need + DARC_OBLIGATION_SLACK as usize)];
+        game.turn = tight_turn;
+        let (p_need, p_left) = game.free_race_progress().expect("应处于自选赛义务区间");
+        assert_eq!(p_left, p_need + DARC_OBLIGATION_SLACK);
+        assert!(game.is_obligation_pending(DARC_OBLIGATION_SLACK));
+        let tight_gate = trainer.build_gate(&game);
+        assert!(tight_gate.obligation_pending);
+        assert!(!tight_gate.is_safe());
+
+        // 恰好 left == need + 3（宽容度外 1 个可赛回合）：不应触发 obligation_pending
+        let slack_turn =
+            eligible_turns[eligible_turns.len() - (need + DARC_OBLIGATION_SLACK as usize + 1)];
+        game.turn = slack_turn;
+        let (p_need, p_left) = game.free_race_progress().expect("仍处于自选赛义务区间");
+        assert_eq!(p_left, p_need + DARC_OBLIGATION_SLACK + 1);
+        assert!(!game.is_obligation_pending(DARC_OBLIGATION_SLACK));
+        let relaxed_gate = trainer.build_gate(&game);
+        assert!(!relaxed_gate.obligation_pending);
     }
 }

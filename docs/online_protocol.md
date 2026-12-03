@@ -45,5 +45,17 @@
 
 ## 4. `--verify-training` 与 G13 铁律
 
-- **G13 铁律**：`baseGame.training` **仅用于 `--verify-training` 离线/在线验算**，严禁参与 `restore` 与 rollout 决策。
+- **G13 铁律**：`baseGame.training` **仅用于 `--verify-training` 离线/在线验算**，严禁参与 `restore`、rollout 决策及在线实际动作反推（`actual_action.rs` 仅比对 `MatsuriGame` 账本/教诲槽差分）。
 - **验算口径**：合宿期 `training` 仍带普通训练占位假值且跨 1200 轴已按 `ReviseOver1200` 折半，比对前须结合未折半的 `fiveStatus` 经 `restore_displayed_gain` 还原；事件/结算帧全 0 预览跳过比对。
+
+---
+
+## 5. 在线输出协议（`--json` `scenario_extra` 与 `ai-decision.json` schema 3）
+
+- **JSON `scenario_extra`**（`crates/matsuri-ai/src/output.rs`）：保留 `expected_score` / `expected_stdev` / `expected_rank`，并在启用零漂移追踪时追加：
+  - `pure_luck_total` / `pure_luck_delta`：累计与本步零漂移运气（官方评分口径）；
+  - `skill_gain_total`：累计策略相对手写基线的技术增益；
+  - `luck_z`：已实现运气标准化 Z 值；
+  - `p90_prob` / `p90_z`：P90 / 目标分可达概率与标准化差距；
+  - `quit_status`：三态结构（`ok` / `warn` 含 `streak` / `quit` 含 `reason`）。
+- **`game{id}_ai-decision.json`（`schema: 3`）**（`crates/matsuri-cli/src/ai_trace.rs`）：`luck[]` 每项记录 `turn`、`total` / `delta`（与旧 schema 2 兼容）及 `pure_luck_total`、`pure_luck_delta`、`skill_gain_total`、`p90_prob`；`review report`（`crates/matsuri-tools/src/review/report.rs`）向下兼容读取 schema 2 与 schema 3。

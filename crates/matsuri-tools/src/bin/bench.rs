@@ -18,7 +18,10 @@
 //! 日志不装 logger，避免把诊断格式化的成本算进测量。
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::BTreeMap;
+use std::fs::File;
 use std::hint::black_box;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,6 +29,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use matsuri_core::game::Action;
+use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckTracker, P90Config, QuitStatus};
 use matsuri_core::{
     MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer, Qie, build_game,
 };
@@ -34,7 +38,7 @@ use rand::SeedableRng;
 use rand::rngs::StdRng;
 use umaai_core::Data;
 use umaai_core::gamedata::{EventChoice, EventData};
-use umasim::game::{Game, Trainer, UmaFlagsExt};
+use umasim::game::{Game, Trainer};
 use umasim::search::{FlatSearch, FlatSearchGame, NoTerminal};
 
 /// 仓内数据根（相对仓根）
@@ -109,12 +113,38 @@ impl Env {
             .to_path_buf();
         let data_root = root.join(DATA_ROOT);
         Data::init(&data_root).context("引擎静态数据初始化失败")?;
-        let engine =
+        let mut engine =
             umaai::Config::load_with_overlay_file(&data_root, ".").context("载入引擎配置失败")?;
+        if let Some(raw_cards) = parse_arg(args, "--cards") {
+            let parsed: Vec<u32> = raw_cards
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    s.parse::<u32>()
+                        .with_context(|| format!("--cards 非法卡号: {s}"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            anyhow::ensure!(!parsed.is_empty(), "--cards 不能为空");
+            engine.sim.cards = parsed;
+        }
         let data = Arc::new(MatsuriData::load(&data_root).context("载入剧本数据失败")?);
         let config = match parse_arg(args, "--matsuri-config") {
-            Some(path) => MatsuriConfig::load(&path, None)
-                .with_context(|| format!("载入剧本配置失败: {path}"))?,
+            Some(path) => {
+                let mut loaded = MatsuriConfig::load(&path, None)
+                    .with_context(|| format!("载入剧本配置失败: {path}"))?;
+                if loaded.distilled.is_none() {
+                    let fallback = data_root.join(matsuri_core::config::DISTILLED_FILE);
+                    if fallback.exists() {
+                        let policy = matsuri_core::DistilledPolicy::load_file(&fallback)
+                            .with_context(|| {
+                                format!("回退载入蒸馏权重失败: {}", fallback.display())
+                            })?;
+                        loaded.distilled = Some(policy);
+                    }
+                }
+                loaded
+            }
             None => MatsuriConfig::load_with_overlay_file(&data_root, ".")
                 .context("载入剧本配置失败")?,
         };
@@ -416,6 +446,7 @@ fn main() -> Result<()> {
     match command {
         "game" => cmd_game(&env, &args),
         "luck" => cmd_luck(&env, &args),
+        "distill" => cmd_distill(&env, &args),
         "micro" => cmd_micro(&env, &args),
         "root" => cmd_root(&env, &args),
         "trace" => cmd_trace(&env, &args),
@@ -636,9 +667,7 @@ fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
     } else {
         let mut trainer = MatsuriTrainer::new(config.clone());
         if let Some(path) = policy_file {
-            let bytes = std::fs::read(&path).with_context(|| format!("读取策略权重 {path}"))?;
-            let policy =
-                serde_json::from_slice(&bytes).with_context(|| format!("解析策略权重 {path}"))?;
+            let policy = matsuri_core::DistilledPolicy::load_file(Path::new(&path))?;
             trainer = trainer.with_distilled_policy(policy);
         }
         run_batch(env, &config, &trainer, games, seed, warmup, search_n)
@@ -699,43 +728,73 @@ fn run_batch<T: Trainer<MatsuriGame>>(
     Ok(())
 }
 
-/// 单次搜索决策的估分快照（官方口径 `expected_score`）
+/// 单次搜索决策的估分与零漂移运气快照
 #[derive(Clone)]
 struct LuckRow {
     turn: i32,
+    surface: &'static str,
     expected: f64,
-    /// 实际选中动作的估值（`SearchSummary::candidates[chosen].score`）
+    /// 实际选中动作的官方评分均值（`SearchCandidate::official_score`）
     selected: f64,
-    /// 手写基策会选的动作的估值（同局面参考）
+    /// 手写基策动作的官方评分均值（`SearchSummary::hand_index` 对应候选）
     hand: f64,
-    /// 本点最优候选的估值（`max candidates.score`）
+    /// 本点最优候选的官方评分均值
     best: f64,
     /// 搜索口径的加权基线分（`SearchSummary::baseline`，未扣 PT 项）
     baseline: f64,
-    /// 候选合并标准差（本次搜索的估分离散度，非均值误差）
+    /// 终局官方评分标准差（优先取中选候选 `official_stdev`，否则回落 `baseline_stdev`）
     stdev: f64,
     /// 参与本次搜索的候选数
     candidates: usize,
+    /// 累计零漂移运气
+    pure_luck_total: f64,
+    /// 本步运气增量（首步为 0.0）
+    pure_luck_delta: f64,
+    /// 累计技术增益
+    skill_total: f64,
+    /// 标准化运气 Z 值
+    luck_z: f64,
+    /// P90 可达概率
+    p90_prob: f64,
+    /// 经解析上界钳制后的剩余不确定度标准差
+    sigma_rem: f64,
+    /// 三档重开状态标签（`ok` / `warn` / `quit`）
+    quit_status: &'static str,
+    /// 本次搜索生效的 D-ARC 风险预算（关闭或不可用时为 `0.0`）
+    darc_lambda: f64,
+    /// 本次搜索 D-ARC 安全门控是否放行（关闭时为 `true`）
+    darc_gate_safe: bool,
+    /// 本次搜索 D-ARC 是否改变了引擎首选（关闭时为 `false`）
+    darc_flipped: bool,
 }
 
-/// 采集 MCTS 自博弈估分轨迹的训练员包装（只记主行动决策，不含教诲 / 事件）
+fn quit_status_label(status: QuitStatus) -> &'static str {
+    match status {
+        QuitStatus::Ok => "ok",
+        QuitStatus::Warn { .. } => "warn",
+        QuitStatus::Quit { .. } => "quit",
+    }
+}
+
+/// 采集 MCTS 自博弈估分与零漂移运气轨迹的训练员包装（覆盖 Train 与 Advice 决策面）
 struct LuckTrainer {
     inner: MatsuriSearchTrainer,
-    /// 手写基策（同局面参考：搜索红利与操作损失都相对它度量）
-    hand: MatsuriTrainer,
+    tracker: Mutex<LuckTracker>,
     rows: Mutex<Vec<LuckRow>>,
     /// 教诲决策（回合, 搜索选中的排列标签）
     advice: Mutex<Vec<(i32, String)>>,
 }
 
 impl LuckTrainer {
-    fn new(inner: MatsuriSearchTrainer, hand: MatsuriTrainer) -> Self {
-        Self {
+    fn new(inner: MatsuriSearchTrainer, p90: P90Config) -> Result<Self> {
+        let tracker = LuckTracker::new(p90)
+            .map_err(|msg| anyhow::anyhow!("初始化 LuckTracker 失败: {msg}"))?;
+        Ok(Self {
             inner,
-            hand,
+            tracker: Mutex::new(tracker),
             rows: Mutex::new(Vec::new()),
             advice: Mutex::new(Vec::new()),
-        }
+        })
     }
 
     fn rows(&self) -> Vec<LuckRow> {
@@ -752,6 +811,100 @@ impl LuckTrainer {
             .map(|rows| rows.clone())
             .unwrap_or_default()
     }
+
+    /// 将最近一次搜索（Train / Advice / Event）喂入 `LuckTracker` 并记录明细行
+    fn record_search_step(&self, game: &MatsuriGame, surface: DecisionSurface) -> Result<()> {
+        let Some(summary) = self.inner.last_search() else {
+            return Ok(());
+        };
+        let chosen_pos = summary
+            .candidates
+            .iter()
+            .position(|candidate| candidate.index == summary.chosen);
+        let chosen_cand = chosen_pos.and_then(|pos| summary.candidates.get(pos));
+        let hand_cand = summary
+            .candidates
+            .iter()
+            .find(|candidate| candidate.index == summary.hand_index);
+        let chosen_official =
+            chosen_cand.map_or(summary.expected_score, |candidate| candidate.official_score);
+        let actual_official = summary
+            .chosen_unbiased_official_score
+            .unwrap_or(chosen_official);
+        let hand_official = hand_cand.map_or(chosen_official, |candidate| candidate.official_score);
+        let raw_best = summary
+            .candidates
+            .iter()
+            .map(|candidate| candidate.official_score)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let best_official = if raw_best.is_finite() {
+            raw_best
+        } else {
+            chosen_official
+        };
+        let rollout_stdev = chosen_cand
+            .map(|candidate| candidate.official_stdev)
+            .filter(|sd| sd.is_finite() && *sd > 0.0)
+            .unwrap_or(summary.baseline_stdev);
+        let career_failed_rate = self
+            .inner
+            .last_health()
+            .and_then(|health| {
+                chosen_pos.and_then(|pos| health.career_failed_rate.get(pos).copied())
+            })
+            .unwrap_or(0.0);
+        let input = DecisionInput {
+            turn: game.turn(),
+            surface,
+            hand_official_score: hand_official,
+            best_official_score: best_official,
+            rollout_stdev,
+            career_failed_rate,
+            missed_great_success: false,
+        };
+        let snap = {
+            let mut tracker = self
+                .tracker
+                .lock()
+                .map_err(|_| anyhow::anyhow!("LuckTracker 锁异常"))?;
+            tracker
+                .step_selfplay(input, actual_official)
+                .map_err(|msg| anyhow::anyhow!("LuckTracker 步进失败: {msg}"))?
+        };
+        let surface_label = match surface {
+            DecisionSurface::Train => "train",
+            DecisionSurface::Advice => "advice",
+            DecisionSurface::Event => "event",
+        };
+        let (darc_lambda, darc_gate_safe, darc_flipped) = match summary.darc {
+            Some(trace) => (trace.lambda, trace.gate.is_safe(), trace.flipped),
+            None => (0.0, true, false),
+        };
+        if let Ok(mut rows) = self.rows.lock() {
+            rows.push(LuckRow {
+                turn: game.turn(),
+                surface: surface_label,
+                expected: summary.expected_score,
+                selected: actual_official,
+                hand: hand_official,
+                best: best_official,
+                baseline: summary.baseline,
+                stdev: rollout_stdev,
+                candidates: summary.candidates.len(),
+                pure_luck_total: snap.total_luck,
+                pure_luck_delta: snap.delta_luck.unwrap_or(0.0),
+                skill_total: snap.total_skill,
+                luck_z: snap.luck_z,
+                p90_prob: snap.p90_prob,
+                sigma_rem: snap.sigma_rem,
+                quit_status: quit_status_label(snap.quit_status),
+                darc_lambda,
+                darc_gate_safe,
+                darc_flipped,
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Trainer<MatsuriGame> for LuckTrainer {
@@ -764,8 +917,6 @@ impl Trainer<MatsuriGame> for LuckTrainer {
         let advice = actions
             .iter()
             .all(|action| matches!(action, Action::AssignAdvice(_)));
-        let mut hand_rng = rng.clone();
-        let hand_index = self.hand.select_action(game, actions, &mut hand_rng)?;
         let chosen = self.inner.select_action(game, actions, rng)?;
         if advice && let Ok(mut list) = self.advice.lock() {
             let label = actions
@@ -786,50 +937,12 @@ impl Trainer<MatsuriGame> for LuckTrainer {
                 ),
             ));
         }
-        if !advice
-            && let Some(summary) = self.inner.last_search()
-            && let Ok(mut rows) = self.rows.lock()
-        {
-            // 评价口径统一到官方评分（favor = 1.0）：把每个候选的搜索分扣掉 PT 放大额，
-            // 这样 selected / hand / best / baseline 与 expected 同量纲，分解里不再出现 PT 项。
-            let pt_rate = Data::get()
-                .ok()
-                .map_or(2.0, |data| f64::from(data.consts.pt_score_rate));
-            let pt_factor = f64::from(game.uma().flags.pt_score_rate_factor());
-            let favor = game
-                .config
-                .search
-                .pt_favor_rate
-                .unwrap_or(game.config.deck.trainer.pt_favor_rate);
-            let official = |score: f64, pt: f64| score - pt * pt_rate * pt_factor * (favor - 1.0);
-            let find = |index: usize| {
-                summary
-                    .candidates
-                    .iter()
-                    .find(|candidate| candidate.index == index)
-            };
-            let selected = find(summary.chosen).map_or(summary.expected_score, |candidate| {
-                official(candidate.score, candidate.pt)
-            });
-            let hand = find(hand_index).map_or(summary.expected_score, |candidate| {
-                official(candidate.score, candidate.pt)
-            });
-            let best = summary
-                .candidates
-                .iter()
-                .map(|candidate| official(candidate.score, candidate.pt))
-                .fold(f64::NEG_INFINITY, f64::max);
-            rows.push(LuckRow {
-                turn: game.turn(),
-                expected: summary.expected_score,
-                selected,
-                hand,
-                best,
-                baseline: summary.expected_score,
-                stdev: summary.baseline_stdev,
-                candidates: summary.candidates.len(),
-            });
-        }
+        let surface = if advice {
+            DecisionSurface::Advice
+        } else {
+            DecisionSurface::Train
+        };
+        self.record_search_step(game, surface)?;
         Ok(chosen)
     }
 
@@ -849,7 +962,9 @@ impl Trainer<MatsuriGame> for LuckTrainer {
         choices: &[Vec<EventChoice>],
         rng: &mut StdRng,
     ) -> Result<usize> {
-        self.inner.select_event_choice(game, event, choices, rng)
+        let chosen = self.inner.select_event_choice(game, event, choices, rng)?;
+        self.record_search_step(game, DecisionSurface::Event)?;
+        Ok(chosen)
     }
 }
 
@@ -870,49 +985,391 @@ fn ols_slope(rows: &[LuckRow]) -> Option<f64> {
     (sxx > 0.0).then_some(sxy / sxx)
 }
 
-/// 估分随回合漂移：`bench luck --games 20 --seed 73200 --search-n 2048 [--per-turn]`
+/// 双侧 95% Student-t 临界值近似（用于独立逐局零漂移 95% CI）
+fn t_crit_95(df: usize) -> f64 {
+    match df {
+        0 => 1.96,
+        1 => 12.706,
+        2 => 4.303,
+        3 => 3.182,
+        4 => 2.776,
+        5 => 2.571,
+        6 => 2.447,
+        7 => 2.365,
+        8 => 2.306,
+        9 => 2.262,
+        10 => 2.228,
+        11..=15 => 2.131,
+        16..=20 => 2.086,
+        21..=30 => 2.042,
+        31..=60 => 2.000,
+        _ => 1.96,
+    }
+}
+
+/// 独立逐局零漂移门禁统计：基于每局独立 `final_L` 与 `final_L / span`（避免自相关累积和 OLS 低估 SE）
+struct ZeroDriftSummary {
+    games: usize,
+    final_luck_mean: f64,
+    final_luck_se: f64,
+    final_luck_t: f64,
+    slope_mean: f64,
+    slope_ci95: f64,
+    max_abs_mean: f64,
+    max_abs_z: f64,
+    worst_turn: i32,
+}
+
+fn summarize_zero_drift(
+    final_lucks: &[f64],
+    game_slopes: &[f64],
+    by_turn: &BTreeMap<i32, Vec<f64>>,
+) -> Option<ZeroDriftSummary> {
+    if final_lucks.len() < 2 || game_slopes.len() < 2 {
+        return None;
+    }
+    let n = final_lucks.len() as f64;
+    let final_luck_mean = umaai_core::stats::mean(final_lucks);
+    let final_luck_se = umaai_core::stats::stdev(final_lucks) / n.sqrt();
+    let final_luck_t = if final_luck_se > 0.0 {
+        final_luck_mean / final_luck_se
+    } else {
+        0.0
+    };
+    let slope_mean = umaai_core::stats::mean(game_slopes);
+    let slope_se = umaai_core::stats::stdev(game_slopes) / (game_slopes.len() as f64).sqrt();
+    let slope_ci95 = t_crit_95(game_slopes.len() - 1) * slope_se;
+    let mut max_abs_mean = 0.0f64;
+    let mut max_abs_z = 0.0f64;
+    let mut worst_turn = 0i32;
+    for (&turn, vals) in by_turn {
+        if vals.len() < 2 {
+            continue;
+        }
+        let mean = umaai_core::stats::mean(vals);
+        let se = umaai_core::stats::stdev(vals) / (vals.len() as f64).sqrt();
+        if mean.abs() > max_abs_mean {
+            max_abs_mean = mean.abs();
+        }
+        if se > 0.0 {
+            let z = mean.abs() / se;
+            if z > max_abs_z {
+                max_abs_z = z;
+                worst_turn = turn;
+            }
+        }
+    }
+    Some(ZeroDriftSummary {
+        games: final_lucks.len(),
+        final_luck_mean,
+        final_luck_se,
+        final_luck_t,
+        slope_mean,
+        slope_ci95,
+        max_abs_mean,
+        max_abs_z,
+        worst_turn,
+    })
+}
+
+/// 单条蒸馏采样记录（每非守门普通训练决策点的每个候选一行）
+#[derive(Debug, Clone)]
+struct DistillRow {
+    decision_id: u64,
+    turn: i32,
+    action_group: usize,
+    hand_base_score: f64,
+    search_score: f64,
+    state: [f64; 4],
+    board: [f64; 10],
+}
+
+/// 蒸馏数据采样训练员：以 MCTS 驱动自博弈，并在每个非守门普通训练决策点导出 v2 特征与搜索分
+struct DistillTrainer {
+    search: MatsuriSearchTrainer,
+    hand: MatsuriTrainer,
+    next_decision_id: Arc<AtomicU64>,
+    rows: Mutex<Vec<DistillRow>>,
+}
+
+impl DistillTrainer {
+    fn new(
+        config: MatsuriConfig,
+        search_cfg: umasim::search::SearchConfig,
+        next_decision_id: Arc<AtomicU64>,
+    ) -> Result<Self> {
+        let mut plain_cfg = config.clone();
+        plain_cfg.distilled = None;
+        let hand = MatsuriTrainer::new(plain_cfg);
+        let search = MatsuriSearchTrainer::new(config, search_cfg)?;
+        Ok(Self {
+            search,
+            hand,
+            next_decision_id,
+            rows: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn take_rows(&self) -> Vec<DistillRow> {
+        self.rows
+            .lock()
+            .map(|mut rows| std::mem::take(&mut *rows))
+            .unwrap_or_default()
+    }
+}
+
+impl Trainer<MatsuriGame> for DistillTrainer {
+    fn select_action(
+        &self,
+        game: &MatsuriGame,
+        actions: &[Action],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        let is_ordinary = self.hand.is_ordinary_decision(game, actions);
+        let chosen = self.search.select_action(game, actions, rng)?;
+        if is_ordinary && let Some(summary) = self.search.last_search() {
+            let decision_id = self.next_decision_id.fetch_add(1, Ordering::Relaxed);
+            let mut batch = Vec::with_capacity(summary.candidates.len());
+            for cand in &summary.candidates {
+                let Some(action) = actions.get(cand.index) else {
+                    continue;
+                };
+                if !cand.score.is_finite() {
+                    continue;
+                }
+                let Some(feat) = self.hand.extract_v2_features(game, action)? else {
+                    continue;
+                };
+                if !feat.hand_base_score.is_finite() {
+                    continue;
+                }
+                batch.push(DistillRow {
+                    decision_id,
+                    turn: game.turn(),
+                    action_group: feat.action_group,
+                    hand_base_score: feat.hand_base_score,
+                    search_score: cand.score,
+                    state: feat.state,
+                    board: feat.board,
+                });
+            }
+            if batch.len() >= 2
+                && let Ok(mut rows) = self.rows.lock()
+            {
+                rows.extend(batch);
+            }
+        }
+        Ok(chosen)
+    }
+
+    fn select_choice(
+        &self,
+        game: &MatsuriGame,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        self.search.select_choice(game, choices, rng)
+    }
+
+    fn select_event_choice(
+        &self,
+        game: &MatsuriGame,
+        event: &EventData,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        self.search.select_event_choice(game, event, choices, rng)
+    }
+}
+
+/// `bench distill`：多卡组 MCTS 自博弈采样无量纲 v2 特征与搜索评分，供 `scripts/fit_distilled.py` 拟合
+fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
+    let games = parse_usize(args, "--games", 20)?;
+    let seed0 = parse_usize(args, "--seed", 30_400_000)? as u64;
+    let search_n = parse_usize(args, "--search-n", 1024)?;
+    let time_limit_secs = parse_usize(args, "--time-limit-secs", 0)? as u64;
+    let no_distilled = args.iter().any(|arg| arg == "--no-distilled");
+    let out_path = parse_arg(args, "--out");
+    let deck_tag = parse_arg(args, "--deck-tag").unwrap_or_else(|| {
+        matsuri_core::deck_comp(&env.engine.sim.cards)
+            .map(|comp| env.config.decks.profile_name(comp).to_string())
+            .unwrap_or_else(|_| matsuri_core::DEFAULT_DECK.to_string())
+    });
+    anyhow::ensure!(
+        search_n > 0,
+        "--search-n 必须大于 0（蒸馏采样需要 MCTS 搜索分）"
+    );
+
+    let mut config = env.config.clone();
+    config.search.search_n = search_n;
+    if no_distilled {
+        config.distilled = None;
+    }
+
+    let mut out: Box<dyn Write> = match out_path {
+        Some(ref path) => {
+            let file_path = Path::new(path);
+            if let Some(parent) = file_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("创建输出目录失败: {}", parent.display()))?;
+            }
+            let file = File::create(file_path)
+                .with_context(|| format!("创建输出文件失败: {}", file_path.display()))?;
+            Box::new(BufWriter::new(file))
+        }
+        None => Box::new(BufWriter::new(io::stdout().lock())),
+    };
+
+    writeln!(
+        out,
+        "decision_id,seed,turn,deck_tag,action_group,hand_base_score,search_score,s0,s1,s2,s3,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9"
+    )?;
+    out.flush()?;
+
+    let started = Instant::now();
+    let next_decision_id = Arc::new(AtomicU64::new(1));
+    let mut completed_games = 0usize;
+    let mut total_rows = 0usize;
+
+    for index in 0..games {
+        if time_limit_secs > 0 && started.elapsed().as_secs_f64() >= time_limit_secs as f64 {
+            eprintln!(
+                "# distill soft_cutoff: {deck_tag} completed {completed_games} games ({total_rows} rows) in {:.1}s",
+                started.elapsed().as_secs_f64()
+            );
+            break;
+        }
+        let seed = seed0 + index as u64;
+        let trainer = DistillTrainer::new(
+            config.clone(),
+            env.engine.search.clone().with_search_n(search_n),
+            Arc::clone(&next_decision_id),
+        )?;
+        let _ = play(env, &config, seed, &trainer)?;
+        let rows = trainer.take_rows();
+        for r in &rows {
+            writeln!(
+                out,
+                "{},{},{},{},{},{:.4},{:.4},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
+                r.decision_id,
+                seed,
+                r.turn,
+                deck_tag,
+                r.action_group,
+                r.hand_base_score,
+                r.search_score,
+                r.state[0],
+                r.state[1],
+                r.state[2],
+                r.state[3],
+                r.board[0],
+                r.board[1],
+                r.board[2],
+                r.board[3],
+                r.board[4],
+                r.board[5],
+                r.board[6],
+                r.board[7],
+                r.board[8],
+                r.board[9],
+            )?;
+        }
+        out.flush()?;
+        total_rows += rows.len();
+        completed_games += 1;
+    }
+
+    eprintln!(
+        "# distill done: deck_tag={deck_tag} games={completed_games} rows={total_rows} elapsed={:.1}s",
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+/// 估分与零漂移运气验证：`bench luck --games 20 --seed 73200 --search-n 2048 [--per-turn] [--time-limit-secs 600] [--out path]`
 ///
-/// 整局用搜索训练员推进，记录每次主行动决策的官方口径 `expected_score`；
-/// 每局取首 / 末搜索决策的差与跨度得到 `luck_turn_bonus` 补偿斜率
-/// `b = ΔE / Δturn`（显示分 = `expected + (MAX_TURN − turn) × b`）。
-///
-/// `--per-turn` 额外输出逐决策明细行
-/// `T,seed,turn,expected,stdev,candidates,baseline,selected,hand,best`，
-/// 供离线做逐回合趋势 / 形状拟合；`stdev` 为候选合并标准差。
+/// 整局用搜索训练员推进，同时记录 Train 与 Advice 决策面的零漂移 TD 运气与 P90 快照；
+/// 每完成一局立刻 `flush`，`--time-limit-secs > 0` 时按软截断停开新局并收尾当前局。
 fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
     let games = parse_usize(args, "--games", 20)?;
     let seed0 = parse_usize(args, "--seed", 73200)? as u64;
     let search_n = parse_usize(args, "--search-n", env.config.search.search_n)?;
+    let time_limit_secs = parse_usize(args, "--time-limit-secs", 0)? as u64;
+    let out_path = parse_arg(args, "--out");
     anyhow::ensure!(
         search_n > 0,
         "--search-n 必须大于 0（0 = 手写档，无搜索估分）"
     );
     let mut config = env.config.clone();
     config.search.search_n = search_n;
-    println!(
-        "# games={games} seed0={seed0} search_n={search_n} max_turn={} uma={}",
+
+    let mut out: Box<dyn Write> = match out_path {
+        Some(ref path) => {
+            let file_path = Path::new(path);
+            if let Some(parent) = file_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("创建输出目录失败: {}", parent.display()))?;
+            }
+            let file = File::create(file_path)
+                .with_context(|| format!("创建输出文件失败: {}", file_path.display()))?;
+            Box::new(BufWriter::new(file))
+        }
+        None => Box::new(BufWriter::new(io::stdout().lock())),
+    };
+
+    writeln!(
+        out,
+        "# games={games} seed0={seed0} search_n={search_n} max_turn={} uma={} cards={:?} time_limit_secs={time_limit_secs}",
         matsuri_core::MAX_TURN,
-        env.engine.sim.uma
-    );
+        env.engine.sim.uma,
+        env.engine.sim.cards
+    )?;
     let per_turn = args.iter().any(|arg| arg == "--per-turn");
-    println!("seed,first_turn,first_E,last_turn,last_E,delta,b,reg_slope,decisions,score,pt");
+    writeln!(
+        out,
+        "seed,first_turn,first_E,last_turn,last_E,delta,b,reg_slope,decisions,score,pt,pure_luck_total,skill_total,luck_z,p90_prob,quit_status"
+    )?;
     if per_turn {
-        println!("# per-turn T,seed,turn,expected,stdev,candidates,baseline");
+        writeln!(
+            out,
+            "# per-turn T,seed,turn,surface,expected,stdev,candidates,baseline,selected,hand,best,pure_luck_total,pure_luck_delta,skill_total,luck_z,p90_prob,sigma_rem,quit_status,darc_lambda,darc_gate_safe,darc_flipped"
+        )?;
     }
+    out.flush()?;
+
+    let started = Instant::now();
     let mut firsts = Vec::with_capacity(games);
     let mut lasts = Vec::with_capacity(games);
     let mut deltas = Vec::with_capacity(games);
     let mut slopes = Vec::with_capacity(games);
     let mut regs = Vec::with_capacity(games);
+    let mut final_lucks = Vec::with_capacity(games);
+    let mut game_luck_slopes = Vec::with_capacity(games);
+    let mut pure_luck_by_turn: BTreeMap<i32, Vec<f64>> = BTreeMap::new();
+
     for index in 0..games {
+        if time_limit_secs > 0 && started.elapsed().as_secs_f64() >= time_limit_secs as f64 {
+            writeln!(
+                out,
+                "# soft_cutoff reached after {index} games ({:.1}s >= {time_limit_secs}s)",
+                started.elapsed().as_secs_f64()
+            )?;
+            out.flush()?;
+            break;
+        }
         let seed = seed0 + index as u64;
         let trainer = LuckTrainer::new(
             MatsuriSearchTrainer::new(
                 config.clone(),
                 env.engine.search.clone().with_search_n(search_n),
-            )?,
-            MatsuriTrainer::new(config.clone()),
-        );
+            )?
+            .with_unbiased_eval_n(256),
+            config.p90.clone(),
+        )?;
         let mut game = env.build(&config)?;
         game.set_rule_master(seed);
         let mut rng = StdRng::seed_from_u64(seed);
@@ -922,21 +1379,28 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
         }
         game.on_simulation_end(&trainer, &mut rng)?;
         let rows = trainer.rows();
-        let Some(first) = rows.first() else {
-            bail!("seed {seed} 未记录到任何搜索决策");
+        let train_rows: Vec<LuckRow> = rows
+            .iter()
+            .filter(|row| row.surface == "train")
+            .cloned()
+            .collect();
+        let Some(first) = train_rows.first() else {
+            bail!("seed {seed} 未记录到任何 Train 搜索决策");
         };
-        let Some(last) = rows.last() else {
-            bail!("seed {seed} 未记录到任何搜索决策");
+        let Some(last) = train_rows.last() else {
+            bail!("seed {seed} 未记录到任何 Train 搜索决策");
         };
         let span = last.turn - first.turn;
         anyhow::ensure!(span > 0, "seed {seed} 首末回合相同（T{}）", first.turn);
         let delta = last.expected - first.expected;
         let b = delta / f64::from(span);
-        let reg = ols_slope(&rows).unwrap_or(0.0);
+        let reg = ols_slope(&train_rows).unwrap_or(0.0);
         let score = game.uma().calc_score()?;
         let pt = game.uma().total_pt()?;
-        println!(
-            "{seed},{},{:.1},{},{:.1},{:+.1},{:.3},{:.3},{},{score},{pt}",
+        let final_row = rows.last().unwrap_or(last);
+        writeln!(
+            out,
+            "{seed},{},{:.1},{},{:.1},{:+.1},{:.3},{:.3},{},{score},{pt},{:+.1},{:+.1},{:+.3},{:.4},{}",
             first.turn,
             first.expected,
             last.turn,
@@ -944,48 +1408,104 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
             delta,
             b,
             reg,
-            rows.len()
-        );
+            rows.len(),
+            final_row.pure_luck_total,
+            final_row.skill_total,
+            final_row.luck_z,
+            final_row.p90_prob,
+            final_row.quit_status
+        )?;
         for (turn, label) in trainer.advice_rows() {
-            println!("A,{seed},{turn},{label}");
+            writeln!(out, "A,{seed},{turn},{label}")?;
+        }
+        for row in &train_rows {
+            pure_luck_by_turn
+                .entry(row.turn)
+                .or_default()
+                .push(row.pure_luck_total);
         }
         if per_turn {
             for row in &rows {
-                println!(
-                    "T,{seed},{},{:.1},{:.1},{},{:.1},{:.1},{:.1},{:.1}",
+                writeln!(
+                    out,
+                    "T,{seed},{},{},{:.1},{:.1},{},{:.1},{:.1},{:.1},{:.1},{:+.1},{:+.1},{:+.1},{:+.3},{:.4},{:.1},{},{:.4},{},{}",
                     row.turn,
+                    row.surface,
                     row.expected,
                     row.stdev,
                     row.candidates,
                     row.baseline,
                     row.selected,
                     row.hand,
-                    row.best
-                );
+                    row.best,
+                    row.pure_luck_total,
+                    row.pure_luck_delta,
+                    row.skill_total,
+                    row.luck_z,
+                    row.p90_prob,
+                    row.sigma_rem,
+                    row.quit_status,
+                    row.darc_lambda,
+                    u8::from(row.darc_gate_safe),
+                    u8::from(row.darc_flipped),
+                )?;
             }
         }
+        out.flush()?;
         firsts.push(first.expected);
         lasts.push(last.expected);
         deltas.push(delta);
         slopes.push(b);
         regs.push(reg);
+        final_lucks.push(final_row.pure_luck_total);
+        game_luck_slopes.push(final_row.pure_luck_total / f64::from(span));
     }
-    let report = |name: &str, values: &[f64]| {
+
+    let mut report = |name: &str, values: &[f64]| -> Result<()> {
         let mean = umaai_core::stats::mean(values);
         let sd = umaai_core::stats::stdev(values);
-        let se = sd / (values.len() as f64).sqrt();
+        let se = if values.is_empty() {
+            0.0
+        } else {
+            sd / (values.len() as f64).sqrt()
+        };
         let ci = 1.96 * se;
         let t = if se > 0.0 { mean / se } else { 0.0 };
-        println!(
+        writeln!(
+            out,
             "# {name}: mean={mean:.3} sd={sd:.3} se={se:.3} ci95=±{ci:.3} t={t:.2} n={}",
             values.len()
-        );
+        )?;
+        Ok(())
     };
-    report("first_E", &firsts);
-    report("last_E", &lasts);
-    report("delta", &deltas);
-    report("b_gap", &slopes);
-    report("b_regression", &regs);
+    report("first_E", &firsts)?;
+    report("last_E", &lasts)?;
+    report("delta", &deltas)?;
+    report("b_gap", &slopes)?;
+    report("b_regression", &regs)?;
+    if let Some(zd) = summarize_zero_drift(&final_lucks, &game_luck_slopes, &pure_luck_by_turn) {
+        let ci_contains_zero =
+            (zd.slope_mean - zd.slope_ci95) <= 0.0 && (zd.slope_mean + zd.slope_ci95) >= 0.0;
+        let verdict = if ci_contains_zero && zd.final_luck_t.abs() <= 2.0 {
+            "PASS"
+        } else {
+            "WARN"
+        };
+        writeln!(
+            out,
+            "# zero_drift_gate: games={} final_L={:+.1} se={:.1} t={:+.2} slope={:+.3} ci95=±{:.3} max_abs_mean={:.1} max_abs_z={:.2} worst_turn=T{} verdict={verdict}",
+            zd.games,
+            zd.final_luck_mean,
+            zd.final_luck_se,
+            zd.final_luck_t,
+            zd.slope_mean,
+            zd.slope_ci95,
+            zd.max_abs_mean,
+            zd.max_abs_z,
+            zd.worst_turn
+        )?;
+    }
+    out.flush()?;
     Ok(())
 }
 

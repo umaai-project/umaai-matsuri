@@ -1,157 +1,114 @@
-# D-ARC 排序层（阶段 1：只换排序口径）
+# D-ARC 阶段 1：1-ply 分布排序器与零滞后门控
 
-> 设计来源：`docs/darc-design.md`（作者原文，D-ARC 四层架构）。
-> 本文件只描述**已接入的这一层**：目标函数 + 护栏 + 门控，落在 `crates/matsuri-core/src/darc.rs`，
-> 接线点在 `crates/matsuri-core/src/search.rs`。树搜索 / 分位数叶估 / 宏观头尚未接。
+> 本文档记录 Wave 3 修净版 **D-ARC 阶段 1**（Distribution-Aware Risk Control）的数学定义、零滞后 `LuckTracker` 同步机制、作用面、可观测性与 1-ply 能力边界。
+> 核心实现见 [`crates/matsuri-core/src/darc.rs`](../crates/matsuri-core/src/darc.rs)（纯计算深模块）、[`crates/matsuri-core/src/search.rs`](../crates/matsuri-core/src/search.rs) 与 [`crates/matsuri-ai/src/session.rs`](../crates/matsuri-ai/src/session.rs)；配置入口为 [`data/matsuri_config.toml`](../data/matsuri_config.toml) 的 `[search.darc]` 段。
 
-## 1. 改了什么，没改什么
+---
 
-改：**一个决策点上「选哪个候选」的口径**。
+## 1. 定位与默认开关
 
-```text
-引擎原口径：argmax_i  weighted_mean_i(radical_factor)
+- **生产默认关闭（不会在对局中自动开启）**：`[search.darc] enabled = false` 是功能总开关，关闭时 100% 走引擎原生 UCB 快路径，零额外开销，`SearchSummary.darc` 恒为 `None`。仅当用户在配置或工作目录覆盖层显式设置 `enabled = true` 后，对局中才会按实时运气 $Z_{\text{luck}}(t)$ 与安全门控动态调节 $\lambda(s_t)$。
+- **阶段 1 默认关闭的原因**：
+  1. **实机算力代价**：在引擎级配对 Successive Halving（Wave 4A）落地前，开启 D-ARC 必须锁定 `use_ucb = false`（均匀 CRN 采样）以消除不等样本右尾偏差，在 `search_n = 8192` 下单回合 rollout 总量约为 UCB 的 **3.5–4 倍**，不适合直接作为全体玩家默认配置；
+  2. **1-ply 收益定位**：阶段 1 仅在根节点做 1-ply 分布重排，核心目标是先打牢「零漂移、零早盘噪声、跨构筑不崩盘」地基，真正显著拉开 P90/P95/P99 天花板需等后续配对 SH + 分位数网络与多步截断随机树落地后再评估默认开启；
+  3. **零回归风险**：保持默认关闭可确保现有玩家与历史回归基线逐位不变，同时需要体验或调参时在覆盖层写入 `[search.darc]` + `enabled = true` 即可启用。
+- **开启期约束**：`enabled = true` 时，构造期锁定主搜索器 `radical_factor_max = 0.0`、`use_ucb = false`（均匀 CRN 采样）、`record_ordered_rollouts = true`（`coarse_advice` 同步开启），并预建默认无偏复评器 `unbiased_eval_n = 256.min(search_n)`（外部显式调用 `.with_unbiased_eval_n(n)` 时按调用方覆盖）。
+- **零侵入引擎仓**：全部逻辑位于本仓，不改动 `umaai_next/`。
 
-D-ARC     ：argmax_i  J_i ，分段定义
-            J_i = mean_i                                             λ(s_t) = 0
-            J_i = (1−λ)·mean_i + λ·UCVaR_α,i − μ·max(0, Q*0.5 − median_i − δ)   λ(s_t) > 0
-            中位数差只进罚项，不淘汰候选（公式里没有硬过滤）
-```
+---
 
-没改：模拟器、三条随机轴、CRN 种子派生、rollout 策略（`MatsuriTrainer`）、
-候选集与剪枝宽度、`search_n`、`pt_favor_rate`、`radical_factor`、终局分公式。
+## 2. 阶段 1 数学定义
 
-由此可以断言：`enabled = false` 与改动前**逐位一致**；`enabled = true, lambda_max = 0`
-也只改变「并列时的取值链」，不改任何数值口径。这两条是 A/B 能归因的前提。
+### 2.1 硬死区风险预算 $\lambda(s_t)$
 
-## 2. 数值口径（三条纪律）
+给定实时运气标准化值 $z = Z_{\text{luck}}(t)$ 与安全门控 `Gate`，生效风险预算 `effective_lambda` 为：
 
-1. **`λ = 0` ⇒ `J = mean`**。护栏项在 `λ = 0` 时不参与计算，因此「关掉风险预算 = 基线」
-   在数学上成立，不是"近似成立"。
-2. **`UCVaR_α` = 最高 `α` 概率质量上的条件均值**，按质量 `1/n` 从最高分累加，边界样本按
-   剩余质量比例计入。`α·n < 1` 时退化为「最高分与次高分的质量加权」，比"取分位点以上
-   直接平均"更不容易被单个极值带走。
-3. **中位数差只产生软罚，不淘汰候选**。`μ·max(0, best_median − median − δ)` 就是公式的整项，
-   没有额外的硬过滤：低中位数动作只要上尾收益盖得住罚分就能赢（单测
-   `low_median_can_win_after_paying_penalty` 钉住这条）。想要"绝不越界"只能调 `μ`，
-   不能悄悄加一条 `continue`。
+- 若 `!gate.is_safe()`、`lambda_max <= 0.0`、$z$ 为 `None` / 非有限、或 $z \le z_{\text{cut}}$，严格返回 $\lambda = 0.0$。
+- 否则按 Logistic 调度计算原始预算：
+  $$\lambda_{\text{raw}} = \frac{\lambda_{\max}}{1 + \exp\bigl(-k(z - z_0)\bigr)}$$
+  若 $\lambda_{\text{raw}} < \lambda_\varepsilon$，严格截断为 $\lambda = 0.0$；否则 $\lambda = \lambda_{\text{raw}}$。
+- **$\lambda = 0$ 快路径**：不计算任何罚项（`penalty = 0.0`、`objective = mean`、`ucvar = mean`），直接将 `engine_pick` 置首位、其余按算术均值降序（平局取较小下标），严格保证普通/逆风回合与纯均值排序逐位等价。
 
-配对口径：只用**全部候选都成功**的 rollout 序号构造行（`OrderedRollouts` 的空槽不压缩，
-故不完整行整行丢弃）。各候选等样本，`z_t` 的基线取「各候选样本均值的平均」。
+### 2.2 目标函数、连续软罚与 CRN 配对差分护栏
 
-## 3. 状态门控 `g_safe`
+当 $\lambda > 0$ 时，对每个候选 $a$ 的有序 rollout 样本 $Z_a = \{Z_a^{(i)}\}$（`&[Vec<Option<f64>>]`，仅取有限 `Some(v)`）：
 
-`λ = λ_max · sigmoid(k·(z_t − z0)) · g_safe`，`g_safe` 为 0 时风险预算精确归零：
+1. **右尾条件期望 $\operatorname{UCVaR}_\alpha(Z_a)$**：将有效样本降序排序，按单样本质量 $1/n$ 累加至带宽 $\alpha$，边界样本按剩余质量 $\alpha - m/n$ 线性加权（$\alpha \ge 1.0$ 时严格退化为算术均值 $\overline{Z}_a$）。
+2. **逐候选 CRN 配对差分中位数损失**：以引擎纯均值首选 $a^\star = \text{engine\_pick}$ 为基准，在逐候选配对交集 $\mathcal{I}_a = \{i : Z_{a^\star}^{(i)}, Z_a^{(i)} \text{ 均有限}\}$ 上构造差分 $d_a^{(i)} = Z_{a^\star}^{(i)} - Z_a^{(i)}$，线性插值计算中位数 $Q_{0.5}$，取
+   $$\text{median\_loss}_a = \max\!\bigl(0,\; Q_{0.5}(\{d_a^{(i)}\}_{i \in \mathcal{I}_a})\bigr)$$
+   （$a = a^\star$ 或 $\mathcal{I}_a = \varnothing$ 时 $\text{median\_loss}_a = 0$）。
+3. **相对容差 $\delta(t)$**：当剩余不确定度 $\sigma_{\text{rem}}(t)$ 为有限正数时取 $\delta(t) = c_\delta \cdot \sigma_{\text{rem}}(t)$，否则回落绝对保底容差 $\delta_{\text{floor}}$。
+4. **连续缩放软罚与综合目标分**：
+   $$J_a = (1 - \lambda)\overline{Z}_a + \lambda \operatorname{UCVaR}_\alpha(Z_a) - \mu \cdot \frac{\lambda}{\lambda_{\max}} \cdot \max\!\bigl(0,\; \text{median\_loss}_a - \delta(t)\bigr)$$
+   软罚随 $\lambda / \lambda_{\max}$ 连续趋零（无阶跃悬崖），且**绝不硬过滤**任何候选（低中位数但右尾极优的候选仍可在付罚后胜出）。
+5. **平局决断**：按 `objective` 降序；`total_cmp` 严格相等时优先保留 `index == engine_pick`，其次取较小下标 `index`。
 
-| 条件 | 判据 | 为什么 |
-| :--- | :--- | :--- |
-| 义务赛待办 | 本回合 `forced_race(actions).is_some()`（自选赛截止） | 该回合走别的动作必然育成失败，左尾无法补救 |
-| 発表会 / 本番余量耗尽 | 未来 `DARC_GATE_HORIZON = 6` 回合内存在场次，且当前达标演目数 `< need_act_num` | `T23 / T47 / T67` 达标断崖是最大的左尾来源 |
-| 异常状态 | **首版未接**（`ill` 恒 `false`） | 变胖 / 不调的状态位目前没有稳定公开读口；接入前不假装它生效 |
+### 2.3 安全门控 `Gate`
 
-`z_t` 用**本局内历史基线**：`z_t = (V_t − mean(历史)) / sd(历史)`，历史点数 `< min_history`
-或标准差 `< 1e-9` 时 `z = None → λ = 0`。首回合、连平局都自动退化为均值排序。
+`Gate { early_turn, obligation_pending, checkpoint_tight, ill }` 任一字段为 `true` 时 `!gate.is_safe()`，强制压零 $\lambda$：
 
-## 4. 接线点（`search.rs`）
+| 字段 | 判定来源 | 说明 |
+|---|---|---|
+| `early_turn` | `game.turn() < min_turn`（默认 `12`） | 早盘保护回合未过，与 `[p90].guard_turn` 对齐，屏蔽早盘极小方差噪声 |
+| `obligation_pending` | `game.is_obligation_pending(2)`（`DARC_OBLIGATION_SLACK = 2`） | `free_race_progress()` 满足 `left <= need + 2`，自选比赛义务区间临近保护 |
+| `checkpoint_tight` | `game.is_checkpoint_tight(6)`（`DARC_GATE_HORIZON = 6`） | 未来 6 回合内有尚未达标的発表会 / 本番检查点 |
+| `ill` | `!game.uma().flags.ill.is_empty()` | 马娘存在任意异常状态 |
 
-- `MatsuriSearchTrainer::new`：校验 `[search.darc]`；`enabled` 时强制打开引擎
-  `record_ordered_rollouts`（否则拿不到配对原始分）。
-- 三个决策面（Train 主动作 / 教诲分配 / 事件选项）在拿到 `SearchOutput` 后统一走
-  `darc_pick`，回退链：未启用 → 无配对样本 → 配对行不足 → 引擎 `best_action_idx`。
-- 翻盘时打一行 `【D-ARC】` 诊断（均值首选 → 分布首选、λ、P50、UCVaR、J），只在真的改选时输出。
+### 2.4 默认超参（`[search.darc]`）
 
-## 5. 实验怎么跑（阶段 1）
+| 参数 | 默认值 | 校验约束 | 含义 |
+|---|---:|---|---|
+| `enabled` | `false` | — | 总开关 |
+| `alpha` | `0.15` | $(0, 1]$ | $\operatorname{UCVaR}_\alpha$ 右尾分位带宽 |
+| `lambda_max` | `0.35` | $[0, 1]$ | 风险预算上限 $\lambda_{\max}$ |
+| `k` | `2.5` | $> 0$ | Logistic 斜率 |
+| `z0` | `0.75` | 有限 | Logistic 中心阈值 |
+| `z_cut` | `0.20` | 有限 | 硬死区运气 Z 下界（$z \le z_{\text{cut}} \Rightarrow \lambda = 0$） |
+| `lambda_eps` | `0.02` | $[0, 1)$ | 硬死区预算下界（$\lambda_{\text{raw}} < \lambda_\varepsilon \Rightarrow \lambda = 0$） |
+| `delta_ratio` | `0.15` | $\ge 0$ | 相对中位数容差系数 $c_\delta$ |
+| `delta_floor` | `150.0` | $\ge 0$ | 无 $\sigma_{\text{rem}}(t)$ 时的保底容差 $\delta_{\text{floor}}$ |
+| `mu` | `6.0` | $\ge 0$ | 连续中位数护栏软罚系数 |
+| `min_turn` | `12` | `0..=77` | 早盘保护回合数（$t < \text{min\_turn} \Rightarrow \lambda = 0$，与 `[p90].guard_turn` 同口径） |
 
-同一批 CRN 种子，只改 `[search.darc]`：
+---
 
-| cell | 配置 | 判读 |
-| :--- | :--- | :--- |
-| A0 | `enabled = false` | 基线（引擎 `weighted_mean(argmax)`） |
-| A1 | `enabled = true, lambda_max = 0.0` | 只验证接线不改数值（应与 A0 逐局一致） |
-| A2 | `enabled = true, lambda_max = 0.4, alpha = 0.15, k = 3, z0 = 0.5, delta = 200` | 阶段 1 主实验 |
-| A3 | `lambda_max = 0.6`（其余同 A2） | 风险预算扫描上沿 |
+## 3. 零滞后 `LuckTracker` 同步与作用面
 
-放行判据（预注册）：相对 A0，配对 bootstrap 单侧 5% 下界须**同时**满足
-`L(P50) > −100`、`L(mean) > −100`、`L(P95) > +100`、`L(P99) > 0`。
-2000 局的上 1% 只有约 20 局，P99 需要 10000 局确认块。
+### 3.1 同回合零滞后试算
 
-A1 都不过就先别谈 A2：那说明接线动了数值口径，归因已经失效。
+在 `FlatSearch` 完成后、调用 `darc::rank` 之前，使用本回合手写基准 `hand_official_score` 与 `rollout_stdev` 试算实时 $(Z_{\text{luck}}(t), \sigma_{\text{rem}}(t))$，避免慢一拍滞后：
 
-## 6. 已知边界（不要过度解读）
+- **在线模式（`OnlineSession` → `ExternalLuck`）**：
+  - `Route::Train` / `Route::Advice` 调用 `select_action` 前注入外部运气上下文，返回后立即 `set_external_luck(None)` 防串帧；权威 `self.luck_tracker` 仍仅由随后的 `step_luck_p90` 唯一推进。
+  - 首见 `(turn, surface)` 注入 `ExternalLuck::Preview(preview)`（对权威 `LuckTracker` 做只读克隆；若回退回合则克隆上 `reset()`，否则若存在 `pending_decision` 则按 `actual_action` 解析玩家实际动作并在克隆上 `record_actual`）。
+  - 同 `(turn, surface)` 真机重复帧注入 `ExternalLuck::Resolved { z_luck, sigma_rem }` 固定快照，保证重复复算严格幂等。
+- **离线模式（`MatsuriSearchTrainer` 内部 `OfflineLuckState`）**：
+  - `Mutex<OfflineLuckState>` 用 `config.p90.clone()` 初始化；检测到 `turn == 0` 或 `turn < last_turn` 自动 `reset()`。
+  - 决策完成并跑完 `eval_action_unbiased` 后，向 `offline_luck` 提交一次 `observe_decision` + `record_actual(unbiased_actual_official_score)`。
 
-- **排序器找不回被剪掉的动作**：教诲分配先剪到 `ADVICE_TOPK = 16`，D-ARC 只在存活集里挑；
-  真正的右尾增量要靠放开候选集（宏观头 / 转成全排列），那是阶段 3。
-- **单回合护栏 ≠ 整局 P50 保证**：这里只保证「这一步不比最稳的动作差超过 δ」，
-  整局 P50 非劣必须用配对整局种子验收。
-- **`UCVaR` 不是"只奖励正偏度"**：对称的高波动也会抬 `UCVaR`，正偏度来自「护栏挡住低中位数 +
-  λ 只在顺风局打开」这两条的组合效果，不是指标本身的数学性质。
-- **配对行丢弃有偏**：若 rollout 失败与动作/得分相关，丢行会引入选择偏差；
-  出现失败时先看 `RolloutHealth`，别把「完整行筛选」当成无偏修复。
+### 3.2 决策面作用范围
 
-## 6.5 分配阶段：为什么启用 D-ARC 就关掉 UCB
+| 决策面 | D-ARC 行为 | 说明 |
+|---|---|---|
+| `Train` | **生效** | `FlatSearch` 后试算实时 $(z, \sigma_{\text{rem}})$ 并 `darc::rank`，离线提交一次 `offline_luck` |
+| `Advice`（两段 SH 粗筛 + 精搜） | **生效** | Stage 1 粗筛仅用只读克隆试算并按 D-ARC `objective` 排序扩容（不推进 tracker）；Stage 2 精搜用 `hand_official_score`（未晋级时回落 Stage 1 缓存）试算、`darc::rank` 并仅在此时提交一次 `offline_luck` |
+| `Advice`（单段精搜，候选 $\le 8$） | **生效** | 与两段 Stage 2 复用同一排序与提交逻辑 |
+| `Event` | **不生效** | 保持纯均值排序（`SearchSummary.darc == None`），不消费 `external_luck`；但在离线自博弈且 `darc.enabled == true` 时仍向 `offline_luck` 提交 `DecisionSurface::Event`，防止事件搜索技能收益泄漏为后续回合 `z_luck` 的正向漂移 |
 
-引擎的 `search_ucb` 用 `value = weighted_mean(radical_factor)` 决定下一组样本给谁，也就是
-**在末端排序之前先用均值把预算倾斜给当前领先者**（典型分配 `1024×7 | 8192×1`）。这与
-「首轮至决赛统一 `rank()`」直接冲突：高上限但均值暂低的动作，在中途就再也拿不到样本，
-末端 D-ARC 看到的只是残局。
+---
 
-现状（astra 审计结论）：
+## 4. 可观测性与诊断工具
 
-- **能立刻做的**：`[search.darc] enabled = true` 时把 `use_ucb` 关掉，引擎走 `search_uniform`
-  ——每候选等量 `search_n`，分配不再依赖任何排序口径。总次数 = 候选数 × `search_n`
-  （16 候选 × 1024 ≈ 16k 次），峰值内存 `K×N×size_of::<Option<f64>>()` ≈ 2 MiB/决策。
-- **不是逐轮 `rank()`**：等量分配只是"取消中途排序"，真正每轮用 `rank()` 淘汰要自己在剧本侧
-  实现 SH（`16×1024 → 8×(+1024) → 4×(+2048) → 2×(+4096)`，合计 40,960 次 vs 全量 131,072 次）。
-  CRN 边界是 `(批次根种子, 批内序号)`，同轮所有存活者必须进**同一次**调用，失败槽保留 `None`。
-  中位数罚项的锚 `Q*0.5` 要冻结首轮全体值，否则淘汰一个稳健动作就等于偷偷放宽 δ。
-- **引擎补丁不值**：给 `select_ucb_action` 注入 rank 回调需要同时定义"探索项"和"不等长样本"
-  契约；只补第一名不会让最短行增长，新样本进不了下一次配对排名。
+- **`SearchSummary.darc: Option<DarcTrace>`**：关闭时恒 `None`；开启时记录 `lambda`、`z_luck`、`sigma_rem`、`delta`、`gate`、`engine_pick`、`flipped`、`chosen_ucvar`、`chosen_objective`、`chosen_penalty`。`candidates[].score` 保持算术均值，不污染基准线与面板口径。
+- **在线面板解释**：`Route::Train` 且 `summary.darc.is_some_and(|t| t.flipped)` 时，`TrainExplanation.reason` 输出 `搜索（D-ARC λ=..., 风险预算切换）`。
+- **`bench luck --per-turn`**：`T,...` 逐回合表头与数据行尾部追加 `darc_lambda,darc_gate_safe,darc_flipped`（关闭时填 `0.0000,1,0`）。
+- **[`scripts/merge_luck.py`](../scripts/merge_luck.py)**：向后兼容解析上述可选尾列（旧 CSV 无损解析）；存在时在 JSON 报告中输出 `darc_summary`（`turns_count`、`mean_lambda`、`max_lambda`、`early_t3_t15_mean_lambda`、`early_t3_t15_max_lambda`、`gate_closed_rate`、`flip_rate`、`deadzone_z_cut`、`deadzone_flips`、`deadzone_zero_deviation_ok`、`lambda_by_turn`），并在 Markdown 报告追加 `## D-ARC Diagnostics` 段。
 
-证据链分三步（不把"换了赢家"当"赚了收益"）：先证机制（同前缀的配对列逐槽一致、uniform 每行恰 N），
-再证不是靠多花钱（同每候选上限 + 同总预算两组，分别用均值与 D-ARC 终选），最后用独立高 N 裁判集
-判首轮误杀率与 `J(best)−J(chosen)` 的配对差。
+---
 
-## 7. 评审回执（2026-11-29）
+## 5. 1-ply 能力天花板说明
 
-### 7.1 「排序器找不回被剪掉的右尾动作」按决策面拆开
+阶段 1 的 D-ARC 是**根节点 1-ply 分布排序器**：它仅在当前回合根节点的候选动作间，基于固定 rollout 策略生成的终局分布重排目标函数；rollout 内部仍沿用默认启发式策略（非风险偏好型 rollout）。因此：
 
-| 决策面 | 候选集现状 | 上限瓶颈在哪 | 归谁修 |
-| :--- | :--- | :--- | :--- |
-| Train 主动作 | `search_train` 全量候选、不剪枝（5 普通训练 + 亮起排练 + 休息 + 出行都在） | 不是候选集，是 **rollout 教师**：手写基策跑到终局，看不到「留槽锁人 → 合宿 / URA 前夕爆发」的多步连携 | 阶段 2（浅层树搜索 + 风险条件先验） |
-| 教诲分配 | 手写矩阵先剪到 `ADVICE_TOPK = 16`，120 排列进不了搜索 | **候选集**：高上限排列可能在进搜索前就被剪掉，换排序器无能为力 | 阶段 3（全 120 排列评估） |
-| 转成（T23 / T47） | 写死静态预设，根本不在候选集里 | **候选集**：不是排不出来，是没放进来 | 阶段 3（动态转成） |
-
-所以本阶段的正确预期是：**Train 面能拿到「末端重排」的真实收益**（同一批 rollout 上换口径），
-**教诲 / 转成面拿不到**——它们的收益要等候选集放开。评测时必须按决策面拆开看差值，
-否则会把「教诲面零收益」误读成 D-ARC 无效。
-
-### 7.2 λ = 0 的罚项 Bug（已修，按分段公式实现）
-
-原式 `J = (1−λ)E[Z] + λ·UCVaR − μ·max(0, Q*0.5 − Q0.5 − δ)` 的罚项不受 λ 门控，
-λ=0 时是 `E[Z] − μ·max(...)`，偏态高均值动作会被改写 → 「关闭风险预算 = 原版」数学上不成立。
-
-定稿公式（分段，代码按此实现）：
-
-```text
-J(s_t,a) = E[Z(s_t,a)]                                                      λ(s_t) = 0
-J(s_t,a) = (1−λ)E[Z] + λ·UCVaR_α(Z) − μ·max(0, Q*0.5(s_t) − Q0.5(Z) − δ)     λ(s_t) > 0
-```
-
-实现要点（`pick()`）：
-
-1. `λ = 0` 分支**早返回 `engine_pick`**（目标值 = 该候选样本均值），不做分布比较、不重排——
-   「先算再乘 0」仍会引入舍入差，A1 对照会失真；
-2. 罚项**只存在于 `λ > 0` 分支**，没有「λ=0 但罚项还在扣」的路径；
-3. 判据是精确的 `λ == 0`，不设人为死区：门控关闭 / `lambda_max = 0` / 无 `z` 时 `0.0`；
-   sigmoid 深负尾部给出的 `1e-66` 量级仍是 `λ > 0`，进第二支由罚项自身收敛；
-4. 罚分为非有限时**整次回退**（`pick` 返回 `None`），不是静默跳过一个候选——跳过一个会悄悄改赢家；
-
-回归测试：`lambda_zero_defers_to_engine_pick`、`lambda_zero_is_pure_mean_even_with_skew`、
-`negligible_sigmoid_returns_exact_zero`。
-
-### 7.3 三条工程红线
-
-| 红线 | 采纳情况 |
-| :--- | :--- |
-| `radical_factor` 强制 0 | **已实现**：`enabled = true` 时 `new()` 把引擎 `radical_factor_max` 锁 0（UCVaR 已显式处理右尾，叠加即双重加权） |
-| Racing 首轮到决赛统一 `rank()` | **未实现，且是当前的真实缺口**：本仓 `docs/search_sh.md` 仍是设计稿，引擎现用「UCB 加注 + 末端均值 argmax」。D-ARC 只替换末端排序，**分配阶段仍按均值加注**——等价于高上限动作中途少拿样本（首轮误杀的一种）。因此阶段 1 的实测收益是「末端重排」的下界；接 SH 时必须第一轮就用 `rank()`，否则收益会被分配阶段吃掉 |
-| 单步 bootstrap 不能替代整局 P50 验收 | **已写入放行判据**：动作层护栏 / 配对 bootstrap 只约束单回合局部，整局 P50 非劣只能靠固定种子 ≥2000 局配对 A/B（P99 用 10000 局确认块） |
+- 阶段 1 能捕获的右尾增益受限于**单步根节点动作差异的 1-ply 天花板**，核心目标是在确保普通/逆风局零偏离、跨构筑无大幅中位数回退的前提下，于顺风局给出正向或非劣的右尾（P90 / P95 / P99）倾斜。
+- 若需跨多回合协同博弈高上限路线（在 rollout 或多步搜索内部引入风险感知），属于阶段 1 之后的后续工作，不在本文档范围内。

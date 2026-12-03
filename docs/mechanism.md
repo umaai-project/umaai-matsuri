@@ -208,10 +208,14 @@
 - **作用面**：`train` 全候选搜索；`advice` 先按 `801` 去重并用手写价值矩阵剪枝至 top-16 后搜索；`event` 通过 `FlatSearch::search_with` 应用当前选项并沿 `event_queue` / `event_cursor` 续跑至终局（后续事件由手写基策选择）。
 - **口径与预算**：`MatsuriGame::search_score(pt_favor_rate)` 为搜索目标；中选下标按 `weighted_mean(radical_factor)` 计算；`fork_for_rollout(seed)` 按 `(seed, turn)` 独立派生规则流，每次搜索恰好消耗决策流 1 次 `next_u64`；当前无截断 leaf hook，生产 `max_depth = 0`。
 
-### 6.3 呈现口径
+### 6.3 呈现与零漂移运气 / P90 早期重开口径
 
 - `BoardPanel::compact()`（在线档）隐藏演目分配表、配色图例、可触发追加排练提示及起始说明；完整档与 `--explain`（`MATSURI_EXPLAIN=1`）输出全表与候选打分/理由，仅做只读预览、不耗随机流。
-- **在线运气行投影**：`matsuri-ai::output::projected_summary` 将官方口径期望分 `E₀` 统一平移至显示分空间：`E = E₀ + (77 − t) × luck_turn_bonus`（`luck_turn_bonus` 取值见 `data/ai_config.toml` `[record]`），档位按投影后 `E` 查 `constants.get_rank_name(E)`；`render_luck` 与 JSON 仅消费该结果。
+- **在线期望分投影**：`matsuri-ai::output::projected_summary` 将官方口径期望分 `E₀` 统一平移至显示分空间：`E = E₀ + (77 − t) × luck_turn_bonus`（`luck_turn_bonus` 取值见 `data/ai_config.toml` `[record]`），档位按投影后 `E` 查 `constants.get_rank_name(E)`；`render_luck_p90` 与 JSON 仅消费该结果。
+- **零漂移 TD 残差运气与 P90 早期重开**（`crates/matsuri-core/src/luck.rs`，配置段 `data/matsuri_config.toml` `[p90]`）：
+  - 以手写基线官方口径期望分 $V_{\text{hand}}(s_t)$ 与独立无偏重估（`unbiased_eval_n = 256`，消除 Winner's Curse）构造正交 TD 残差：$\Delta L_t = V_{\text{hand}}(s_t) - Q_{\text{actual}}^{\text{unbiased}}(s_{t-1}, a_{t-1})$，$\Delta G_t = Q_{\text{actual}}^{\text{unbiased}}(s_t, a_t) - V_{\text{hand}}(s_t)$；对所有卡组天然满足 $\mathbb{E}[\Delta L_t] = 0$，彻底取代旧的 `[decks.*.luck].segments` 分段拟合。
+  - 在线通过 `matsuri-ai::actual_action`（严格遵守 G13，仅用 `MatsuriGame` 账本/教诲槽差分，绝不读 `baseGame.training`）回推玩家实际动作。
+  - 相对 P90 可达性采用 MMSE 条件正态投影：$\sigma_{\text{final}} = \gamma_0 \sigma_0$，$\Delta = Z_{90}\sigma_{\text{final}} - (\gamma_0^2 L_{\text{pure}} - R_{\text{regret}})$，$\sigma_{\text{eff}} = \sqrt{(\gamma_t \sigma_t)^2 + (1-\gamma_0^2)\sigma_{\text{final}}^2 \cdot t/77}$，确保 $t=0$ 时 $p_{90}(0)=10.0\%$ 精确成立，且在终局阶段防止因 MCTS 技术补救（$L_{\text{pure}}$ 与 $G_{\text{skill}}$ 负相关）导致的高分局误退；结合保护期 `guard_turn`、连续确认 `confirm_turns` 与硬重开（自由赛失败 / 错失大成功检查点）输出 `Ok / Warn / Quit` 三态。
 - **属性显示压缩**：`matsuri-cli` 呈现层对五维值与上限在 `>1200` 部分减半向下取整；所有计分与结算一律使用原始值。
 
 ### 6.4 幸运体质（生病盾）
@@ -224,6 +228,7 @@
 |---|---|---|---|
 | 手写与搜索训练员 | `[decks.*.trainer]`、`[search]` | `trainer.rs::select_action` / `select_event_choice`、`value.rs`、`search.rs` | `trainer.rs` / `value.rs` / `search.rs` + `tests/` |
 | 卡组配置解析与合并 | `data/matsuri_config.toml` `[decks.*]` | `deck_config.rs` | `deck_config.rs` |
+| 零漂移运气与 P90 早期重开 | `data/matsuri_config.toml` `[p90]` | `matsuri-core/src/luck.rs`、`matsuri-ai/src/{actual_action.rs,session.rs}`、`matsuri-cli/src/online.rs::render_luck_p90` | `luck.rs` / `actual_action.rs` / `session.rs` / `online.rs` 单测 |
 | 在线投影与面板 | `data/ai_config.toml` `[record]` | `matsuri-ai/src/output.rs::projected_summary`、`matsuri-cli/src/panel.rs` | `matsuri-ai` / `matsuri-cli` 单测 |
 | 幸运体质拦截 | `UmaFlags.lucky_count` | `traits.rs::apply_event`、`train.rs::apply_training_failure` | `tests/mechanics.rs` |
 

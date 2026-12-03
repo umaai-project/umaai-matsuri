@@ -125,6 +125,8 @@ pub struct AdviceLedger {
     pub fused: Array5,
     /// 本局是否已获得教诲（turn 2 的 `Begin` 首次授予；此前槽位不可用）
     pub acquired: bool,
+    /// 本局融合是否偏离当前卡组档预设（发生顶替或在线帧载入非预设配对）
+    pub fusion_substituted: bool,
 }
 
 /// 训练 / 演目稽古预览（手动核对与前端面板）
@@ -523,6 +525,27 @@ impl MatsuriGame {
             return None;
         }
         actions.iter().position(|action| *action == Action::Race)
+    }
+
+    /// 是否处于自选比赛义务区间临近状态（剩余可赛回合 `left <= need + slack`）
+    pub(crate) fn is_obligation_pending(&self, slack: u32) -> bool {
+        self.free_race_progress()
+            .is_some_and(|(need, left)| left <= need.saturating_add(slack))
+    }
+
+    /// 未来 `horizon` 回合内是否存在尚未达标的発表会 / 本番检查点
+    pub(crate) fn is_checkpoint_tight(&self, horizon: i32) -> bool {
+        self.data.schedule.iter().any(|schedule| {
+            let gap = schedule.turn - self.turn;
+            (0..=horizon).contains(&gap)
+                && (self
+                    .acts
+                    .level
+                    .iter()
+                    .filter(|&&lv| lv >= schedule.need_act_level)
+                    .count() as i32)
+                    < schedule.need_act_num
+        })
     }
 
     /// 普通训练等级上限（剧本资产规则；`train_level` 的夹取来源）

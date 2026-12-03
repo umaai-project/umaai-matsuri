@@ -15,13 +15,14 @@ pub mod darc;
 pub mod data;
 pub mod deck_config;
 pub mod game;
+pub mod luck;
 pub mod search;
 pub mod testing;
 pub mod trainer;
 mod value;
 
 pub use config::{DistilledPolicy, MatsuriConfig, Qie};
-pub use darc::{BaselineHistory, DarcConfig};
+pub use darc::{DarcConfig, DarcTrace, Gate as DarcGate};
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};
 pub use game::{
@@ -32,10 +33,15 @@ pub use game::{
     TrainingBreakdown, TrainingLayers, TrainingPreview, TurnPlan, TurnView, URA_START_TURN,
     UmaView, build_game, restore_displayed_gain,
 };
-pub use search::{
-    LeafEvaluator, MatsuriSearchTrainer, RolloutHealth, ScoreLeaf, SearchCandidate, SearchSummary,
+pub use luck::{
+    ActualChoiceInput, DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker, P90Config,
+    P90Mode, QuitReason, QuitStatus, normal_survival,
 };
-pub use trainer::{ActionExplanation, MatsuriTrainer};
+pub use search::{
+    ExternalLuck, LeafEvaluator, MatsuriSearchTrainer, RolloutHealth, ScoreLeaf, SearchCandidate,
+    SearchSummary,
+};
+pub use trainer::{ActionExplanation, DistillCandidateFeatures, MatsuriTrainer};
 
 /// 诊断日志宏（引擎 `umaai_core::diag!` 的统一入口）
 ///

@@ -65,7 +65,7 @@ search_group_size = 1024
 search_cpuct = 1.0
 
 # 探索项使用的预期分数标准差（分数量纲）；0 = 用本次搜索实测的合并标准差
-expected_search_stdev = 3300.0
+expected_search_stdev = 0.0
 
 # 是否按 rollout 序号保留有序原始分（仅教师数据采集用）
 record_ordered_rollouts = false
@@ -97,6 +97,8 @@ root = "logs"
 # 均远小于单局噪声（±925），无显著漂移。
 # 旧标定 100 来自 2026-11-08（N=1024、favor=1.0、旧卡组，回归斜率 +135），
 # 在当前 GA 配置下会把 T0 显示分抬高约 4.5k（见 docs/changelog.md 2026-11-11）。
+# 2026-12-01 注：在线运气追踪已全面切换为零漂移 TD 残差（见 matsuri_config.toml [p90]），
+# 本项仅保留给引擎配置校验与在线期望分显示投影（display_summary）使用。
 luck_turn_bonus = 40
 
 # ---------- output ----------
