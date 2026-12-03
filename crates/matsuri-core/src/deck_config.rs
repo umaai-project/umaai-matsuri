@@ -195,7 +195,7 @@ pub struct TrainerConfig {
     /// 但 `need ≥ left`（再不打赢不了）的硬保底不受此开关影响。
     #[serde(default = "default_free_race_urgency")]
     pub free_race_urgency: f64,
-    /// 允许自选比赛的最低适性（1–8 = G–S；1 = 不限）
+    /// 允许自选比赛的最低适性（1–8 = G–S；默认 4 = D）
     ///
     /// 低于该值的「场地 / 距离」组合视为马娘不能参赛，合并比赛等级表时整段排除。
     #[serde(default = "default_min_race_aptitude")]
@@ -295,9 +295,9 @@ impl Default for EndgameConfig {
     }
 }
 
-/// `min_race_aptitude` 的缺省值（1 = 不限制，全部组合可用）
+/// `min_race_aptitude` 的缺省值（4 = D：低于 D 的场地 / 距离组合不能参赛）
 fn default_min_race_aptitude() -> i32 {
-    1
+    4
 }
 
 /// `free_race_urgency` 的缺省值（未写该键时按 1.0，保持补足行为开启）
@@ -365,7 +365,7 @@ impl Default for TrainerConfig {
             self_race: false,
             friend_outing_early: true,
             free_race_urgency: 1.764718,
-            min_race_aptitude: 1,
+            min_race_aptitude: 4,
             status_weights: [0.994888, 0.542242, 0.407084, 0.156003, 0.860951],
             weights: ValueWeights {
                 vital: 5.730157,

@@ -134,6 +134,8 @@ self_race = false
 friend_outing_early = true
 # 自选比赛（freeRaces 义务区间）补足紧迫度软加分（0 = 关；硬保底不受此开关影响）
 free_race_urgency = 1.764718
+# 允许自选比赛的最低适性（1=G … 8=S；默认 4 = D，低于 D 的组合不能参赛）
+min_race_aptitude = 4
 # 五维策略权重（速 / 耐 / 力 / 根 / 智；官方评分边际之外的偏好）
 status_weights = [0.994888, 0.542242, 0.407084, 0.156003, 0.860951]
 
@@ -218,6 +220,8 @@ act_level_target = 1
 self_race = false
 friend_outing_early = true
 free_race_urgency = 1.716725
+# 允许自选比赛的最低适性（1=G … 8=S；默认 4 = D，低于 D 的组合不能参赛）
+min_race_aptitude = 4
 status_weights = [0.5059, 0.266166, 0.528155, 0.055917, 0.747582]
 
 [decks.stamina_build.trainer.weights]
@@ -294,6 +298,8 @@ act_level_target = 3
 self_race = false
 friend_outing_early = true
 free_race_urgency = 2.719982
+# 允许自选比赛的最低适性（1=G … 8=S；默认 4 = D，低于 D 的组合不能参赛）
+min_race_aptitude = 4
 # 智 ≈2400 封顶，权重仍压到近 0（冠军未动这两位的量级）
 status_weights = [0.793, 0.845, 0.694, 0.147, 0.025]
 
