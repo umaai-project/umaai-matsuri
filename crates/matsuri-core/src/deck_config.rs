@@ -195,6 +195,11 @@ pub struct TrainerConfig {
     /// 但 `need ≥ left`（再不打赢不了）的硬保底不受此开关影响。
     #[serde(default = "default_free_race_urgency")]
     pub free_race_urgency: f64,
+    /// 允许自选比赛的最低适性（1–8 = G–S；1 = 不限）
+    ///
+    /// 低于该值的「场地 / 距离」组合视为马娘不能参赛，合并比赛等级表时整段排除。
+    #[serde(default = "default_min_race_aptitude")]
+    pub min_race_aptitude: i32,
     /// 五维策略权重（官方评分边际之外的偏好；默认全 1）
     pub status_weights: [f64; 5],
     /// 属性 / 资源 / 事件的折算权重
@@ -290,6 +295,11 @@ impl Default for EndgameConfig {
     }
 }
 
+/// `min_race_aptitude` 的缺省值（1 = 不限制，全部组合可用）
+fn default_min_race_aptitude() -> i32 {
+    1
+}
+
 /// `free_race_urgency` 的缺省值（未写该键时按 1.0，保持补足行为开启）
 fn default_free_race_urgency() -> f64 {
     1.0
@@ -355,6 +365,7 @@ impl Default for TrainerConfig {
             self_race: false,
             friend_outing_early: true,
             free_race_urgency: 1.764718,
+            min_race_aptitude: 1,
             status_weights: [0.994888, 0.542242, 0.407084, 0.156003, 0.860951],
             weights: ValueWeights {
                 vital: 5.730157,
@@ -841,6 +852,10 @@ fn validate_trainer(trainer: &TrainerConfig) -> Result<()> {
     ensure!(
         trainer.free_race_urgency.is_finite() && (0.0..=10.0).contains(&trainer.free_race_urgency),
         "trainer.free_race_urgency 应在 0–10"
+    );
+    ensure!(
+        (1..=8).contains(&trainer.min_race_aptitude),
+        "trainer.min_race_aptitude 应在 1–8（G–S）"
     );
     for (index, weight) in trainer.status_weights.iter().enumerate() {
         ensure!(

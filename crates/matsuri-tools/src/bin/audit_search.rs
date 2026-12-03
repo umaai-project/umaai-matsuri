@@ -16,7 +16,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use matsuri_core::game::Action;
-use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriGame, MatsuriTrainer, build_game};
+use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriGame, MatsuriTrainer, build_game_with_aptitude};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use std::sync::Arc;
@@ -57,7 +57,7 @@ impl Env {
     }
 
     fn build(&self, config: &MatsuriConfig) -> Result<MatsuriGame> {
-        Ok(build_game(&self.engine, self.data.clone())?.with_config(config.clone()))
+        build_game_with_aptitude(&self.engine, config, self.data.clone())
     }
 }
 

@@ -23,7 +23,7 @@ use anyhow::{Context, Result, bail, ensure};
 use matsuri_core::game::deck::inspect_deck;
 use matsuri_core::{
     Action, MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer, Qie,
-    build_game,
+    build_game_with_aptitude,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -471,7 +471,7 @@ fn play(
     config: &MatsuriConfig,
     seed: u64,
 ) -> Result<(Observation, Counts)> {
-    let mut game = build_game(engine, env.data.clone())?.with_config(config.clone());
+    let mut game = build_game_with_aptitude(engine, config, env.data.clone())?;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
     // 搜索档：与 bench 同口径（引擎搜索内核 + 剧本 search_n）；手写档语义不变

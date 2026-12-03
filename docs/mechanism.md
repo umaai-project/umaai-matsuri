@@ -128,7 +128,9 @@
 - **赛后加成与特殊状态**：
   - 卡面赛后 `uma.race_bonus` 与汇报会/正式演出 `check_point_effect 204` **相乘**：`scale = (100 + uma.race_bonus) / 100 × (100 + check_points.race_bonus) / 100`；
   - **铁心的挑战者**（生野狄杜斯 `106301 / 106302`）：出道战后（`turn 12–71`）所有生涯赛五维 `×2.5`、PT `×0.46`（五维在剧本赛后之前乘算，PT 经 `race_pt_rate` 独立缩放）；自选赛、出道战与 URA 不生效。
-- **自选比赛义务区间（`freeRaces`）**：部分马娘在 `umaDB.json` `freeRaces` 规定区间内需打满 `count` 场不低于 `grade` 门槛的比赛（`1 = G1` 最高）。在**区间末回合 `End`**（`settle_free_race_deadline`）判定：达标触发一次「生涯比赛胜利」（`5/72`，吃 `race_scale` 与 `race_pt_rate`）；未达标置 `career_failed = true`、立即终止育成并跳过终了奖励。
+- **自选比赛义务区间（`freeRaces`）**：部分马娘在 `umaDB.json` `freeRaces` 规定区间内需打满 `count` 场不低于 `grade` 门槛的比赛（`1 = G1` 最高）。在**区间末回合 `End`**（`settle_free_race_deadline`）判定：达标触发一次「生涯比赛胜利」（`5/72`，吃 `race_scale` 与 `race_pt_rate`）；未达标置 `career_failed = true`、立即终止育成并跳过终了奖励。**帧还原口径**：帧还在就说明实际育成没有终止——区间的现实条件含粉丝数（本仓不建模，其他事件也会加粉丝），到达区间外的帧时「生涯比赛胜利」奖励已在 `End` 结算；因此 `restore` 不据「已过区间末 + 本地场次不足」反推失败，直接接收该帧继续模拟。
+
+- **比赛等级表按适性合并**：可选赛程由「场地 × 距离」八张表按马娘适性合成——低于 `[trainer].min_race_aptitude`（1–8 = G–S，默认 1 不限）的组合整段排除，每回合取启用组合里的最高等级。模拟侧在 `newgame` 算一次（不建模继承提升适性）；在线每帧用帧 `properGround` / `properDistance` 重算并重算 `free_races` 掩码，帧未给适性时回退 `[sim].race_grades`。
 - **属性上限**：基础上限 `2200 / 1850 / 1800 / 1700 / 1800`，上限突破后 `2500`（`❓` `single_mode_scenario.max_*` 与运行时 `max_stats` 关系待核）。
 
 **实现落点**

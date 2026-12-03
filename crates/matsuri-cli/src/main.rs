@@ -21,7 +21,7 @@ use clap::{Parser, Subcommand};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
-use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriSearchTrainer, MatsuriTrainer, build_game};
+use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriSearchTrainer, MatsuriTrainer, build_game_with_aptitude};
 use umaai::Config;
 use umaai::runner::Runner;
 use umaai_cli::frontend::{PrintFrontend, PrintOptions, Verbosity};
@@ -154,7 +154,7 @@ fn run(trainer: Option<&str>, deck_profile: Option<String>, explain_flag: bool) 
         color: false,
     };
     let mut fe = PrintFrontend::new(&mut out, opts, consts);
-    let game = build_game(&cfg, data)?.with_config(matsuri_cfg.clone());
+    let game = build_game_with_aptitude(&cfg, &matsuri_cfg, data)?;
     // 编成警告（禁止项已在建局时报错）：提示宿主 / 玩家
     for warning in &game.deck_warnings {
         eprintln!("⚠ 编成警告：{warning}");

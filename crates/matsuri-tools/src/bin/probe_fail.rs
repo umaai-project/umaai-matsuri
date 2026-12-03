@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use matsuri_core::game::Action;
-use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, build_game};
+use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, build_game_with_aptitude};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use umaai_core::Data;
@@ -193,7 +193,7 @@ fn main() -> Result<()> {
         failpts: std::sync::Mutex::new(0),
         times: std::sync::Mutex::new(Vec::new()),
     };
-    let mut game = build_game(&env.engine, env.data.clone())?.with_config(config.clone());
+    let mut game = build_game_with_aptitude(&env.engine, &config, env.data.clone())?;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
     let mut result = game.run_stage(&probe, &mut rng);

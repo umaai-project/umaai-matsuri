@@ -219,6 +219,11 @@ def parseUma(cfg: Config, uma_list, trans):
             uma.status_set[5].wiz
         ]
 
+        # 适性（同一角色各稀有度一致，取任一）
+        proper = next(iter(uma.proper_set.values()), None)
+        properGround = [proper.turf, proper.dirt] if proper else []
+        properDistance = [proper.short, proper.mile, proper.middle, proper.long] if proper else []
+
         # 生涯比赛
         chara_id = int(int(uma.id) / 100)
         races = []
@@ -283,6 +288,8 @@ def parseUma(cfg: Config, uma_list, trans):
             name=trans_uma.name,
             preferRaces=[],
             preferReds=[],
+            properGround=properGround,
+            properDistance=properDistance,
             races=races,
             raceNote=raceNote,
             star=5

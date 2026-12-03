@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriTrainer, build_game};
+use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriTrainer, build_game_with_aptitude};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use umaai_core::Data;
@@ -354,7 +354,7 @@ fn play_env(
 ) -> Result<Outcome> {
     engine.sim.blue_count = *blue;
     engine.sim.extra_count = *extra;
-    let mut game = build_game(engine, env.data.clone())?.with_config(env.config.clone());
+    let mut game = build_game_with_aptitude(engine, &env.config, env.data.clone())?;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
     game.run_stage(&*trainer, &mut rng)?;

@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use matsuri_core::game::Action;
 use matsuri_core::{
     MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer, Qie,
-    SearchCandidate, SearchSummary, build_game, deck_comp,
+    SearchCandidate, SearchSummary, build_game_with_aptitude, deck_comp,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -335,9 +335,8 @@ fn play_one<T: Trainer<MatsuriGame>>(
     seed: u64,
     trainer: &T,
 ) -> Result<(i32, i32, [i32; 5])> {
-    let mut game = build_game(engine, env.data.clone())
-        .context("建局失败")?
-        .with_config(config.clone());
+    let mut game = build_game_with_aptitude(engine, config, env.data.clone())
+        .context("建局失败")?;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
     game.run_stage(trainer, &mut rng)?;

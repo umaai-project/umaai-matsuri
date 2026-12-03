@@ -19,11 +19,12 @@
 //! **同回合允许多次决策**：真机上玩家可能反复进出同一状态（选完又取消、重进训练屏），
 //! 每来一张新帧就重新决策并重新输出，不做「本回合已给过」去重。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matsuri_core::game::advice::advice_display_name;
+use matsuri_core::game::race_table::{enabled_combinations, merge_race_grades};
 use matsuri_core::game::restore::RestoreInput;
 use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker};
 use matsuri_core::{
@@ -49,6 +50,36 @@ pub const FRIEND_FIRST_EVENT: i32 = 809052001;
 /// 搜索摘要投到显示分口径：E 与档次都按投影值（终端 / JSON 共用同一份）
 fn display_summary(summary: Option<SearchSummary>, turn: i32, bonus: i32) -> Option<SearchSummary> {
     summary.map(|s| projected_summary(&s, turn, bonus))
+}
+
+/// 比赛表变化提示：启用组合 + 变化回合（最多列 10 个）
+fn race_table_note(
+    previous: &[i32],
+    current: &[i32],
+    ground: [i32; 2],
+    distance: [i32; 4],
+    min_aptitude: i32,
+) -> String {
+    let enabled = enabled_combinations(ground, distance, min_aptitude);
+    let changed: Vec<String> = previous
+        .iter()
+        .zip(current)
+        .enumerate()
+        .filter(|(_, (before, after))| before != after)
+        .map(|(turn, (before, after))| format!("T{} {before}→{after}", turn + 1))
+        .collect();
+    let head = changed.iter().take(10).cloned().collect::<Vec<_>>().join("、");
+    let more = if changed.len() > 10 {
+        format!("（共 {} 处）", changed.len())
+    } else {
+        String::new()
+    };
+    let enabled = if enabled.is_empty() {
+        "无".to_string()
+    } else {
+        enabled.join("|")
+    };
+    format!("【比赛表】启用 {enabled}；变化 {head}{more}")
 }
 
 /// 训练员档位
@@ -131,6 +162,10 @@ pub struct OnlineSession {
     extra_count: Array6,
     /// 比赛等级表（`BaseParams` 借用）
     race_grades: Vec<i32>,
+    /// 适性合并用的「场地 × 距离」表（`ai_config [presets.race_grades]` 原样）
+    race_tables: BTreeMap<String, Vec<i32>>,
+    /// 上一次按适性合并出的等级表（只在变化时提示）
+    last_race_grades: Option<Vec<i32>>,
     /// 剧本友人角色 id（0 = 编成里没有友人卡）
     friend_chara_id: u32,
     /// 规则主种子（每帧重建局面都要重注入）
@@ -193,6 +228,8 @@ impl OnlineSession {
             search: cfg.search.clone(),
             extra_count: cfg.inherit().extra_count,
             race_grades: cfg.race_grades()?.to_vec(),
+            race_tables: cfg.presets.race_grades.clone(),
+            last_race_grades: None,
             friend_chara_id,
             master,
             trainer,
@@ -747,11 +784,49 @@ impl OnlineSession {
         // `G12` 基准：记下**还原后**的有效等级（不是帧原值），保证跨帧链条自洽
         self.prev_levels = Some(std::array::from_fn(|train| game.train_level(train) as i32));
         // 引擎 `FrameOutcome.notes` 原样带给宿主（例如「事件数值不完整，该事件未入队」）
-        let notes = notes
+        let mut notes = notes
             .iter()
             .map(|note| format!("{note:?}"))
             .collect::<Vec<_>>();
+        self.apply_race_aptitudes(frame, &mut game, &mut notes)?;
         Ok((game, notes))
+    }
+
+    /// 按帧适性合并比赛等级表；帧未给适性时保持默认表（回退 standard）
+    ///
+    /// 继承会提升适性，所以每帧重算；合并结果与上一帧不同才写一条提示。
+    fn apply_race_aptitudes(
+        &mut self,
+        frame: &ParsedFrame,
+        game: &mut MatsuriGame,
+        notes: &mut Vec<String>,
+    ) -> Result<()> {
+        if frame.proper_ground.len() != 2 || frame.proper_distance.len() != 4 {
+            return Ok(());
+        }
+        let ground = [frame.proper_ground[0], frame.proper_ground[1]];
+        let distance = [
+            frame.proper_distance[0],
+            frame.proper_distance[1],
+            frame.proper_distance[2],
+            frame.proper_distance[3],
+        ];
+        let min_aptitude = self.config.deck.trainer.min_race_aptitude;
+        let merged = merge_race_grades(&self.race_tables, ground, distance, min_aptitude);
+        game.set_race_grades(merged.clone())?;
+        if let Some(previous) = self.last_race_grades.as_deref()
+            && previous != merged.as_slice()
+        {
+            notes.push(race_table_note(
+                previous,
+                &merged,
+                ground,
+                distance,
+                min_aptitude,
+            ));
+        }
+        self.last_race_grades = Some(merged);
+        Ok(())
     }
 
     /// 局号变化 → 清空跨帧基准（换局 / 重开）
@@ -1188,6 +1263,8 @@ mod tests {
                 digest: turn as u64,
                 chara_effects: Vec::new(),
                 story_id: None,
+                proper_ground: Vec::new(),
+                proper_distance: Vec::new(),
             };
             f.status.turn = turn;
             f.status.train_level_count[0] = train0_cnt;
@@ -1297,6 +1374,8 @@ mod tests {
                 digest: turn as u64,
                 chara_effects: Vec::new(),
                 story_id: None,
+                proper_ground: Vec::new(),
+                proper_distance: Vec::new(),
             };
             f.status.turn = turn;
             f.status.train_level_count[2] = train2_cnt;

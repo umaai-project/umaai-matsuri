@@ -511,6 +511,8 @@ mod tests {
             digest: 0,
             chara_effects: Vec::new(),
             story_id,
+            proper_ground: Vec::new(),
+            proper_distance: Vec::new(),
         }
     }
 

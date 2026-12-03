@@ -31,7 +31,7 @@ use anyhow::{Context, Result, bail};
 use matsuri_core::game::Action;
 use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckTracker, P90Config, QuitStatus};
 use matsuri_core::{
-    MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer, Qie, build_game,
+    MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer, Qie, build_game_with_aptitude,
 };
 use matsuri_sim::baseline::judge;
 use rand::SeedableRng;
@@ -159,7 +159,7 @@ impl Env {
     }
 
     fn build(&self, config: &MatsuriConfig) -> Result<MatsuriGame> {
-        Ok(build_game(&self.engine, self.data.clone())?.with_config(config.clone()))
+        build_game_with_aptitude(&self.engine, config, self.data.clone())
     }
 }
 
@@ -181,7 +181,7 @@ fn play_with_engine(
     seed: u64,
     trainer: &impl Trainer<MatsuriGame>,
 ) -> Result<Outcome> {
-    let mut game = build_game(engine, env.data.clone())?.with_config(config.clone());
+    let mut game = build_game_with_aptitude(engine, config, env.data.clone())?;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
     game.run_stage(trainer, &mut rng)?;

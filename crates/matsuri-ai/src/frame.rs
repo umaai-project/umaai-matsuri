@@ -45,6 +45,12 @@ struct BaseGameExtra {
     /// 语义由消费端按自己的数据解释。
     #[serde(default)]
     chara_effects: Vec<i32>,
+    /// 场地适性 `[草, 泥]`（协议原值 1–8 = G–S；旧插件不给）
+    #[serde(default)]
+    proper_ground: Vec<i32>,
+    /// 距离适性 `[短, 英里, 中, 长]`（协议原值 1–8 = G–S；旧插件不给）
+    #[serde(default)]
+    proper_distance: Vec<i32>,
     /// 待选事件的 `story_id`（`evt.story_id` 原值）；单选项 / 无事件帧不给
     ///
     /// 插件只透传 id：效果表命中时另有 `story`，**未收录时只有本字段**，
@@ -100,6 +106,10 @@ pub struct ParsedFrame {
     pub chara_effects: Vec<i32>,
     /// 待选事件的 `story_id`（插件只发 id，选项数据由接收端自持）；无事件帧为 `None`
     pub story_id: Option<i32>,
+    /// 场地适性 `[草, 泥]`（1–8 = G–S；空 = 帧未给）
+    pub proper_ground: Vec<i32>,
+    /// 距离适性 `[短, 英里, 中, 长]`（1–8 = G–S；空 = 帧未给）
+    pub proper_distance: Vec<i32>,
 }
 
 impl ParsedFrame {
@@ -128,6 +138,8 @@ impl ParsedFrame {
             digest: digest_of(contents),
             chara_effects: extra.chara_effects,
             story_id: extra.story_id,
+            proper_ground: extra.proper_ground,
+            proper_distance: extra.proper_distance,
         })
     }
 

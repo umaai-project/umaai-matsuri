@@ -20,6 +20,16 @@
     "name": "[特别梦想家]特别周",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       26,
@@ -52,6 +62,16 @@
     "name": "[雀跃♪维他命心拍]特别周",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       26,
@@ -84,6 +104,16 @@
     "name": "[日本第一总大将]特别周",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       26,
@@ -122,6 +152,16 @@
     "name": "[无声无瑕]无声铃鹿",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       28,
@@ -160,6 +200,16 @@
     "name": "[碧波间的绿宝石]无声铃鹿",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       28,
@@ -192,6 +242,16 @@
     "name": "[无上喜悦]东海帝王",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      3,
+      7,
+      6
+    ],
     "races": [
       11,
       25,
@@ -225,6 +285,16 @@
     "name": "[飞跃地平线]东海帝王",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      3,
+      7,
+      6
+    ],
     "races": [
       11,
       25,
@@ -258,6 +328,16 @@
     "name": "[追寻紫云之梦]东海帝王",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       25,
@@ -291,6 +371,16 @@
     "name": "[绯红方程式]丸善斯基",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      6,
+      7,
+      6,
+      5
+    ],
     "races": [
       11,
       22,
@@ -325,6 +415,16 @@
     "name": "[飞跃☆夏夜]丸善斯基",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      6,
+      7,
+      6,
+      5
+    ],
     "races": [
       11,
       22,
@@ -359,6 +459,16 @@
     "name": "[庆贺祈福的神速天女]丸善斯基",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      6,
+      7,
+      6,
+      5
+    ],
     "races": [
       11,
       22,
@@ -393,6 +503,16 @@
     "name": "[流星歌舞剧]富士奇石",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      6,
+      7,
+      6,
+      3
+    ],
     "races": [
       11,
       22,
@@ -429,6 +549,16 @@
     "name": "[闪耀之星]富士奇石",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      6,
+      7,
+      6,
+      3
+    ],
     "races": [
       11,
       22,
@@ -465,6 +595,16 @@
     "name": "[白色星辰]富士奇石",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      6,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -513,6 +653,16 @@
     "name": "[星光鼓动]小栗帽",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      6
+    ],
     "races": [
       11,
       32,
@@ -556,6 +706,16 @@
     "name": "[奇迹的白星]小栗帽",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      6
+    ],
     "races": [
       11,
       32,
@@ -599,6 +759,16 @@
     "name": "[灰姑娘]小栗帽",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      3,
+      7,
+      6,
+      7
+    ],
     "races": [
       11,
       32,
@@ -630,6 +800,16 @@
     "name": "[赤色纷争者]黄金船",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -664,6 +844,16 @@
     "name": "[RUN！乱！Launcher！！]黄金船",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -698,6 +888,16 @@
     "name": "[La mode 564]黄金船",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -732,6 +932,16 @@
     "name": "[极速狂飙]伏特加",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       22,
@@ -767,6 +977,16 @@
     "name": "[不冻的生命之水]伏特加",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -802,6 +1022,16 @@
     "name": "[蓝色・顶点]大和赤骥",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      6
+    ],
     "races": [
       11,
       28,
@@ -837,6 +1067,16 @@
     "name": "[绯色的星月之夜]大和赤骥",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       28,
@@ -872,6 +1112,16 @@
     "name": "[疾风花绀青]大和赤骥",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       28,
@@ -907,6 +1157,16 @@
     "name": "[狂野・边境]大树快车",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      7,
+      7,
+      3,
+      1
+    ],
     "races": [
       11,
       24,
@@ -940,6 +1200,16 @@
     "name": "[Bubblegum☆Memories]大树快车",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      7,
+      7,
+      3,
+      1
+    ],
     "races": [
       11,
       24,
@@ -973,6 +1243,16 @@
     "name": "[Baa Baa Patisserie]大树快车",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      7,
+      7,
+      3,
+      1
+    ],
     "races": [
       11,
       24,
@@ -1006,6 +1286,16 @@
     "name": "[穿岩之蓝]草上飞",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      6,
+      7
+    ],
     "races": [
       11,
       22,
@@ -1039,6 +1329,16 @@
     "name": "[圣翡翠・治愈师]草上飞",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      6,
+      7
+    ],
     "races": [
       11,
       22,
@@ -1072,6 +1372,16 @@
     "name": "[苍炎之誉]草上飞",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -1105,6 +1415,16 @@
     "name": "[亚马逊・青金石]菱亚马逊",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      6
+    ],
     "races": [
       11,
       22,
@@ -1140,6 +1460,16 @@
     "name": "[Hungry Veil]菱亚马逊",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      6
+    ],
     "races": [
       11,
       22,
@@ -1181,6 +1511,16 @@
     "name": "[Elegance・Line]目白麦昆",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       41,
@@ -1218,6 +1558,16 @@
     "name": "[天空的尽头]目白麦昆",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       41,
@@ -1255,6 +1605,16 @@
     "name": "[涟漪淑女]目白麦昆",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       41,
@@ -1286,6 +1646,16 @@
     "name": "[小鹰☆Número 1]神鹰",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      6
+    ],
     "races": [
       11,
       26,
@@ -1319,6 +1689,16 @@
     "name": "[库库尔坎·格斗家]神鹰",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      6
+    ],
     "races": [
       11,
       26,
@@ -1358,6 +1738,16 @@
     "name": "['O sole suo！]好歌剧",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -1397,6 +1787,16 @@
     "name": "[初晴・青之绚烂]好歌剧",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -1430,6 +1830,16 @@
     "name": "[独行侠]成田白仁",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -1467,6 +1877,16 @@
     "name": "[饿狼]成田白仁",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -1504,6 +1924,16 @@
     "name": "[万王之王]鲁道夫象征",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       18,
@@ -1538,6 +1968,16 @@
     "name": "[皓月的神射手]鲁道夫象征",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       18,
@@ -1572,6 +2012,16 @@
     "name": "[Adamant Sovereign]鲁道夫象征",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       18,
@@ -1606,6 +2056,16 @@
     "name": "[女王之路]气槽",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      6,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -1640,6 +2100,16 @@
     "name": "[橡木・王冠]气槽",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      6,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -1674,6 +2144,16 @@
     "name": "[悠久的月阴女神]气槽",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      6,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -1715,6 +2195,16 @@
     "name": "[超特急！全彩特殊PP]爱丽数码",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      7
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       27,
@@ -1753,6 +2243,16 @@
     "name": "[爱丽♡僵尸]爱丽数码",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      7
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       27,
@@ -1790,6 +2290,16 @@
     "name": "[青云Thumbing]青云天空",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -1830,6 +2340,16 @@
     "name": "[猫咪舞会]青云天空",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -1870,6 +2390,16 @@
     "name": "[海滨的随性甜橙]青云天空",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -1916,6 +2446,16 @@
     "name": "[疾风迅雷]玉藻十字",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       53,
@@ -1959,6 +2499,16 @@
     "name": "[勇猛鸣神]玉藻十字",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       53,
@@ -2001,6 +2551,16 @@
     "name": "[高贵三叶草]美妙姿势",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       30,
@@ -2046,6 +2606,16 @@
     "name": "[Titania]美妙姿势",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       30,
@@ -2091,6 +2661,16 @@
     "name": "[面华煌彩传·极]美妙姿势",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       30,
@@ -2125,6 +2705,16 @@
     "name": "[pf.胜利方程式…]琵琶晨光",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -2159,6 +2749,16 @@
     "name": "[圣夜胭脂・颂歌]琵琶晨光",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -2193,6 +2793,16 @@
     "name": "[Engineered Victory]琵琶晨光",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -2233,6 +2843,16 @@
     "name": "[竞争☆领域]摩耶重炮",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      4,
+      4,
+      7,
+      7
+    ],
     "races": [
       11,
       43,
@@ -2272,6 +2892,16 @@
     "name": "[日光・花束]摩耶重炮",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      4,
+      4,
+      7,
+      7
+    ],
     "races": [
       11,
       43,
@@ -2311,6 +2941,16 @@
     "name": "[Rock in☆MewMeow]摩耶重炮",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      4,
+      4,
+      7,
+      7
+    ],
     "races": [
       11,
       43,
@@ -2350,6 +2990,16 @@
     "name": "[匍匐黯影]曼城茶座",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      6,
+      7
+    ],
     "races": [
       11,
       28,
@@ -2390,6 +3040,16 @@
     "name": "[柳绿小夜]曼城茶座",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      6,
+      7
+    ],
     "races": [
       11,
       28,
@@ -2430,6 +3090,16 @@
     "name": "[幽玄蔷薇]曼城茶座",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      6,
+      7
+    ],
     "races": [
       11,
       28,
@@ -2464,6 +3134,16 @@
     "name": "[MB-19890425]美浦波旁",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      6,
+      7,
+      6
+    ],
     "races": [
       11,
       22,
@@ -2498,6 +3178,16 @@
     "name": "[CODE：淋面]美浦波旁",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      6,
+      7,
+      6
+    ],
     "races": [
       11,
       22,
@@ -2532,6 +3222,16 @@
     "name": "[Straight・Line]目白赖恩",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      6
+    ],
     "races": [
       11,
       24,
@@ -2566,6 +3266,16 @@
     "name": "[木茼蒿・拿铁]目白赖恩",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      6
+    ],
     "races": [
       11,
       24,
@@ -2611,6 +3321,16 @@
     "name": "[曙☆a la moda]菱曙",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      7,
+      6,
+      2,
+      1
+    ],
     "races": [
       11,
       41,
@@ -2655,6 +3375,16 @@
     "name": "[魔法骑士花环]菱曙",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      7,
+      6,
+      2,
+      1
+    ],
     "races": [
       11,
       41,
@@ -2688,6 +3418,16 @@
     "name": "[楚楚可怜的六出之花]雪之美人",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -2723,6 +3463,16 @@
     "name": "[茶点的雪童子]雪之美人",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      7
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -2758,6 +3508,16 @@
     "name": "[吉庆丰稔硕果姬]雪之美人",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -2793,6 +3553,16 @@
     "name": "[蔷薇之梦]米浴",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       29,
@@ -2826,6 +3596,16 @@
     "name": "[化妆吸血鬼！]米浴",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       29,
@@ -2859,6 +3639,16 @@
     "name": "[Yummy Dreamy Fairy]米浴",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       29,
@@ -2898,6 +3688,16 @@
     "name": "[全时狂热]艾尼斯风神",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       22,
@@ -2938,6 +3738,16 @@
     "name": "[MELTY GIFT]艾尼斯风神",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       22,
@@ -2978,6 +3788,16 @@
     "name": "[Hello Hello Island]艾尼斯风神",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       22,
@@ -3012,6 +3832,16 @@
     "name": "[速子-技术]爱丽速子",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      4,
+      7,
+      6
+    ],
     "races": [
       11,
       28,
@@ -3047,6 +3877,16 @@
     "name": "[Lunatic Lab]爱丽速子",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      4,
+      7,
+      6
+    ],
     "races": [
       11,
       28,
@@ -3082,6 +3922,16 @@
     "name": "[Σ Experiment]爱丽速子",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      4,
+      7,
+      6
+    ],
     "races": [
       11,
       28,
@@ -3117,6 +3967,16 @@
     "name": "[星光夜想曲]爱慕织姬",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      5
+    ],
     "races": [
       11,
       23,
@@ -3150,6 +4010,16 @@
     "name": "[Glacialis Vega]爱慕织姬",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      5
+    ],
     "races": [
       11,
       23,
@@ -3189,6 +4059,16 @@
     "name": "[稻荷所缘江户紫]稻荷一",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      7
+    ],
+    "properDistance": [
+      2,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       36,
@@ -3228,6 +4108,16 @@
     "name": "[梦之金原]稻荷一",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      7
+    ],
+    "properDistance": [
+      2,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       36,
@@ -3261,6 +4151,16 @@
     "name": "[奔向胜利！]胜利奖券",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      6
+    ],
     "races": [
       11,
       23,
@@ -3295,6 +4195,16 @@
     "name": "[Dream Deliverer]胜利奖券",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      6
+    ],
     "races": [
       11,
       23,
@@ -3329,6 +4239,16 @@
     "name": "[Glorious Coat]胜利奖券",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      6
+    ],
     "races": [
       11,
       23,
@@ -3363,6 +4283,16 @@
     "name": "[unsigned]空中神宫",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -3398,6 +4328,16 @@
     "name": "[Belphegor's Prime]空中神宫",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -3433,6 +4373,16 @@
     "name": "[冠军地位]荣进闪耀",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       24,
@@ -3468,6 +4418,16 @@
     "name": "[COLLECT・巧克力职人]荣进闪耀",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       24,
@@ -3503,6 +4463,16 @@
     "name": "[Reines Plätschern]荣进闪耀",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       24,
@@ -3544,6 +4514,16 @@
     "name": "[闪电・少女]真机伶",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      7,
+      4,
+      1,
+      1
+    ],
     "races": [
       11,
       28,
@@ -3583,6 +4563,16 @@
     "name": "[朔月Ma・chérie]真机伶",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      7,
+      4,
+      1,
+      1
+    ],
     "races": [
       11,
       28,
@@ -3622,6 +4612,16 @@
     "name": "[粉色公主]川上公主",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      4,
+      6,
+      7,
+      2
+    ],
     "races": [
       11,
       33,
@@ -3661,6 +4661,16 @@
     "name": "[水干抚子]川上公主",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      4,
+      6,
+      7,
+      2
+    ],
     "races": [
       11,
       33,
@@ -3694,6 +4704,16 @@
     "name": "[真我/1928]黄金城市",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      2,
+      7,
+      6,
+      6
+    ],
     "races": [
       11,
       22,
@@ -3729,6 +4749,16 @@
     "name": "[秋樱舞者]黄金城市",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      2,
+      7,
+      6,
+      6
+    ],
     "races": [
       11,
       22,
@@ -3764,6 +4794,16 @@
     "name": "[Boho Flare]黄金城市",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      2,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -3799,6 +4839,16 @@
     "name": "[樱花，前进！]樱花进王",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      6,
+      1,
+      1
+    ],
     "races": [
       11,
       20,
@@ -3835,6 +4885,16 @@
     "name": "[炽红☆领队]樱花进王",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      6,
+      1,
+      1
+    ],
     "races": [
       11,
       20,
@@ -3871,6 +4931,16 @@
     "name": "[春雷韦驮天]樱花进王",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      6,
+      1,
+      1
+    ],
     "races": [
       11,
       20,
@@ -3907,6 +4977,16 @@
     "name": "[Rocket☆Star]采珠",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      7,
+      7,
+      3,
+      1
+    ],
     "races": [
       11,
       20,
@@ -3943,6 +5023,16 @@
     "name": "[Be♪Witched]采珠",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      7,
+      7,
+      3,
+      1
+    ],
     "races": [
       11,
       20,
@@ -3985,6 +5075,16 @@
     "name": "[Wicked Punk]新光风",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      2,
+      7
+    ],
+    "properDistance": [
+      5,
+      7,
+      6,
+      1
+    ],
     "races": [
       11,
       35,
@@ -4023,6 +5123,16 @@
     "name": "[嗷呜嗷呜☆捣蛋鬼]新光风",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      2,
+      7
+    ],
+    "properDistance": [
+      5,
+      7,
+      6,
+      1
+    ],
     "races": [
       11,
       35,
@@ -4055,6 +5165,16 @@
     "name": "[悬铃木・魔女]东商变革",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      4
+    ],
     "races": [
       11,
       22,
@@ -4090,6 +5210,16 @@
     "name": "[Realize・Rune]东商变革",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      4
+    ],
     "races": [
       11,
       22,
@@ -4125,6 +5255,16 @@
     "name": "[潺潺溪流]超级溪流",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       27,
@@ -4158,6 +5298,16 @@
     "name": "[雪纺丝带Mummy]超级溪流",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       27,
@@ -4191,6 +5341,16 @@
     "name": "[慈雨华影]超级溪流",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       27,
@@ -4231,6 +5391,16 @@
     "name": "[绝对☆LOVE]醒目飞鹰",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      3,
+      7
+    ],
+    "properDistance": [
+      6,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       30,
@@ -4273,6 +5443,16 @@
     "name": "[黄昏Triumph]醒目飞鹰",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      3,
+      7
+    ],
+    "properDistance": [
+      6,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       30,
@@ -4315,6 +5495,16 @@
     "name": "[闪耀☆舞棒]醒目飞鹰",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      3,
+      7
+    ],
+    "properDistance": [
+      6,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       30,
@@ -4356,6 +5546,16 @@
     "name": "[Heroic Author]荒漠英雄",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       31,
@@ -4397,6 +5597,16 @@
     "name": "[Inlaid Stories]荒漠英雄",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       31,
@@ -4432,6 +5642,16 @@
     "name": "[Pops☆Joker]东瀛佐敦",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      6
+    ],
     "races": [
       11,
       23,
@@ -4466,6 +5686,16 @@
     "name": "[Aurore☆Vacances]东瀛佐敦",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      6
+    ],
     "races": [
       11,
       23,
@@ -4500,6 +5730,16 @@
     "name": "[Highkey☆Hallowed]东瀛佐敦",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      6
+    ],
     "races": [
       11,
       23,
@@ -4534,6 +5774,16 @@
     "name": "[死中求活]中山庆典",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      6
+    ],
     "races": [
       11,
       24,
@@ -4567,6 +5817,16 @@
     "name": "[祝祭游戏]中山庆典",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      6
+    ],
     "races": [
       11,
       24,
@@ -4600,6 +5860,16 @@
     "name": "[尽管如此]成田大进",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      4,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -4634,6 +5904,16 @@
     "name": "[Difference・Engineer]成田大进",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      4,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -4668,6 +5948,16 @@
     "name": "[迷光超控]成田大进",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      4,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -4702,6 +5992,16 @@
     "name": "[层层花瓣]西野花",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      7,
+      7,
+      3,
+      1
+    ],
     "races": [
       11,
       22,
@@ -4736,6 +6036,16 @@
     "name": "[Sweet Juneberry]西野花",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      7,
+      7,
+      3,
+      1
+    ],
     "races": [
       11,
       22,
@@ -4786,6 +6096,16 @@
     "name": "[乌拉拉一等奖♪]春丽",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      1,
+      7
+    ],
+    "properDistance": [
+      7,
+      6,
+      1,
+      1
+    ],
     "races": [
       11,
       49,
@@ -4833,6 +6153,16 @@
     "name": "[初春乌拉拉♪盛开樱花花]春丽",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      1,
+      7
+    ],
+    "properDistance": [
+      7,
+      7,
+      1,
+      1
+    ],
     "races": [
       11,
       49,
@@ -4875,6 +6205,16 @@
     "name": "[黑铁的大志]青竹回忆",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      7,
+      7,
+      5,
+      1
+    ],
     "races": [
       11,
       43,
@@ -4918,6 +6258,16 @@
     "name": "[Ultra☆Marine]青竹回忆",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      7,
+      7,
+      5,
+      1
+    ],
     "races": [
       11,
       43,
@@ -4956,6 +6306,16 @@
     "name": "[疾风天马・零式]微光飞驹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      7,
+      6,
+      1,
+      1
+    ],
     "races": [
       11,
       30,
@@ -4997,6 +6357,16 @@
     "name": "[☆闪亮★心动☆雀跃∞美丽∞]美丽周日",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      6
+    ],
     "races": [
       11,
       46,
@@ -5036,6 +6406,16 @@
     "name": "[捣蛋☆蝴蝶结]美丽周日",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      6
+    ],
     "races": [
       11,
       46,
@@ -5075,6 +6455,16 @@
     "name": "[运气上升☆幸福万来]待兼福来",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       29,
@@ -5114,6 +6504,16 @@
     "name": "[吉兆·初岚]待兼福来",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       29,
@@ -5147,6 +6547,16 @@
     "name": "[Clear Bliss]千明代表",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       26,
@@ -5181,6 +6591,16 @@
     "name": "[绚烂花道倾奇者]千明代表",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       26,
@@ -5226,6 +6646,16 @@
     "name": "[苍蓝/怒涛]名将怒涛",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       48,
@@ -5269,6 +6699,16 @@
     "name": "[Dot-o'-Lantern]名将怒涛",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       48,
@@ -5301,6 +6741,16 @@
     "name": "[Twisted・Line]目白多伯",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       22,
@@ -5336,6 +6786,16 @@
     "name": "[假日・蓝宝石]目白多伯",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       22,
@@ -5371,6 +6831,16 @@
     "name": "[一品红缎带]优秀素质",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       25,
@@ -5405,6 +6875,16 @@
     "name": "[RUN＆WIN]优秀素质",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       25,
@@ -5439,6 +6919,16 @@
     "name": "[心意层叠]优秀素质",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       25,
@@ -5473,6 +6963,16 @@
     "name": "[绿宝石之王]圣王光环",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      6,
+      6,
+      5
+    ],
     "races": [
       11,
       23,
@@ -5507,6 +7007,16 @@
     "name": "[洁白崇高的应援服]圣王光环",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      6,
+      6,
+      5
+    ],
     "races": [
       11,
       23,
@@ -5541,6 +7051,16 @@
     "name": "[Evergreen Identity]圣王光环",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      7,
+      6,
+      5
+    ],
     "races": [
       11,
       23,
@@ -5582,6 +7102,16 @@
     "name": "[邦邦邦Tiltott]待兼诗歌剧",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      4,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -5623,6 +7153,16 @@
     "name": "[蓝色・湍流]待兼诗歌剧",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      4,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -5657,6 +7197,16 @@
     "name": "[Mantle of Steel]生野狄杜斯",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      4
+    ],
     "races": [
       11,
       22,
@@ -5696,6 +7246,16 @@
     "name": "[逍遥，行于齐整之路]生野狄杜斯",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      4
+    ],
     "races": [
       11,
       22,
@@ -5741,6 +7301,16 @@
     "name": "[Line Breakthrough]目白善信",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       36,
@@ -5779,6 +7349,16 @@
     "name": "[赤心的驯鹿小姐]目白善信",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       36,
@@ -5811,6 +7391,16 @@
     "name": "[Fun☆Fun☆派对之夜]大拓太阳神",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      6,
+      7,
+      6,
+      3
+    ],
     "races": [
       11,
       22,
@@ -5845,6 +7435,16 @@
     "name": "[Joyful Jamboree!]大拓太阳神",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      6,
+      7,
+      6,
+      3
+    ],
     "races": [
       11,
       22,
@@ -5891,6 +7491,16 @@
     "name": "[爆走！涡轮发动机]双涡轮",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       36,
@@ -5928,6 +7538,16 @@
     "name": "[天然莹彩]里见光钻",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -5970,6 +7590,16 @@
     "name": "[花形・弥荣之翠]里见光钻",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -6012,6 +7642,16 @@
     "name": "[蔚蓝骑士]里见光钻",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -6054,6 +7694,16 @@
     "name": "[锦上・大判神轿]北部玄驹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       41,
@@ -6095,6 +7745,16 @@
     "name": "[真打・庆鹤之志]北部玄驹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       41,
@@ -6136,6 +7796,16 @@
     "name": "[结愿终华]北部玄驹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       41,
@@ -6171,6 +7841,16 @@
     "name": "[日下开山・樱满天]樱花千代王",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -6205,6 +7885,16 @@
     "name": "[Fleur Enneigée]樱花千代王",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -6239,6 +7929,16 @@
     "name": "[Féroce]天狼星象征",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      5
+    ],
     "races": [
       11,
       18,
@@ -6274,6 +7974,16 @@
     "name": "[Louve stellaire]天狼星象征",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      5
+    ],
     "races": [
       11,
       18,
@@ -6315,6 +8025,16 @@
     "name": "[Clinochlore・Line]目白阿尔丹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      3,
+      6,
+      7,
+      4
+    ],
     "races": [
       11,
       31,
@@ -6354,6 +8074,16 @@
     "name": "[Neige Émeraude]目白阿尔丹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      3,
+      6,
+      7,
+      4
+    ],
     "races": [
       11,
       31,
@@ -6387,6 +8117,16 @@
     "name": "[四白流星的猛袭]八重无敌",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      3
+    ],
     "races": [
       11,
       29,
@@ -6421,6 +8161,16 @@
     "name": "[黑将Zen]八重无敌",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      3
+    ],
     "races": [
       11,
       29,
@@ -6461,6 +8211,16 @@
     "name": "[志向，远大，坚强！]鹤丸刚志",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      2,
+      4,
+      7,
+      5
+    ],
     "races": [
       11,
       43,
@@ -6493,6 +8253,16 @@
     "name": "[Brunissage・Line]目白光明",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -6527,6 +8297,16 @@
     "name": "[星辰般澄澈的Snow Lolita]目白光明",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -6561,6 +8341,16 @@
     "name": "[海滨的优雅雪纺]目白光明",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -6595,6 +8385,16 @@
     "name": "[白光之王权]谋勇兼备",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       26,
@@ -6650,6 +8450,16 @@
     "name": "[Saisir le rêve]樱花桂冠",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       48,
@@ -6699,6 +8509,16 @@
     "name": "[Nouvelle pousse]樱花桂冠",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       48,
@@ -6736,6 +8556,16 @@
     "name": "[The Proud Road]成田路",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       28,
@@ -6777,6 +8607,16 @@
     "name": "[Celestial Road]成田路",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       28,
@@ -6818,6 +8658,16 @@
     "name": "[万福龙汤传・顶]成田路",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       28,
@@ -6853,6 +8703,16 @@
     "name": "[Fluttertail Spirit]也文摄辉",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      6,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -6886,6 +8746,16 @@
     "name": "[Sugary Wind]也文摄辉",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      6,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -6919,6 +8789,16 @@
     "name": "[衣锦还乡的瑞星]狂怒乐章",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      1,
+      7
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       23,
@@ -6961,6 +8841,16 @@
     "name": "[ZOKU-ZOKU GIZMO]创升",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      2,
+      7
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       38,
@@ -7001,6 +8891,16 @@
     "name": "[宵暗新神乐]创升",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      2,
+      7
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       38,
@@ -7046,6 +8946,16 @@
     "name": "[Red Devil Gear]希望之城",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      3,
+      7
+    ],
+    "properDistance": [
+      7,
+      7,
+      6,
+      1
+    ],
     "races": [
       11,
       42,
@@ -7086,6 +8996,16 @@
     "name": "[Looking Fly!]北方飞翔",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      7,
+      6,
+      1
+    ],
     "races": [
       11,
       42,
@@ -7125,6 +9045,16 @@
     "name": "[水缥之一闪]北方飞翔",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      7,
+      6,
+      1
+    ],
     "races": [
       11,
       42,
@@ -7164,6 +9094,16 @@
     "name": "[Onyx Soldier]吉兆",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       31,
@@ -7204,6 +9144,16 @@
     "name": "[Jetblack Automaton]吉兆",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       31,
@@ -7238,6 +9188,16 @@
     "name": "[身披雷霆]谷野美酒",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       24,
@@ -7274,6 +9234,16 @@
     "name": "[With a Twist]谷野琴蕾",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       24,
@@ -7310,6 +9280,16 @@
     "name": "[华丽的红玉]第一红宝石",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      7,
+      5,
+      1
+    ],
     "races": [
       11,
       28,
@@ -7344,6 +9324,16 @@
     "name": "[Flowing Blue]第一红宝石",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      7,
+      5,
+      1
+    ],
     "races": [
       11,
       28,
@@ -7378,6 +9368,16 @@
     "name": "[Onyx・Line]目白高峰",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      6,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -7412,6 +9412,16 @@
     "name": "[Untouchable Eden]目白高峰",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      6,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       22,
@@ -7446,6 +9456,16 @@
     "name": "[Flare]真弓快车",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      6,
+      1,
+      1
+    ],
     "races": [
       11,
       20,
@@ -7479,6 +9499,16 @@
     "name": "[不融化的糖果]真弓快车",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      6,
+      1,
+      1
+    ],
     "races": [
       11,
       20,
@@ -7512,6 +9542,16 @@
     "name": "[黑翠千里行]里见皇冠",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      3
+    ],
     "races": [
       11,
       21,
@@ -7547,6 +9587,16 @@
     "name": "[晴岛花丽]里见皇冠",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      3
+    ],
     "races": [
       11,
       21,
@@ -7594,6 +9644,16 @@
     "name": "[Grand itinéraire]高尚骏逸",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       53,
@@ -7637,6 +9697,16 @@
     "name": "[夏凪藏青水滴]高尚骏逸",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       53,
@@ -7674,6 +9744,16 @@
     "name": "[Le beau sommet]极峰",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -7713,6 +9793,16 @@
     "name": "[Voyage étincelant]强击",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -7753,6 +9843,16 @@
     "name": "[Éclat d'été]强击",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -7787,6 +9887,16 @@
     "name": "[最中央◎聚光灯]烈焰快驹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      3,
+      6,
+      7,
+      4
+    ],
     "races": [
       11,
       26,
@@ -7828,6 +9938,16 @@
     "name": "[Prism]凯斯奇迹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      6,
+      1,
+      1
+    ],
     "races": [
       11,
       33,
@@ -7871,6 +9991,16 @@
     "name": "[秋日色行板]凯斯奇迹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      6,
+      1,
+      1
+    ],
     "races": [
       11,
       33,
@@ -7908,6 +10038,16 @@
     "name": "[王者的呐喊]森林宝穴",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      6
+    ],
     "races": [
       11,
       23,
@@ -7943,6 +10083,16 @@
     "name": "[朱红之首]森林宝穴",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      6
+    ],
     "races": [
       11,
       23,
@@ -7978,6 +10128,16 @@
     "name": "[精粹]信念",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      4,
+      1,
+      1
+    ],
     "races": [
       11,
       29,
@@ -8017,6 +10177,16 @@
     "name": "[红涂疾驱具足]莫名其妙",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      5
+    ],
     "races": [
       11,
       30,
@@ -8056,6 +10226,16 @@
     "name": "[绯想之誓衣]爱如往昔",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -8096,6 +10276,16 @@
     "name": "[阴阳八卦☆开运衣]小林历奇",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      2,
+      7
+    ],
+    "properDistance": [
+      5,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -8136,6 +10326,16 @@
     "name": "[光彩陆离☆招福衣]小林历奇",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      2,
+      7
+    ],
+    "properDistance": [
+      5,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -8176,6 +10376,16 @@
     "name": "[Star・Light・Ship]北港火山",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      1,
+      7
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       38,
@@ -8216,6 +10426,16 @@
     "name": "[海边粉彩・地方偶像]北港火山",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      1,
+      7
+    ],
+    "properDistance": [
+      2,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       38,
@@ -8256,6 +10476,16 @@
     "name": "[Butterfly Sting]奇锐骏",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      1,
+      7
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       36,
@@ -8297,6 +10527,16 @@
     "name": "[柔灯・汤香之装]奇锐骏",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      1,
+      7
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      3
+    ],
     "races": [
       11,
       36,
@@ -8338,6 +10578,16 @@
     "name": "[Ritmo・Della・Terra]万籁争鸣",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       32,
@@ -8378,6 +10628,16 @@
     "name": "[薄荷奏鸣曲]万籁争鸣",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      2,
+      7,
+      7
+    ],
     "races": [
       11,
       32,
@@ -8418,6 +10678,16 @@
     "name": "[Inspiring Genius]莱斯莱斯",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      3
+    ],
     "races": [
       11,
       31,
@@ -8457,6 +10727,16 @@
     "name": "[登龙之顶]葛城王牌",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      6,
+      7,
+      6
+    ],
     "races": [
       11,
       30,
@@ -8497,6 +10777,16 @@
     "name": "[雅号・墨龙]葛城王牌",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      3,
+      6,
+      7,
+      6
+    ],
     "races": [
       11,
       30,
@@ -8537,6 +10827,16 @@
     "name": "[Universe-Naut]新宇宙",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      6,
+      7,
+      6
+    ],
     "races": [
       11,
       30,
@@ -8578,6 +10878,16 @@
     "name": "[Like “ZEER”]新宇宙",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      6,
+      7,
+      6
+    ],
     "races": [
       11,
       30,
@@ -8619,6 +10929,16 @@
     "name": "[Miracle Make-up!]菱钻奇宝",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       41,
@@ -8658,6 +10978,16 @@
     "name": "[快乐小音符]菱钻奇宝",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       41,
@@ -8697,6 +11027,16 @@
     "name": "[GLITTER!]跳舞城",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       46,
@@ -8734,6 +11074,16 @@
     "name": "[Tap! Tap! Tap!]跳舞城",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       46,
@@ -8765,6 +11115,16 @@
     "name": "[Red in Black]大鸣大放",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       26,
@@ -8800,6 +11160,16 @@
     "name": "[Claret Nosferatu]大鸣大放",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       26,
@@ -8835,6 +11205,16 @@
     "name": "[Dream Successor]莱茵力量",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      7,
+      6,
+      1
+    ],
     "races": [
       11,
       22,
@@ -8871,6 +11251,16 @@
     "name": "[Eternal Fairytale]莱茵力量",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      6,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       22,
@@ -8907,6 +11297,16 @@
     "name": "[Future Weaver]西沙里奥",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       29,
@@ -8940,6 +11340,16 @@
     "name": "[Twinbell Queen]西沙里奥",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       29,
@@ -8979,6 +11389,16 @@
     "name": "[Inherited Hope]空中救世主",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      6,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -9017,6 +11437,16 @@
     "name": "[与梦同飞]空中救世主",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      5,
+      6,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -9049,6 +11479,16 @@
     "name": "[Daring Darling!]勇敢之心",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      6,
+      7,
+      3,
+      1
+    ],
     "races": [
       11,
       22,
@@ -9085,6 +11525,16 @@
     "name": "[Assorted Cuteness♡]房一潘多拉",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      1
+    ],
     "races": [
       11,
       22,
@@ -9119,6 +11569,16 @@
     "name": "[掠夺芳心♡]房一潘多拉",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      3
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      1
+    ],
     "races": [
       11,
       22,
@@ -9153,6 +11613,16 @@
     "name": "[Heroína Inocente]迷人景致",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       22,
@@ -9195,6 +11665,16 @@
     "name": "[总揽]黄金巨匠",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      4
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -9229,6 +11709,16 @@
     "name": "[Regina dei fiori]贵妇人",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      7
+    ],
     "races": [
       11,
       24,
@@ -9266,6 +11756,16 @@
     "name": "[La dama perfetta]贵妇人",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      7
+    ],
     "races": [
       11,
       24,
@@ -9309,6 +11809,16 @@
     "name": "[戏剧性・芭蕾裙]凯旋芭蕾",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       31,
@@ -9349,6 +11859,16 @@
     "name": "[Glacial Queen]爱慕律动",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      1
+    ],
     "races": [
       11,
       30,
@@ -9383,6 +11903,16 @@
     "name": "[梦境的尽头]梦之旅",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -9418,6 +11948,16 @@
     "name": "[雪白的梦路]梦之旅",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      2,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -9453,6 +11993,16 @@
     "name": "[一心向前]金镇之光",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      4,
+      1,
+      1
+    ],
     "races": [
       11,
       22,
@@ -9492,6 +12042,16 @@
     "name": "[Chevalier fidèle]多旺达",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      7,
+      2,
+      1
+    ],
     "races": [
       11,
       32,
@@ -9533,6 +12093,16 @@
     "name": "[神圣之饰]多旺达",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      7,
+      2,
+      1
+    ],
     "races": [
       11,
       32,
@@ -9568,6 +12138,16 @@
     "name": "[POPPING!]吹波糖",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       22,
@@ -9602,6 +12182,16 @@
     "name": "[晓光]吹波糖",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      1
+    ],
     "races": [
       11,
       22,
@@ -9636,6 +12226,16 @@
     "name": "[义心之黑焰]超常骏骥",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -9671,6 +12271,16 @@
     "name": "[刚毅之紫焰]超常骏骥",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -9706,6 +12316,16 @@
     "name": "[The Changer]杏目",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       24,
@@ -9742,6 +12362,16 @@
     "name": "[万折不挠之缠]旺紫丁",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       22,
@@ -9777,6 +12407,16 @@
     "name": "[保持微笑・我的道路！]放声欢呼",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      7,
+      7,
+      5,
+      1
+    ],
     "races": [
       11,
       22,
@@ -9818,6 +12458,16 @@
     "name": "[9927 Wishes]唯独爱你",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      2
+    ],
     "races": [
       11,
       30,
@@ -9859,6 +12509,16 @@
     "name": "[Love-Linked Aster]唯独爱你",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      2
+    ],
     "races": [
       11,
       30,
@@ -9894,6 +12554,16 @@
     "name": "[陆离之编纂者]创世驹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      7
+    ],
     "races": [
       11,
       22,
@@ -9934,6 +12604,16 @@
     "name": "[栖花绮裁]机伶金花",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      6
+    ],
     "races": [
       11,
       31,
@@ -9975,6 +12655,16 @@
     "name": "[Sunlit Outsider]黄金旅程",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      1,
+      7,
+      7
+    ],
     "races": [
       11,
       30,
@@ -10016,6 +12706,16 @@
     "name": "[Divine Raiment]红色梦想",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      6
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       30,
@@ -10062,6 +12762,16 @@
     "name": "[Miracle Author]神业",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      5,
+      7,
+      7
+    ],
     "races": [
       11,
       43,
@@ -10094,6 +12804,16 @@
     "name": "[命运天选之星]神威启示",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
     "races": [
       11,
       23,
@@ -10129,6 +12849,16 @@
     "name": "[Lueur Angélique]比萨胜驹",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      7
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      6
+    ],
     "races": [
       11,
       23,
@@ -10163,6 +12893,16 @@
     "name": "[Éclat de Roseraie]玫瑰帝国",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      7,
+      7,
+      5
+    ],
     "races": [
       11,
       22,
@@ -10200,6 +12940,16 @@
     "name": "[Monochrome GM]统治地位",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      6,
+      7,
+      6
+    ],
     "races": [
       11,
       25,
@@ -10240,6 +12990,16 @@
     "name": "[绝佳之晓暗]蝴蝶兰",
     "preferRaces": [],
     "preferReds": [],
+    "properGround": [
+      7,
+      2
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      2
+    ],
     "races": [
       11,
       30,

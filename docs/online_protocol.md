@@ -25,6 +25,7 @@
 | **`festa.persons[].targetId`** | 不可用 `targetId - 1` 算卡位（开新局友人占 1，中途加载友人不进表）；T0/T1 会下发 `origin == "guest"` 且 `targetId < 1000`（`101–115`）的占位项 |
 | **`trainLevelTotal == 0`** | `0` 表示本帧无有效训练等级（合宿 `command` 帧及 `load` / `event` / `special` 帧整组为 0） |
 | **`charaEffects` 病种序** | `1–6` 按日文文本库分类 142 顺序（`1 熬夜 / 2 懒惰 / 3 皮肤 / 4 变胖 / 5 偏头痛 / 6 不擅长`），勿按 `Ill` 位序推 |
+| **`properGround` / `properDistance`** | 马娘适性原值 `1–8 = G/F/E/D/C/B/A/S`（G 最低）；顺序 `[草, 泥]` 与 `[短, 英里, 中, 长]`。旧插件不给该字段 → 还原保持 `[sim].race_grades`，不按适性过滤；给了则每帧重算比赛表（继承可能提升适性） |
 | **指令 ID 非顺序映射** | 训练指令为 `101 速 / 105 耐 / 102 力 / 103 根 / 106 智`；稽古 `5101–5105`、転成 `601–605` 均为顺序 |
 | **跨端表滞后降级** | 插件卡表滞后时 `persons[i].charaId == 0`；事件表未收录时仅发 `storyId` 而不发 `story` |
 | **真机静态常量** | `maxActLevel` 恒 10、`needGauge` 恒 5、`lockedTrainingId` 恒 `-1`；`assistSupportLeft`（状态 47）仅表示有无，剩余次数由事件/消耗口径推算 |

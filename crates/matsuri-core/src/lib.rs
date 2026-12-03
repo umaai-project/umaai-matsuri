@@ -31,7 +31,7 @@ pub use game::{
     FriendView, MatsuriGame, MatsuriPerson, MatsuriView, MatsuriYear, MemberView, PersonOrigin,
     PersonView, ResourcePreview, ResourceView, SCENARIO_START_TURN, ScheduleView, SelfRace, Stage,
     TrainingBreakdown, TrainingLayers, TrainingPreview, TurnPlan, TurnView, URA_START_TURN,
-    UmaView, build_game, restore_displayed_gain,
+    UmaView, build_game, build_game_with_aptitude, restore_displayed_gain,
 };
 pub use luck::{
     ActualChoiceInput, DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker, P90Config,
