@@ -36,6 +36,18 @@
 | `333` / `430` | 效果类型 / 汇报会标签 |
 | `181:809052xxx` / `181:400015xxx` | 吾妻事件标题（已译）/ 主剧本与链接事件标题（`000–031`, `100–110`, `300–315`，日文原名） |
 
+
+### 1.1 通用表补充：马娘适性与比赛
+
+导出脚本与适性合并依赖的通用表（非 `single_mode_15_*`）：
+
+| 表 | 字段 | 口径 |
+|---|---|---|
+| `chara_data` | `proper_ground_turf` / `proper_ground_dirt`、`proper_distance_short` / `mile` / `middle` / `long` | 导出为 `umaDB.json` 的 `properGround` / `properDistance`，原值 `1–8 = G–S` |
+| `race` | `grade` | `100` = G1、`200` = G2、`300` = G3、`400` = OP；另有 `700`（限定赛）、`800` / `900`（未胜利 / メイクデビュー）、`1000`（特殊）、`0`（无赛） |
+| `race_course_set` | `distance` / `ground` / `inout` | 距离米数，无 distance_type 列（按 `≤1400` 短 / `≤1800` 英里 / `≤2400` 中 / 其余长换算）；`ground` `1` = 芝、`2` = ダート |
+| `single_mode_program` | `month` + `half` / `race_permission` / `need_fan_count` | 举办月份与上 / 下半月；`race_permission` `1` = 2 岁限定、`2/3/4` = 3 岁以上不同版本、`5` = 特殊剧本赛（URA / グランドマスターズ 等）；`need_fan_count` 是单场报名粉丝门槛 |
+| `text_data` | `category 28` / `29` | 比赛长名 / 短名；键是 `index` 列（不是 `id`），查询须加引号 |
 ## 2. `scenario_matsuri.json` ← mdb 映射与口径转换
 
 > 回合字段从 `master.mdb` 导入时统一 **1 基 → 0 基**（`turn_num - 1`）；命令覆盖行（`301–304`）与 `106`/`5105` 失败档不入资产。

@@ -33,7 +33,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
   - `traits.rs`：引擎契约 `impl`（`Game` / `TrainingValueSource` / `FlatSearchGame`）。
   - `action.rs`：`Action` 枚举、显示及动作结算入口。
   - `view.rs` / `diag.rs`：只读回合快照 `MatsuriView` 与 `diag!` 状态快照辅助。
-  - **机制子域**：`distribute.rs`（训练分布与社交人头落位）、`train.rs`（常规训练与演目排练）、`advice.rs`（教诲传授/改派/转成与效果）、`festa.rs`（进度汇报会、合宿与午式骏大祭演出）、`event.rs`（剧本与友人事件）、`settle.rs`（回合末结算）、`person.rs` / `roster.rs` / `deck.rs`（角色、担当分配与卡组）、`restore.rs`（在线帧还原）。
+  - **机制子域**：`distribute.rs`（训练分布与社交人头落位）、`train.rs`（常规训练与演目排练）、`advice.rs`（教诲传授/改派/转成与效果）、`festa.rs`（进度汇报会、合宿与午式骏大祭演出）、`event.rs`（剧本与友人事件）、`settle.rs`（回合末结算）、`person.rs` / `roster.rs` / `deck.rs`（角色、担当分配与卡组）、`restore.rs`（在线帧还原）、`race_table.rs`（按马娘适性合并比赛等级表）。
 - **AI 决策与估值**：
   - `trainer.rs`：手写训练员（守门链、打分表、教诲分配与 rollout 基策）。
   - `search.rs`：FlatSearch 搜索训练员 `MatsuriSearchTrainer`（训练/教诲/事件三路搜索与叶估）。
@@ -76,6 +76,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 | 引擎契约接缝（`Game` / `FlatSearchGame`） | `matsuri-core/src/game/traits.rs` |
 | 搜索逻辑、打分与叶节点估值 | `matsuri-core/src/{trainer.rs, search.rs, value.rs}` |
 | 在线帧解析与局面还原偏差 | `matsuri-ai/src/{frame.rs, session.rs}`、`matsuri-core/src/game/restore.rs` |
+| 自选赛可选赛程 / 比赛等级表 / 适性过滤 | `matsuri-core/src/game/{race_table.rs, mod.rs}`、`matsuri-core/src/deck_config.rs`、`matsuri-ai/src/{frame.rs, session.rs}` |
 | 手动核对面板或终端输出格式 | `matsuri-cli/src/{manual.rs, panel.rs, explain.rs}` |
 
 ## 5. 架构硬约束
