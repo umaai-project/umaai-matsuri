@@ -23,8 +23,8 @@ pub mod traits;
 mod view;
 
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use umaai::Config;
@@ -237,6 +237,14 @@ pub struct MatsuriGame {
     pub(crate) advice_lut: Arc<advice::AdviceLut>,
     /// 预计算的支援卡阈值固有缓存（建局一次算定，克隆零分配）
     pub(crate) card_effects: Arc<[CardEffectCache]>,
+    /// 编成中是否存在闪彩型固有（type 13）；为 false 时训练位扫描可严格单遍完成
+    pub(crate) deck_has_shining_extra: bool,
+    /// 各演目是否有支援卡担当（建局 / 还原更新，供 `Model::new` 免扫 `persons`）
+    pub(crate) has_card_in_act: [bool; 5],
+    /// 支援卡灵感发生率加成缓存（与 deck 同序）
+    pub(crate) card_hint_prob_increase: [i32; 8],
+    /// 马娘五维成长率乘子缓存（`1.0 + 0.01 * bonus[i]`，建局一次算定）
+    pub(crate) status_bonus_mult: [f32; 6],
     /// 训练位 → 演目下标映射（建局一次算定）
     train_to_act: [usize; 5],
     /// 友人人头下标缓存（`add_person` 更新；未命中时回退全表查找）
@@ -400,10 +408,22 @@ impl MatsuriGame {
     /// 但两份静态零件完全一致，抽出来避免两处漂移。**不建人头**（`init_persons` 由调用方
     /// 决定时序：建局必须建，还原建完即被帧覆盖）。
     pub(crate) fn assemble(base: BaseGame, data: Arc<MatsuriData>) -> Result<Self> {
-        let keiko_table = Arc::new(build_keiko_table(&data.training.keiko.junior));
-        let keiko_classic_table = Arc::new(build_keiko_table(&data.training.keiko.classic));
-        let advice_lut = Arc::new(advice::AdviceLut::from_data(&data));
+        let (keiko_table, keiko_classic_table, advice_lut) = cached_static_tables(&data);
         let card_effects = build_card_effect_cache(&base.deck);
+        let deck_has_shining_extra = card_effects.iter().any(|c| c.shining_extra.is_some());
+        let mut card_hint_prob_increase = [0i32; 8];
+        for (i, card) in base.deck.iter().enumerate().take(8) {
+            card_hint_prob_increase[i] = card.card_value().hint_prob_increase;
+        }
+        let b = &base.uma.five_status_bonus;
+        let status_bonus_mult = [
+            1.0 + 0.01 * b[0] as f32,
+            1.0 + 0.01 * b[1] as f32,
+            1.0 + 0.01 * b[2] as f32,
+            1.0 + 0.01 * b[3] as f32,
+            1.0 + 0.01 * b[4] as f32,
+            1.0f32,
+        ];
         let mut train_to_act = [0usize, 1, 2, 3, 4];
         for (act, row) in data.acts.iter().enumerate() {
             if row.train < 5 {
@@ -432,6 +452,10 @@ impl MatsuriGame {
             keiko_classic_table,
             advice_lut,
             card_effects,
+            deck_has_shining_extra,
+            has_card_in_act: [false; 5],
+            card_hint_prob_increase,
+            status_bonus_mult,
             train_to_act,
             friend_idx: None,
             keiko_settling: KeikoSettling::default(),
@@ -467,6 +491,12 @@ impl MatsuriGame {
         let idx = self.persons.len();
         if person.origin == PersonOrigin::Friend {
             self.friend_idx = Some(idx);
+        }
+        if person.origin == PersonOrigin::Card
+            && let Some(act) = person.act
+            && act < 5
+        {
+            self.has_card_in_act[act] = true;
         }
         person.set_person_index(idx as i32);
         self.persons.push(person);
@@ -860,6 +890,10 @@ impl MatsuriGame {
             keiko_classic_table: Arc::clone(&self.keiko_classic_table),
             advice_lut: Arc::clone(&self.advice_lut),
             card_effects: Arc::clone(&self.card_effects),
+            deck_has_shining_extra: self.deck_has_shining_extra,
+            has_card_in_act: self.has_card_in_act,
+            card_hint_prob_increase: self.card_hint_prob_increase,
+            status_bonus_mult: self.status_bonus_mult,
             train_to_act: self.train_to_act,
             friend_idx: self.friend_idx,
             keiko_settling: self.keiko_settling.clone(),
@@ -1003,6 +1037,34 @@ fn build_card_effect_cache(deck: &[SupportCard]) -> Arc<[CardEffectCache]> {
         })
         .collect();
     Arc::from(items)
+}
+
+/// 缓存默认剧本资产的静态稽古表与教诲 LUT（按指针地址命中时零重建开销）
+fn cached_static_tables(
+    data: &Arc<MatsuriData>,
+) -> (
+    Arc<TrainingBasicTable>,
+    Arc<TrainingBasicTable>,
+    Arc<advice::AdviceLut>,
+) {
+    type Entry = (
+        usize,
+        Arc<TrainingBasicTable>,
+        Arc<TrainingBasicTable>,
+        Arc<advice::AdviceLut>,
+    );
+    static CACHE: OnceLock<Entry> = OnceLock::new();
+    let ptr = Arc::as_ptr(data) as usize;
+    if let Some((cached_ptr, kt, kct, lut)) = CACHE.get()
+        && *cached_ptr == ptr
+    {
+        return (Arc::clone(kt), Arc::clone(kct), Arc::clone(lut));
+    }
+    let kt = Arc::new(build_keiko_table(&data.training.keiko.junior));
+    let kct = Arc::new(build_keiko_table(&data.training.keiko.classic));
+    let lut = Arc::new(advice::AdviceLut::from_data(data));
+    let _ = CACHE.set((ptr, Arc::clone(&kt), Arc::clone(&kct), Arc::clone(&lut)));
+    (kt, kct, lut)
 }
 
 /// 由剧本资产的稽古档构造「每训练位一行」的基础表（引擎公式按行数夹取等级）
