@@ -13,11 +13,11 @@ pub mod distribute;
 pub mod event;
 pub mod festa;
 pub mod person;
+pub mod race_table;
 pub mod restore;
 pub mod roster;
 pub mod settle;
 pub mod stage;
-pub mod race_table;
 pub mod train;
 pub mod traits;
 mod view;
@@ -1108,7 +1108,8 @@ mod tests {
         let mut tables = std::collections::BTreeMap::new();
         tables.insert("turf_short".to_string(), vec![3; 72]);
         tables.insert("turf_mile".to_string(), vec![1; 72]);
-        game.apply_uma_race_aptitudes(&tables, 7).expect("合并等级表");
+        game.apply_uma_race_aptitudes(&tables, 7)
+            .expect("合并等级表");
         assert_eq!(
             game.base.race_grades.as_slice(),
             &[1i32; 72][..],

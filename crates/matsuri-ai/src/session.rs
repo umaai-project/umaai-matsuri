@@ -68,7 +68,12 @@ fn race_table_note(
         .filter(|(_, (before, after))| before != after)
         .map(|(turn, (before, after))| format!("T{} {before}→{after}", turn + 1))
         .collect();
-    let head = changed.iter().take(10).cloned().collect::<Vec<_>>().join("、");
+    let head = changed
+        .iter()
+        .take(10)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("、");
     let more = if changed.len() > 10 {
         format!("（共 {} 处）", changed.len())
     } else {

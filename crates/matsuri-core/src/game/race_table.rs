@@ -47,7 +47,11 @@ pub fn merge_race_grades(
 }
 
 /// 当前适性下启用的「场地 × 距离」组合名（显示用，顺序固定为草/泥 × 短/英里/中/长）
-pub fn enabled_combinations(ground: [i32; 2], distance: [i32; 4], min_aptitude: i32) -> Vec<String> {
+pub fn enabled_combinations(
+    ground: [i32; 2],
+    distance: [i32; 4],
+    min_aptitude: i32,
+) -> Vec<String> {
     let mut out = Vec::new();
     for (ground_index, ground_key) in GROUND_KEYS.iter().enumerate() {
         if ground[ground_index] < min_aptitude {

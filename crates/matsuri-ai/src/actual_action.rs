@@ -401,8 +401,8 @@ impl PendingDecision {
         // 1. 比赛：必须命中 `self.turn` 本回合新增参赛记录。
         // 不可在跨强制赛桥接（`next_turn > self.turn + 1`）时仅凭 `race_history.len()` 增长判定，
         // 否则会把强制赛前一回合的训练/稽古/友人出行误判为当回合打了低分自选赛。
-        let race_added = next.race_history.contains(&self.turn)
-            && !self.pre.race_history.contains(&self.turn);
+        let race_added =
+            next.race_history.contains(&self.turn) && !self.pre.race_history.contains(&self.turn);
         if race_added && let Some(index) = self.find_action(|a| matches!(a, Action::Race)) {
             return ActionMatch {
                 index,
@@ -476,9 +476,7 @@ impl PendingDecision {
         let polluted_boundary = next_frame.source() == "special"
             || next_frame.status.turn > self.turn + 1
             || matches!(next_frame.status.turn, 2 | 11 | 23 | 35 | 47 | 59);
-        if !polluted_boundary
-            && let Some(index) = self.infer_by_preview(&next)
-        {
+        if !polluted_boundary && let Some(index) = self.infer_by_preview(&next) {
             return ActionMatch {
                 index,
                 kind: ActionMatchKind::InferredPreview,

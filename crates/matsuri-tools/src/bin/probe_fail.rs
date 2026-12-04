@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use matsuri_core::game::Action;
-use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, build_game_with_aptitude};
+use matsuri_core::{
+    MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, build_game_with_aptitude,
+};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use umaai_core::Data;

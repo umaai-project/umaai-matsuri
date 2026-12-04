@@ -335,8 +335,8 @@ fn play_one<T: Trainer<MatsuriGame>>(
     seed: u64,
     trainer: &T,
 ) -> Result<(i32, i32, [i32; 5])> {
-    let mut game = build_game_with_aptitude(engine, config, env.data.clone())
-        .context("建局失败")?;
+    let mut game =
+        build_game_with_aptitude(engine, config, env.data.clone()).context("建局失败")?;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
     game.run_stage(trainer, &mut rng)?;
