@@ -475,7 +475,7 @@ impl MatsuriGame {
         out
     }
 
-    /// 用已统计的各演目参与人数聚合教诲（供单遍扫描复用）
+    /// 用已统计的各演目参与人数聚合教诲（供单遍扫描复用；单演目 1 人直接零乘法拷贝）
     #[inline]
     pub(crate) fn aggregate_participant_advice(
         &self,
@@ -487,18 +487,34 @@ impl MatsuriGame {
             relationship_gain: 0,
             participant_count,
         };
-        if !self.advice.acquired {
+        if !self.advice.acquired || participant_count == 0 {
             return out;
         }
+        let mut first = true;
         for (act, &count) in counts.iter().enumerate() {
-            if count > 0 {
-                if let Some(effect) = self.advice_slot_effect_ref(act) {
+            if count <= 0 {
+                continue;
+            }
+            if let Some(effect) = self.advice_slot_effect_ref(act) {
+                if first && count == 1 {
+                    out.effect = *effect;
+                    out.relationship_gain = effect.relationship_gain;
+                    first = false;
+                } else {
                     out.effect.add_scaled(effect, count);
                     out.relationship_gain = out.relationship_gain.max(effect.relationship_gain);
+                    first = false;
+                }
+            } else {
+                let effect = self.advice_slot_effect(act);
+                if first && count == 1 {
+                    out.effect = effect;
+                    out.relationship_gain = effect.relationship_gain;
+                    first = false;
                 } else {
-                    let effect = self.advice_slot_effect(act);
                     out.effect.add_scaled(&effect, count);
                     out.relationship_gain = out.relationship_gain.max(effect.relationship_gain);
+                    first = false;
                 }
             }
         }
