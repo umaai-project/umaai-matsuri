@@ -492,7 +492,7 @@ impl OnlineSession {
                     &game,
                     Route::Advice(window),
                 )?);
-                // 根阶段按窗口表定档（T2/T11/T35/T59 → Begin，T23/T47 → End），
+                // 根阶段按窗口表定档（T2 → Begin，T11/T23/T35/T47/T59 → End），
                 // 与离线 `begin_tail` / `settle_advice_window` 同源；不看会粘连的
                 // `isAfterTraining`。保留 `plan.advice_window` 让落位先验同口径。
                 let mut search_game = game.clone();
@@ -909,6 +909,12 @@ impl OnlineSession {
             self.reset_luck_p90();
         }
         if self.last_luck_p90_key == Some((turn, surface)) {
+            // 同 `(turn, surface)` 重复帧（如 T23/T47 融合过程的多张 special 帧）不重复推进
+            // `luck_tracker`，但必须刷新 `pending_decision` 到最新一次搜索快照，
+            // 避免下一回合仍拿过期的首帧方案做实际动作回推。
+            self.pending_decision = Some(PendingDecision::from_decision(
+                game, frame, surface, actions, summary,
+            ));
             return self.last_luck_p90;
         }
         if let Some(pending) = self.pending_decision.take() {
@@ -1488,6 +1494,101 @@ mod tests {
         assert!(
             trace.z_luck.is_some(),
             "注入的权威 Preview 应产出本回合实时 z_luck"
+        );
+    }
+
+    /// 同 `(turn, Advice)` 连续多帧：不重复推进 `luck_tracker`，但同步刷新 `pending_decision`
+    #[test]
+    fn same_turn_advice_refreshes_pending_decision_without_double_observing() {
+        let data_root = data_dir();
+        ensure_data(&data_root).expect("静态数据");
+        let engine_cfg = umaai::Config::load_with_overlay_file(&data_root, ".").expect("engine");
+        let data = Arc::new(MatsuriData::load(&data_root).expect("data"));
+        let config = MatsuriConfig::load_with_overlay_file(&data_root, ".").expect("config");
+        let mut session = OnlineSession::new(&engine_cfg, data, config, TrainerKind::Hand, false)
+            .expect("session");
+        let mut game = matsuri_core::testing::sample_game();
+        game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        let actions = vec![
+            Action::AssignAdvice(matsuri_core::game::advice::AdviceAssignment([
+                0, 1, 2, 3, 4,
+            ])),
+            Action::AssignAdvice(matsuri_core::game::advice::AdviceAssignment([
+                4, 3, 2, 1, 0,
+            ])),
+        ];
+
+        let mk_frame = |turn: i32, digest: u64| {
+            let mut f = ParsedFrame {
+                status: umaai::BaseStatus::default(),
+                festa: matsuri_core::game::festa::FestaState::default(),
+                training: std::collections::BTreeMap::new(),
+                digest,
+                chara_effects: Vec::new(),
+                story_id: None,
+                proper_ground: Vec::new(),
+                proper_distance: Vec::new(),
+            };
+            f.status.turn = turn;
+            f
+        };
+        let mk_summary = |chosen: usize, score: f64| SearchSummary {
+            candidates: vec![
+                matsuri_core::SearchCandidate {
+                    index: 0,
+                    description: "a0".to_string(),
+                    score,
+                    stdev: 1200.0,
+                    n: 64,
+                    five: [0.0; 5],
+                    pt: 0.0,
+                    official_score: score,
+                    official_stdev: 1200.0,
+                    career_failed_rate: 0.0,
+                },
+                matsuri_core::SearchCandidate {
+                    index: 1,
+                    description: "a1".to_string(),
+                    score: score + 100.0,
+                    stdev: 1200.0,
+                    n: 64,
+                    five: [0.0; 5],
+                    pt: 0.0,
+                    official_score: score + 100.0,
+                    official_stdev: 1200.0,
+                    career_failed_rate: 0.0,
+                },
+            ],
+            chosen,
+            hand_index: 0,
+            chosen_unbiased_official_score: Some(score),
+            baseline: score,
+            baseline_stdev: 1200.0,
+            expected_score: score,
+            expected_rank: String::new(),
+            darc: None,
+        };
+
+        let f1 = mk_frame(47, 1);
+        let s1 = mk_summary(0, 82_000.0);
+        let snap1 = session
+            .step_luck_p90(&game, &f1, DecisionSurface::Advice, &actions, Some(&s1))
+            .expect("first advice frame");
+        assert_eq!(
+            session.pending_decision.as_ref().map(|p| p.chosen_index()),
+            Some(0)
+        );
+
+        let f2 = mk_frame(47, 2);
+        let s2 = mk_summary(1, 82_300.0);
+        let snap2 = session
+            .step_luck_p90(&game, &f2, DecisionSurface::Advice, &actions, Some(&s2))
+            .expect("second advice frame");
+        assert_eq!(snap2, snap1, "同 (turn, Advice) 重复帧不应重复推进运气快照");
+        assert_eq!(
+            session.pending_decision.as_ref().map(|p| p.chosen_index()),
+            Some(1),
+            "pending_decision 必须刷新到最新帧的推荐方案"
         );
     }
 }

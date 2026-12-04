@@ -148,18 +148,18 @@ pub fn decision_seed(master: u64, game: &MatsuriGame, route: Route) -> Result<u6
 
 /// 在线教诲搜索的根阶段（只按剧本窗口表定档）
 ///
-/// 教诲时机由 `plan.advice_window` 决定：T2 / T11 / T35 / T59 在训练前（`Begin`），
-/// T23 / T47 在発表会结算后（`End`），与离线 `begin_tail` / `settle_advice_window`
-/// 同源；融合窗口判定复用 `MatsuriGame::is_fusion_window`。
+/// 教诲时机由 `plan.advice_window` 决定：仅 T2（窗口 0，首次授予）在训练前（`Begin`），
+/// 其余窗口 T11 / T23 / T35 / T47 / T59（窗口 1–5，含合宿前改派与発表会后融合）均在
+/// 当回合训练之后（`End`），与离线 `begin_tail` / `settle_advice_window` 同源。
 ///
 /// 不看帧 `isAfterTraining`：该字段在真机会「粘」在后续帧上（6311 T7 两帧皆 `true`，
-/// 6312 T2 为 `true` 而 6314 T2 为 `false`），把融合窗口判成 `Begin` 会让 rollout
-/// 在本回合 `End` 重复融合，整批失败。
+/// 6312 T2 为 `true` 而 6314 T2 为 `false`），把训练后窗口判成 `Begin` 会让 rollout
+/// 把已打完的当回合训练再多模拟一回合（并在融合窗口触发重复融合）。
 #[must_use]
 pub fn advice_stage(game: &MatsuriGame) -> Stage {
     match game.plan.advice_window {
-        Some(window) if game.is_fusion_window(window) => Stage::End,
-        _ => Stage::Begin,
+        Some(0) | None => Stage::Begin,
+        Some(_) => Stage::End,
     }
 }
 
@@ -557,17 +557,17 @@ mod tests {
         ));
     }
 
-    /// 教诲根阶段按窗口表：0/1/3/5 → Begin，2/4 → End（不读帧字段）
+    /// 教诲根阶段按窗口表：仅 0（T2）→ Begin，1/2/3/4/5（T11/23/35/47/59）→ End（不读帧字段）
     #[test]
     fn advice_stage_follows_window_table() {
         let mut game = sample_game();
         for (window, expected) in [
             (0, Stage::Begin),
-            (1, Stage::Begin),
+            (1, Stage::End),
             (2, Stage::End),
-            (3, Stage::Begin),
+            (3, Stage::End),
             (4, Stage::End),
-            (5, Stage::Begin),
+            (5, Stage::End),
         ] {
             game.plan.advice_window = Some(window);
             assert_eq!(advice_stage(&game), expected, "教诲窗口 {window}");

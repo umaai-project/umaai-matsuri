@@ -172,8 +172,8 @@ impl MatsuriGame {
     /// 教诲窗口（`End` 阶段、剧本结算之后）：融合（配置预设）→ 分配（交给 Trainer）
     ///
     /// 窗口表 = turn 2 / 11 / 23 / 35 / 47 / 59；真机时机：
-    /// - `0/1/3/5`（T2 / T11 / T35 / T59）在训练前，由 `stage.rs::begin_tail` 处理；
-    /// - 只有 `2/4`（T23 / T47，発表会结算后）留在 `End`。
+    /// - 仅 `0`（T2 首次授予）在训练前，由 `stage.rs::begin_tail` 处理；
+    /// - `1/3/5`（T11 / T35 / T59 合宿前改派）与 `2/4`（T23 / T47 発表会后融合）均在 `End`。
     pub(crate) fn settle_advice_window<T: Trainer<Self>>(
         &mut self,
         trainer: &T,
@@ -182,20 +182,22 @@ impl MatsuriGame {
         let Some(window) = self.plan.advice_window else {
             return Ok(());
         };
-        if !matches!(window, 2 | 4) {
+        if window == 0 {
             return Ok(());
         }
-        // 先融合（turn 23 / 47），再让 Trainer 选 5 槽分配；其他窗口只做分配
+        // 融合窗口（turn 23 / 47）先补融合，再让 Trainer 选 5 槽分配；改派窗口（11 / 35 / 59）只做分配
         // 在线帧内已融合的部分以帧为准，这里只补当前档预设尚未生效的目标
-        let outcome = self.apply_window_fusion(window)?;
-        for (preset, actual, target) in &outcome.substituted {
-            diag!(
-                "【教诲】T{} 融合对账：预设 {}→{} 已被实机抢先融合，改由 {} 承接",
-                self.turn(),
-                preset,
-                target,
-                actual
-            );
+        if self.is_fusion_window(window) {
+            let outcome = self.apply_window_fusion(window)?;
+            for (preset, actual, target) in &outcome.substituted {
+                diag!(
+                    "【教诲】T{} 融合对账：预设 {}→{} 已被实机抢先融合，改由 {} 承接",
+                    self.turn(),
+                    preset,
+                    target,
+                    actual
+                );
+            }
         }
         self.decide_advice_assignment(trainer, decision)
     }
