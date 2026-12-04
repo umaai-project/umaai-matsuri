@@ -7,10 +7,12 @@
 //!
 //! 分配：每窗口把 120 个全排列交给 `Trainer` 择优；默认行为 = 顺序分配、融合就地、401+801 硬约束。
 
+use std::sync::OnceLock;
+
 use anyhow::{Result, bail};
 use umasim::game::Game;
 
-use crate::data::{AdviceEffect, FusionEffectKind};
+use crate::data::{AdviceEffect, FusionEffectKind, MatsuriData};
 use crate::deck_config::FusionPair;
 use crate::diag;
 use crate::game::MatsuriGame;
@@ -56,7 +58,116 @@ pub(crate) struct AdviceSlotEffect {
     pub keiko_hint_level: i32,
 }
 
+/// 预计算的教诲与融合效果查表（建局一次算定，热路径 O(1) 直取）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AdviceLut {
+    /// 单教诲效果：`[advice_idx 0..10][level_idx 0..10]`（对应 id 101..=1001）
+    base: [[AdviceSlotEffect; 10]; 10],
+    /// 融合组合效果：`[fused_idx 0..5][base_idx 0..5][level_idx 0..10]`（fused 601..=1001, base 101..=501）
+    fused: [[[AdviceSlotEffect; 10]; 5]; 5],
+}
+
+impl AdviceLut {
+    pub(crate) fn from_data(data: &MatsuriData) -> Self {
+        let mut base = [[AdviceSlotEffect::default(); 10]; 10];
+        for advice in &data.advices {
+            if let Some(idx) = advice_id_index(advice.id) {
+                for level in 1..=10 {
+                    let mut eff = AdviceSlotEffect::default();
+                    apply_advice(&mut eff, &advice.effect, level);
+                    base[idx][level - 1] = eff;
+                }
+            }
+        }
+        let mut fusion_only = [AdviceSlotEffect::default(); 5];
+        for fusion in &data.fusion {
+            if let Some(idx) = base_advice_index(fusion.advice_id) {
+                let mut eff = AdviceSlotEffect::default();
+                apply_fusion(&mut eff, &fusion.effect);
+                fusion_only[idx] = eff;
+            }
+        }
+        let mut fused = [[[AdviceSlotEffect::default(); 10]; 5]; 5];
+        for fi in 0..5 {
+            for bi in 0..5 {
+                for li in 0..10 {
+                    let mut eff = base[fi + 5][li];
+                    eff.add_assign(&fusion_only[bi]);
+                    fused[fi][bi][li] = eff;
+                }
+            }
+        }
+        Self { base, fused }
+    }
+}
+
+#[inline]
+fn advice_id_index(id: i32) -> Option<usize> {
+    if id >= 101 && id <= 1001 && (id - 101) % 100 == 0 {
+        Some(((id - 101) / 100) as usize)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn base_advice_index(id: i32) -> Option<usize> {
+    if id >= 101 && id <= 501 && (id - 101) % 100 == 0 {
+        Some(((id - 101) / 100) as usize)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn fused_advice_index(id: i32) -> Option<usize> {
+    if id >= 601 && id <= 1001 && (id - 601) % 100 == 0 {
+        Some(((id - 601) / 100) as usize)
+    } else {
+        None
+    }
+}
+
+fn all_perms_120() -> &'static [AdviceAssignment; 120] {
+    static PERMS: OnceLock<[AdviceAssignment; 120]> = OnceLock::new();
+    PERMS.get_or_init(|| {
+        let mut raw = Vec::with_capacity(120);
+        let mut order = [0usize, 1, 2, 3, 4];
+        permute(&mut order, 0, &mut raw);
+        let mut arr = [AdviceAssignment([0; 5]); 120];
+        arr.copy_from_slice(&raw);
+        arr
+    })
+}
+
 impl AdviceSlotEffect {
+    /// 按参与人数缩放叠加（与调用 `count` 次 `add_assign` 逐位一致）
+    #[inline]
+    fn add_scaled(&mut self, other: &Self, count: i32) {
+        self.relationship_gain = self.relationship_gain.max(other.relationship_gain);
+        self.deyilv += other.deyilv * count;
+        self.hint_rate += other.hint_rate * count;
+        self.non_friend_training_effect += other.non_friend_training_effect * count;
+        self.support_assist |= other.support_assist;
+        self.keiko_vital_cost_drop += other.keiko_vital_cost_drop * count;
+        self.main_gain += other.main_gain * count;
+        self.status_limit += other.status_limit * count;
+        self.kensan_rate += other.kensan_rate * count;
+        self.cooperate_friendship += other.cooperate_friendship * count;
+        self.cooperate_split = self.cooperate_split.max(other.cooperate_split);
+        self.fail_vital_threshold = match (self.fail_vital_threshold, other.fail_vital_threshold) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (None, b) => b,
+            (a, None) => a,
+        };
+        self.keiko_training_effect += other.keiko_training_effect * count;
+        self.dual_sub_gain += other.dual_sub_gain * count;
+        self.keiko_main_bonus += other.keiko_main_bonus * count;
+        self.camp_extra_person = self.camp_extra_person.max(other.camp_extra_person);
+        self.keiko_friendship += other.keiko_friendship * count;
+        self.keiko_hint_level += other.keiko_hint_level * count;
+    }
+
     /// 叠加另一槽的效果（参与人数加权时逐参与者累加）
     fn add_assign(&mut self, other: &Self) {
         self.relationship_gain = self.relationship_gain.max(other.relationship_gain);
@@ -244,7 +355,28 @@ fn unfused_act_of(game: &MatsuriGame, base: i32) -> Option<usize> {
 }
 
 impl MatsuriGame {
+    /// 某演目槽位的聚合效果引用（热路径零拷贝直取预计算表；特殊 id 回退 `None`）
+    #[inline]
+    pub(crate) fn advice_slot_effect_ref(&self, act: usize) -> Option<&AdviceSlotEffect> {
+        if !self.advice.acquired || act >= 5 {
+            return None;
+        }
+        let level = self.acts.level[act].clamp(1, 10) as usize;
+        let base = self.advice.slots[act];
+        let fused = self.advice.fused[act];
+        if fused != 0 {
+            let (fi, bi) = (fused_advice_index(fused)?, base_advice_index(base)?);
+            Some(&self.advice_lut.fused[fi][bi][level - 1])
+        } else if base != 0 {
+            let idx = advice_id_index(base)?;
+            Some(&self.advice_lut.base[idx][level - 1])
+        } else {
+            None
+        }
+    }
+
     /// 某演目槽位的聚合效果（已按绑定演目 Lv 取级；未融合时 = 基础教诲效果）
+    #[inline]
     pub(crate) fn advice_slot_effect(&self, act: usize) -> AdviceSlotEffect {
         if act >= 5 {
             return AdviceSlotEffect::default();
@@ -256,15 +388,19 @@ impl MatsuriGame {
     /// 任意槽位（`source` = 第几号槽）在指定「绑定演目 Lv」下的聚合效果
     ///
     /// 教诲分配估值用：槽内容与槽目前落在哪个演目无关，只看 `slots/fused` 与目标 Lv。
+    #[inline]
     pub(crate) fn advice_effect_of(&self, source: usize, level: usize) -> AdviceSlotEffect {
-        let mut out = AdviceSlotEffect::default();
         if !self.advice.acquired || source >= 5 {
-            return out;
+            return AdviceSlotEffect::default();
         }
         let level = level.clamp(1, 10);
         let base = self.advice.slots[source];
         let fused = self.advice.fused[source];
         if fused != 0 {
+            if let (Some(fi), Some(bi)) = (fused_advice_index(fused), base_advice_index(base)) {
+                return self.advice_lut.fused[fi][bi][level - 1];
+            }
+            let mut out = AdviceSlotEffect::default();
             if let Some(advice) = self.data.advices.iter().find(|advice| advice.id == fused) {
                 apply_advice(&mut out, &advice.effect, level);
             }
@@ -276,12 +412,19 @@ impl MatsuriGame {
             {
                 apply_fusion(&mut out, &fusion.effect);
             }
-        } else if base != 0
-            && let Some(advice) = self.data.advices.iter().find(|advice| advice.id == base)
-        {
-            apply_advice(&mut out, &advice.effect, level);
+            return out;
         }
-        out
+        if base != 0 {
+            if let Some(idx) = advice_id_index(base) {
+                return self.advice_lut.base[idx][level - 1];
+            }
+            let mut out = AdviceSlotEffect::default();
+            if let Some(advice) = self.data.advices.iter().find(|advice| advice.id == base) {
+                apply_advice(&mut out, &advice.effect, level);
+            }
+            return out;
+        }
+        AdviceSlotEffect::default()
     }
 
     /// 一次训练参与者的教诲聚合（遍历该训练位占位；按担当归集）
@@ -290,6 +433,18 @@ impl MatsuriGame {
         let Some(slot) = self.base.distribution.get(train) else {
             return out;
         };
+        if !self.advice.acquired {
+            for &index in slot {
+                if index >= 0
+                    && let Some(person) = self.persons.get(index as usize)
+                    && person.act.is_some()
+                {
+                    out.participant_count += 1;
+                }
+            }
+            return out;
+        }
+        let mut counts = [0i32; 5];
         for &index in slot {
             if index < 0 {
                 continue;
@@ -300,10 +455,52 @@ impl MatsuriGame {
             let Some(act) = person.act else {
                 continue;
             };
-            let effect = self.advice_slot_effect(act);
-            out.effect.add_assign(&effect);
-            out.relationship_gain = out.relationship_gain.max(effect.relationship_gain);
+            if act < 5 {
+                counts[act] += 1;
+            }
             out.participant_count += 1;
+        }
+        for (act, &count) in counts.iter().enumerate() {
+            if count > 0 {
+                if let Some(effect) = self.advice_slot_effect_ref(act) {
+                    out.effect.add_scaled(effect, count);
+                    out.relationship_gain = out.relationship_gain.max(effect.relationship_gain);
+                } else {
+                    let effect = self.advice_slot_effect(act);
+                    out.effect.add_scaled(&effect, count);
+                    out.relationship_gain = out.relationship_gain.max(effect.relationship_gain);
+                }
+            }
+        }
+        out
+    }
+
+    /// 用已统计的各演目参与人数聚合教诲（供单遍扫描复用）
+    #[inline]
+    pub(crate) fn aggregate_participant_advice(
+        &self,
+        counts: &[i32; 5],
+        participant_count: i32,
+    ) -> ParticipantAdvice {
+        let mut out = ParticipantAdvice {
+            effect: AdviceSlotEffect::default(),
+            relationship_gain: 0,
+            participant_count,
+        };
+        if !self.advice.acquired {
+            return out;
+        }
+        for (act, &count) in counts.iter().enumerate() {
+            if count > 0 {
+                if let Some(effect) = self.advice_slot_effect_ref(act) {
+                    out.effect.add_scaled(effect, count);
+                    out.relationship_gain = out.relationship_gain.max(effect.relationship_gain);
+                } else {
+                    let effect = self.advice_slot_effect(act);
+                    out.effect.add_scaled(&effect, count);
+                    out.relationship_gain = out.relationship_gain.max(effect.relationship_gain);
+                }
+            }
         }
         out
     }
@@ -547,16 +744,75 @@ impl MatsuriGame {
     /// 无 801 的窗口（T2/T11/T23/T35）仍为 120；T47/T59 有 801 时，
     /// 120 个原始排列会折叠为 5! / 5 = 24 个有效布局。去重后再交给剪枝 / 搜索。
     pub(crate) fn assignment_candidates(&self) -> Vec<AdviceAssignment> {
-        let mut raw = Vec::with_capacity(120);
-        let mut order = [0usize, 1, 2, 3, 4];
-        permute(&mut order, 0, &mut raw);
-        // 801 目标演目与本候选无关，整轮只算一次
+        let perms = all_perms_120();
+        let fused = self.advice.fused;
+        let Some(slot_801) = (0..5).find(|&slot| fused[slot] == 801) else {
+            // 无 801 硬约束时 120 个排列全部有效且互异，直接拷贝静态表
+            let all_distinct = (0..5).all(|i| {
+                ((i + 1)..5).all(|j| {
+                    !(self.advice.slots[i] == self.advice.slots[j] && fused[i] == fused[j])
+                })
+            });
+            if all_distinct {
+                return perms.to_vec();
+            }
+            let mut seen = [false; 625];
+            let mut out = Vec::with_capacity(120);
+            for &assign in perms {
+                if let Some(eff) = self.effective_assignment(assign, None) {
+                    let key = usize::from(eff.0[0]) * 125
+                        + usize::from(eff.0[1]) * 25
+                        + usize::from(eff.0[2]) * 5
+                        + usize::from(eff.0[3]);
+                    if !seen[key] {
+                        seen[key] = true;
+                        out.push(eff);
+                    }
+                }
+            }
+            return out;
+        };
         let target = self.advice_constraint_target();
-        let mut seen = std::collections::HashSet::with_capacity(raw.len());
-        raw.into_iter()
-            .filter_map(|assign| self.effective_assignment(assign, target))
-            .filter(|assign| seen.insert(assign.0))
-            .collect()
+        let all_distinct = (0..5).all(|i| {
+            ((i + 1)..5).all(|j| {
+                !(self.advice.slots[i] == self.advice.slots[j] && fused[i] == fused[j])
+            })
+        });
+        let mut seen = [false; 625];
+        let mut out = Vec::with_capacity(24);
+        if all_distinct {
+            for &assign in perms {
+                let mut eff = assign.0;
+                if let Some(t) = target
+                    && usize::from(eff[t]) != slot_801
+                    && let Some(pos) = (0..5).find(|&act| usize::from(eff[act]) == slot_801)
+                {
+                    eff.swap(t, pos);
+                }
+                let key = usize::from(eff[0]) * 125
+                    + usize::from(eff[1]) * 25
+                    + usize::from(eff[2]) * 5
+                    + usize::from(eff[3]);
+                if !seen[key] {
+                    seen[key] = true;
+                    out.push(AdviceAssignment(eff));
+                }
+            }
+            return out;
+        }
+        for &assign in perms {
+            if let Some(eff) = self.effective_assignment(assign, target) {
+                let key = usize::from(eff.0[0]) * 125
+                    + usize::from(eff.0[1]) * 25
+                    + usize::from(eff.0[2]) * 5
+                    + usize::from(eff.0[3]);
+                if !seen[key] {
+                    seen[key] = true;
+                    out.push(eff);
+                }
+            }
+        }
+        out
     }
 
     /// 原始排列应用一次分配（含硬约束）后的有效排列：`有效[act] = 源槽下标`
@@ -677,7 +933,9 @@ impl MatsuriGame {
         let Some(act) = self.kensan_act() else {
             return;
         };
-        let rate = self.advice_slot_effect(act).kensan_rate;
+        let rate = self
+            .advice_slot_effect_ref(act)
+            .map_or_else(|| self.advice_slot_effect(act).kensan_rate, |e| e.kensan_rate);
         if rate > 0 {
             self.kensan_pending = rng.random_bool(rate as f64 / 100.0);
             // 只记掷中（未中是每回合例行判定，记了反而埋没关键变化）

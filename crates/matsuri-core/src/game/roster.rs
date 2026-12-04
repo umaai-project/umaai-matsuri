@@ -8,6 +8,7 @@
 //! （同 chara 只能是 distribution 里的分身占位）。
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use anyhow::{Result, anyhow, bail, ensure};
 use umaai_core::Data;
@@ -116,12 +117,12 @@ pub(crate) fn balance_guest_act(
         .unwrap_or(0)
 }
 
-/// 随机非 link 马娘取人（离线口径）：从 `chara_id` 1001 起按序取第一个满足条件者
-fn pick_guest_chara(
-    used: &HashSet<u32>,
-    trained_chara: u32,
-    link_chars: &HashSet<u32>,
-) -> Result<u32> {
+/// 全局缓存的有序去重马娘 `chara_id` 池（仅构造一次）
+fn all_uma_charas() -> Result<&'static [u32]> {
+    static POOL: OnceLock<Vec<u32>> = OnceLock::new();
+    if let Some(pool) = POOL.get() {
+        return Ok(pool);
+    }
     let data = Data::get()?;
     let mut pool: Vec<u32> = data
         .uma
@@ -131,7 +132,19 @@ fn pick_guest_chara(
         .collect();
     pool.sort_unstable();
     pool.dedup();
-    pool.into_iter()
+    let _ = POOL.set(pool);
+    Ok(POOL.get().map_or(&[], Vec::as_slice))
+}
+
+/// 随机非 link 马娘取人（离线口径）：从 `chara_id` 1001 起按序取第一个满足条件者
+fn pick_guest_chara(
+    used: &HashSet<u32>,
+    trained_chara: u32,
+    link_chars: &HashSet<u32>,
+) -> Result<u32> {
+    all_uma_charas()?
+        .iter()
+        .copied()
         .find(|chara| {
             *chara != trained_chara && !link_chars.contains(chara) && !used.contains(chara)
         })
@@ -219,6 +232,7 @@ impl MatsuriGame {
         }
         // ⑥ 落盘（按加入顺序重编 person_index）
         self.persons.clear();
+        self.friend_idx = None;
         for person in persons {
             self.add_person(person);
         }
