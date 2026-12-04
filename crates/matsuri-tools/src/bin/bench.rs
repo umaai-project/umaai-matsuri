@@ -632,7 +632,6 @@ fn cmd_baseline(env: &Env, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-
 /// 统计 `bench game` 搜索模式下各决策面（Train / Advice / Event）的计划 rollout 数与决策次数
 struct SearchRolloutCounter {
     inner: MatsuriSearchTrainer,

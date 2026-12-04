@@ -103,7 +103,7 @@ impl AdviceLut {
 
 #[inline]
 fn advice_id_index(id: i32) -> Option<usize> {
-    if id >= 101 && id <= 1001 && (id - 101) % 100 == 0 {
+    if (101..=1001).contains(&id) && (id - 101) % 100 == 0 {
         Some(((id - 101) / 100) as usize)
     } else {
         None
@@ -112,7 +112,7 @@ fn advice_id_index(id: i32) -> Option<usize> {
 
 #[inline]
 fn base_advice_index(id: i32) -> Option<usize> {
-    if id >= 101 && id <= 501 && (id - 101) % 100 == 0 {
+    if (101..=501).contains(&id) && (id - 101) % 100 == 0 {
         Some(((id - 101) / 100) as usize)
     } else {
         None
@@ -121,7 +121,7 @@ fn base_advice_index(id: i32) -> Option<usize> {
 
 #[inline]
 fn fused_advice_index(id: i32) -> Option<usize> {
-    if id >= 601 && id <= 1001 && (id - 601) % 100 == 0 {
+    if (601..=1001).contains(&id) && (id - 601) % 100 == 0 {
         Some(((id - 601) / 100) as usize)
     } else {
         None
@@ -790,9 +790,8 @@ impl MatsuriGame {
         };
         let target = self.advice_constraint_target();
         let all_distinct = (0..5).all(|i| {
-            ((i + 1)..5).all(|j| {
-                !(self.advice.slots[i] == self.advice.slots[j] && fused[i] == fused[j])
-            })
+            ((i + 1)..5)
+                .all(|j| !(self.advice.slots[i] == self.advice.slots[j] && fused[i] == fused[j]))
         });
         let mut seen = [false; 625];
         let mut out = Vec::with_capacity(24);
@@ -949,9 +948,10 @@ impl MatsuriGame {
         let Some(act) = self.kensan_act() else {
             return;
         };
-        let rate = self
-            .advice_slot_effect_ref(act)
-            .map_or_else(|| self.advice_slot_effect(act).kensan_rate, |e| e.kensan_rate);
+        let rate = self.advice_slot_effect_ref(act).map_or_else(
+            || self.advice_slot_effect(act).kensan_rate,
+            |e| e.kensan_rate,
+        );
         if rate > 0 {
             self.kensan_pending = rng.random_bool(rate as f64 / 100.0);
             // 只记掷中（未中是每回合例行判定，记了反而埋没关键变化）

@@ -1377,7 +1377,10 @@ impl MatsuriSearchTrainer {
         rng: &mut StdRng,
         darc_ctx: Option<(DecisionSurface, &[usize], usize)>,
         rollout: F,
-    ) -> Result<(SearchOutput<Action, MatsuriTerminalStats>, Option<DarcDecision>)>
+    ) -> Result<(
+        SearchOutput<Action, MatsuriTerminalStats>,
+        Option<DarcDecision>,
+    )>
     where
         F: Fn(&MatsuriGame, &Action, u64) -> Result<RolloutOutcome<MatsuriTerminal>> + Sync,
     {
@@ -1518,8 +1521,7 @@ impl MatsuriSearchTrainer {
                     career_failed_rate,
                     missed_great_success: false,
                 };
-                let (z_luck, sigma_rem) =
-                    self.preview_luck(external_peek.as_ref(), preview_input);
+                let (z_luck, sigma_rem) = self.preview_luck(external_peek.as_ref(), preview_input);
                 let gate = self.build_gate(game);
                 let lambda = darc::effective_lambda(&self.scope.darc, z_luck, gate);
                 frozen_darc = Some(FrozenDarcContext {
@@ -1602,10 +1604,7 @@ impl MatsuriSearchTrainer {
                 gate: self.build_gate(game),
             });
             let engine_sub = best_action_idx;
-            let leader_local = alive
-                .iter()
-                .position(|&idx| idx == engine_sub)
-                .unwrap_or(0);
+            let leader_local = alive.iter().position(|&idx| idx == engine_sub).unwrap_or(0);
             let alive_rows: Vec<Vec<Option<f64>>> = alive
                 .iter()
                 .map(|&idx| ordered_scores[idx].clone())
@@ -1721,7 +1720,10 @@ impl MatsuriSearchTrainer {
         game: &MatsuriGame,
         actions: &[Action],
         rng: &mut StdRng,
-    ) -> Result<(SearchOutput<Action, MatsuriTerminalStats>, Option<SearchProbe>)> {
+    ) -> Result<(
+        SearchOutput<Action, MatsuriTerminalStats>,
+        Option<SearchProbe>,
+    )> {
         let out = match self.scope.scheme {
             SearchSchemeKind::Race => self.run_race_search(game, actions, rng, |g, a, seed| {
                 self.search
@@ -3738,7 +3740,13 @@ mod tests {
         assert_eq!(race_z_threshold(1024), 2.75);
 
         let a = vec![Some(100.0), Some(110.0), None, Some(120.0), Some(130.0)];
-        let b = vec![Some(90.0), Some(102.0), Some(99.0), Some(108.0), Some(120.0)];
+        let b = vec![
+            Some(90.0),
+            Some(102.0),
+            Some(99.0),
+            Some(108.0),
+            Some(120.0),
+        ];
         // 有效配对差: [10, 8, 12, 10], mean = 10.0, var = (0 + 4 + 4 + 0)/3 = 8/3, se = sqrt(8/12) = sqrt(2/3)
         let (n, mean, se) = race_paired_diff(&a, &b);
         assert_eq!(n, 4);
@@ -3791,7 +3799,10 @@ mod tests {
         assert_eq!(summary.chosen, c1);
         assert_eq!(summary.candidates.len(), actions.len());
         assert!(
-            summary.candidates.iter().any(|c| c.index == summary.hand_index),
+            summary
+                .candidates
+                .iter()
+                .any(|c| c.index == summary.hand_index),
             "hand_index 必须可在 candidates 中解析"
         );
         for c in &summary.candidates {
@@ -3800,7 +3811,9 @@ mod tests {
             assert!(c.official_score.is_finite() && c.official_score > 0.0);
         }
 
-        let ordered = t1.last_ordered().expect("开启 record_ordered_rollouts 应填充 OrderedRollouts");
+        let ordered = t1
+            .last_ordered()
+            .expect("开启 record_ordered_rollouts 应填充 OrderedRollouts");
         assert_eq!(ordered.per_candidate.len(), actions.len());
         for (i, row) in ordered.per_candidate.iter().enumerate() {
             assert_eq!(row.len(), summary.candidates[i].n as usize);
@@ -3867,8 +3880,8 @@ mod tests {
         let mut cfg = advice_game.config.clone();
         cfg.search.scheme = SearchSchemeKind::Race;
         cfg.search.search_n = 16;
-        let trainer =
-            MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(16)).expect("race");
+        let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(16))
+            .expect("race");
         let mut rng = StdRng::seed_from_u64(8803);
         let mut probe = StdRng::seed_from_u64(8803);
         let chosen = trainer
@@ -3879,7 +3892,12 @@ mod tests {
         let summary = trainer.last_search().expect("advice summary");
         assert_eq!(summary.chosen, chosen);
         assert_eq!(summary.candidates.len(), ADVICE_COARSE_TOPK);
-        assert!(summary.candidates.iter().any(|c| c.index == summary.hand_index));
+        assert!(
+            summary
+                .candidates
+                .iter()
+                .any(|c| c.index == summary.hand_index)
+        );
 
         // Event 决策面
         let mut event_game = crate::testing::sample_game();
@@ -3917,9 +3935,13 @@ mod tests {
         let ev_summary = trainer.last_search().expect("event summary");
         assert_eq!(ev_summary.chosen, ev_chosen);
         assert_eq!(ev_summary.candidates.len(), 2);
-        assert!(ev_summary.candidates.iter().any(|c| c.index == ev_summary.hand_index));
+        assert!(
+            ev_summary
+                .candidates
+                .iter()
+                .any(|c| c.index == ev_summary.hand_index)
+        );
     }
-
 
     /// `Race + D-ARC` 当 `lambda == 0` 时与纯均值 `Race`（`radical=0`）逐位一致
     #[test]
@@ -3950,14 +3972,22 @@ mod tests {
         cfg_darc.search.search_n = 128;
         cfg_darc.search.darc.enabled = true;
         cfg_darc.search.darc.lambda_max = 0.0;
-        let t_darc = MatsuriSearchTrainer::new(cfg_darc, SearchConfig::default().with_search_n(128))
-            .expect("t_darc");
+        let t_darc =
+            MatsuriSearchTrainer::new(cfg_darc, SearchConfig::default().with_search_n(128))
+                .expect("t_darc");
 
         let mut rng_m = StdRng::seed_from_u64(8901);
         let mut rng_d = StdRng::seed_from_u64(8901);
-        let cm = t_mean.select_action(&game, &actions, &mut rng_m).expect("mean race");
-        let cd = t_darc.select_action(&game, &actions, &mut rng_d).expect("darc0 race");
-        assert_eq!(cm, cd, "lambda == 0 的 Race + D-ARC 必须与纯均值 Race 逐位一致");
+        let cm = t_mean
+            .select_action(&game, &actions, &mut rng_m)
+            .expect("mean race");
+        let cd = t_darc
+            .select_action(&game, &actions, &mut rng_d)
+            .expect("darc0 race");
+        assert_eq!(
+            cm, cd,
+            "lambda == 0 的 Race + D-ARC 必须与纯均值 Race 逐位一致"
+        );
         assert_eq!(rng_m.next_u64(), rng_d.next_u64());
         let trace = t_darc
             .last_search()
@@ -3986,10 +4016,9 @@ mod tests {
         cfg.search.darc.enabled = true;
         cfg.search.darc.lambda_max = 0.50;
         cfg.search.darc.delta_ratio = 0.50;
-        let trainer =
-            MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(256))
-                .expect("race darc")
-                .with_unbiased_eval_n(0);
+        let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(256))
+            .expect("race darc")
+            .with_unbiased_eval_n(0);
         trainer.set_external_luck(Some(ExternalLuck::Resolved {
             z_luck: Some(2.5),
             sigma_rem: Some(2000.0),
@@ -4042,7 +4071,10 @@ mod tests {
             256,
             "高右尾候选 1 应受 D-ARC 保护不被均值淘汰，与候选 0 同 n 存活至终局"
         );
-        assert_eq!(decision.picked, 1, "终局同 n 存活集 D-ARC 裁决应翻选高右尾候选 1");
+        assert_eq!(
+            decision.picked, 1,
+            "终局同 n 存活集 D-ARC 裁决应翻选高右尾候选 1"
+        );
         assert_eq!(out.best_action_idx, 1);
         assert!(trace.flipped, "DarcTrace 应记录相对均值头名的翻转");
         assert_eq!(trace.engine_pick, 0);

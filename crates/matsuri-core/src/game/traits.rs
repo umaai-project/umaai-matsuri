@@ -728,7 +728,11 @@ impl MatsuriGame {
                     }
                 }
                 // 羁绊与灵感估值聚合（与 value.rs::training_friendship 逐位一致）
-                let factor = if person.base.friendship < 80 { 1.5 } else { 0.5 };
+                let factor = if person.base.friendship < 80 {
+                    1.5
+                } else {
+                    0.5
+                };
                 let base_gain = match pt {
                     PersonType::Yayoi | PersonType::Reporter => 5,
                     _ => match person.origin {
@@ -784,7 +788,11 @@ impl MatsuriGame {
                         kensan_hit = true;
                     }
                 }
-                let factor = if person.base.friendship < 80 { 1.5 } else { 0.5 };
+                let factor = if person.base.friendship < 80 {
+                    1.5
+                } else {
+                    0.5
+                };
                 let base_gain = match pt {
                     PersonType::Yayoi | PersonType::Reporter => 5,
                     _ => match person.origin {

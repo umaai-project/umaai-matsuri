@@ -314,7 +314,9 @@ impl<'a> Model<'a> {
 
         let uma = game.uma();
         let base_status_score = std::array::from_fn(|axis| {
-            let v = uma.five_status[axis].min(uma.five_status_limit[axis]).max(0);
+            let v = uma.five_status[axis]
+                .min(uma.five_status_limit[axis])
+                .max(0);
             f64::from(fast_status_point(v))
         });
         let max_vital = uma.max_vital.max(1);
@@ -410,7 +412,9 @@ impl<'a> Model<'a> {
             std::array::from_fn(|axis| cfg.status_weights[axis] * dyn_status[axis]);
         let vital_scale = 1.0 - dynamic.vital_decay * phase;
         let base_status_score = std::array::from_fn(|axis| {
-            let v = uma.five_status[axis].min(uma.five_status_limit[axis]).max(0);
+            let v = uma.five_status[axis]
+                .min(uma.five_status_limit[axis])
+                .max(0);
             f64::from(fast_status_point(v))
         });
         let max_vital = uma.max_vital.max(1);
@@ -1144,9 +1148,7 @@ impl<'a> Model<'a> {
                 return 0.0;
             };
             let mut total = self.weights.gauge;
-            if !self.ctx.lit[act]
-                && self.game.acts.gauge[act] + 1 >= max
-                && self.ctx.lit_count >= 1
+            if !self.ctx.lit[act] && self.game.acts.gauge[act] + 1 >= max && self.ctx.lit_count >= 1
             {
                 total -= LIT_HOARD_PENALTY;
             }
@@ -1158,13 +1160,13 @@ impl<'a> Model<'a> {
         let lit_count = self.ctx.lit_count;
         let gauge_max = self.ctx.gauge_max;
         let mut total = 0.0;
-        for act in 0..5 {
+        for (act, &is_lit) in lit.iter().enumerate() {
             let gauge_delta = acts.gauge[act] - self.game.acts.gauge[act];
             let level_delta = acts.level[act] - self.game.acts.level[act];
             if gauge_delta != 0 {
                 total += f64::from(gauge_delta) * self.weights.gauge;
                 // 多亮起囤积惩罚：本动作把某演目推满、且已有其他亮起时
-                if gauge_delta > 0 && !lit[act] && acts.gauge[act] >= gauge_max && lit_count >= 1 {
+                if gauge_delta > 0 && !is_lit && acts.gauge[act] >= gauge_max && lit_count >= 1 {
                     total -= LIT_HOARD_PENALTY;
                 }
             }

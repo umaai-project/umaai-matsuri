@@ -156,6 +156,7 @@ impl MatsuriGame {
 
     /// 卡/NPC 人头快速落位（与 `Game::distribute_person` 逐位一致；预计算不在概率 + 闭式分桶）
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn distribute_card_or_npc_fast(
         &mut self,
         person_index: usize,
@@ -174,7 +175,11 @@ impl MatsuriGame {
             PersonType::Npc => p_npc,
             _ => {
                 let r = self.absent_weight(person_index);
-                if r > 0 { r as f64 / (500 + r) as f64 } else { 0.0 }
+                if r > 0 {
+                    r as f64 / (500 + r) as f64
+                } else {
+                    0.0
+                }
             }
         };
         if absent_prob > 0.0 && rng.random_bool(absent_prob) {
@@ -299,8 +304,8 @@ impl MatsuriGame {
         }
         let mut guests_hidden = 0;
         for b in 0..4 {
-            for k in 0..lens[b] {
-                let person_index = usize::from(buckets[b][k]);
+            for &raw in &buckets[b][..lens[b]] {
+                let person_index = usize::from(raw);
                 let locked = self.persons[person_index]
                     .act
                     .is_some_and(|act| practice[act]);
@@ -418,9 +423,8 @@ impl MatsuriGame {
             self.finals_done && (crate::URA_START_TURN..=crate::MAX_TURN).contains(&self.turn);
         let camp = self.plan.camp_train(self.forced_rest);
         for (act, lit) in practice.iter().enumerate() {
-            let (cooperate_split, camp_extra_person) = self
-                .advice_slot_effect_ref(act)
-                .map_or_else(
+            let (cooperate_split, camp_extra_person) =
+                self.advice_slot_effect_ref(act).map_or_else(
                     || {
                         let e = self.advice_slot_effect(act);
                         (e.cooperate_split, e.camp_extra_person)
@@ -528,25 +532,25 @@ impl MatsuriGame {
             let Some(card_id) = self.persons[person_index].base.card_id else {
                 continue;
             };
-            let bonus = if person_index < deck_len && self.base.deck[person_index].card_id == card_id
-            {
-                if person_index < self.card_hint_prob_increase.len() {
-                    self.card_hint_prob_increase[person_index]
+            let bonus =
+                if person_index < deck_len && self.base.deck[person_index].card_id == card_id {
+                    if person_index < self.card_hint_prob_increase.len() {
+                        self.card_hint_prob_increase[person_index]
+                    } else {
+                        self.base.deck[person_index].card_value().hint_prob_increase
+                    }
                 } else {
-                    self.base.deck[person_index].card_value().hint_prob_increase
-                }
-            } else {
-                let Some(b) = self
-                    .base
-                    .deck
-                    .iter()
-                    .find(|card| card.card_id == card_id)
-                    .map(|card| card.card_value().hint_prob_increase)
-                else {
-                    continue;
+                    let Some(b) = self
+                        .base
+                        .deck
+                        .iter()
+                        .find(|card| card.card_id == card_id)
+                        .map(|card| card.card_value().hint_prob_increase)
+                    else {
+                        continue;
+                    };
+                    b
                 };
-                b
-            };
             let scenario = presentation.hint_rate
                 + self.persons[person_index].act.map_or(0, |act| {
                     self.advice_slot_effect_ref(act)
@@ -555,8 +559,7 @@ impl MatsuriGame {
             let hint_prob = (base_hint_rate * ((100 + bonus + scenario) as f64 / 100.0)).min(1.0);
             // 全亮：该人头在排练位 + 编成 5 种卡（不含友人）；不要求该演目 Lv≥4。
             // 「该演目 all_hint(Lv≥4) → 该位红点依次结算」在 after_train 判定。
-            let is_on_practice =
-                person_index < 64 && ((on_practice_mask >> person_index) & 1 != 0);
+            let is_on_practice = person_index < 64 && ((on_practice_mask >> person_index) & 1 != 0);
             let full = five_types
                 && is_on_practice
                 && self.persons[person_index].origin != PersonOrigin::Friend;

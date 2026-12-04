@@ -82,9 +82,7 @@ pub(crate) fn cached_event_data() -> Result<&'static CachedEventData> {
         story_random,
     };
     let _ = CACHE.set(built);
-    CACHE
-        .get()
-        .ok_or_else(|| anyhow!("事件缓存初始化失败"))
+    CACHE.get().ok_or_else(|| anyhow!("事件缓存初始化失败"))
 }
 
 impl MatsuriGame {
@@ -126,10 +124,7 @@ impl MatsuriGame {
         }
         // ② 抑制判定（合宿规则 + 引擎基线位掩码）
         if self.random_events_suppressed() {
-            diag!(
-                "【事件链】T{} 随机事件抑制（合宿 / 引擎禁事件回合）",
-                turn
-            );
+            diag!("【事件链】T{} 随机事件抑制（合宿 / 引擎禁事件回合）", turn);
             return vec![];
         }
         // ③ 友人出行解锁：首次点击后（BeforeUnlock）按羁绊高低取概率，命中后本回合只发生这一件
