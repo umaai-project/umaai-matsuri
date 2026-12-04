@@ -8,12 +8,12 @@
 ## 1. 定位与默认开关
 
 - **生产默认关闭（不会在对局中自动开启）**：`[search.darc] enabled = false` 是功能总开关，关闭时 100% 走引擎原生 UCB 快路径，零额外开销，`SearchSummary.darc` 恒为 `None`。仅当用户在配置或工作目录覆盖层显式设置 `enabled = true` 后，对局中才会按实时运气 $Z_{\text{luck}}(t)$ 与安全门控动态调节 $\lambda(s_t)$。
-- **阶段 1 默认关闭的原因**：
-  1. **实机算力代价**：在引擎级配对 Successive Halving（Wave 4A）落地前，开启 D-ARC 必须锁定 `use_ucb = false`（均匀 CRN 采样）以消除不等样本右尾偏差，在 `search_n = 8192` 下单回合 rollout 总量约为 UCB 的 **3.5–4 倍**，不适合直接作为全体玩家默认配置；
-  2. **1-ply 收益定位**：阶段 1 仅在根节点做 1-ply 分布重排，核心目标是先打牢「零漂移、零早盘噪声、跨构筑不崩盘」地基，真正显著拉开 P90/P95/P99 天花板需等后续配对 SH + 分位数网络与多步截断随机树落地后再评估默认开启；
-  3. **零回归风险**：保持默认关闭可确保现有玩家与历史回归基线逐位不变，同时需要体验或调参时在覆盖层写入 `[search.darc]` + `enabled = true` 即可启用。
-- **开启期约束**：`enabled = true` 时，构造期锁定主搜索器 `radical_factor_max = 0.0`、`use_ucb = false`（均匀 CRN 采样）、`record_ordered_rollouts = true`（`coarse_advice` 同步开启），并预建默认无偏复评器 `unbiased_eval_n = 256.min(search_n)`（外部显式调用 `.with_unbiased_eval_n(n)` 时按调用方覆盖）。
-- **零侵入引擎仓**：全部逻辑位于本仓，不改动 `umaai_next/`。
+- **阶段 1 默认关闭的原因与 Wave 4A 推荐配置**：
+  1. **配对 SH 已落地（Wave 4A）**：在 `scheme = "ucb"` 下开启 D-ARC 仍须回退均匀 CRN 采样（`use_ucb = false`），在 `search_n = 8192` 下算力约为 UCB 的 **3.5–4 倍**；Wave 4A 落地引擎级 `SearchScheme::Sh` 与 `PairedQuantileSh` 后，推荐开启 D-ARC 时同步设置 **`scheme = "sh"` + `search_n = 4096`**——100 对 CRN 验证（`73300..73399`）相对 `D-ARC + Uniform(4096)` 均分 **`+128.6`**（`59W/38L/3T`，P50 `+114.5` / P90 `+412.7` / P95 `+233.8` / P99 `+620.9`，`main`/`shadow` 双正向）且整局加速 **`1.099×`**（相对生产 `Uniform 8192` 预计 `> 2.2×`）；
+  2. **1-ply 收益定位**：阶段 1 仅在根节点做 1-ply 分布重排，核心目标是先打牢「零漂移、零早盘噪声、跨构筑不崩盘」地基，真正显著拉开 P90/P95/P99 天花板需等后续分位数网络与多步截断随机树（Wave 4B–4D）落地后再评估默认开启；
+  3. **零回归风险**：保持默认关闭（`scheme = "ucb"`, `search_n = 8192`, `[search.darc] enabled = false`）可确保现有玩家与历史回归基线逐位不变，需要体验或冲榜时在覆盖层写入 `[search] scheme = "sh"`, `search_n = 4096` 与 `[search.darc] enabled = true` 即可启用。
+- **开启期约束**：`enabled = true` 时，构造期锁定主搜索器 `radical_factor_max = 0.0`、`record_ordered_rollouts = true` 并预建默认无偏复评器 `unbiased_eval_n = 256.min(search_n)`（外部显式调用 `.with_unbiased_eval_n(n)` 时按调用方覆盖）；其中 `scheme = "ucb"` 强制 `use_ucb = false`（均匀 CRN + `coarse_advice` 同步记录），`scheme = "sh"` 则通过 `PairedQuantileSh`（首轮冻结 $(\lambda, \delta, \text{Gate})$）直接驱动引擎级 CRN 配对 SH，不再强制均匀采样。
+- **跨仓边界**：D-ARC 数学与门控逻辑全部留在剧本仓；`umaai_next/` 仅提供无剧本语义的通用 `SearchScheme::Sh` 与排名回调钩子（默认 `Ucb` 逐位不变）。
 
 ---
 

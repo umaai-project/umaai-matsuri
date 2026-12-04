@@ -1,7 +1,7 @@
 # 活跃待办清单（Todo）
 
 > 本文件收拢跨阶段拆解下来的**真实未完成事项**（已落地与已收口项不留存）。
-> 数值占位与待真机核对项见 [`stubs.md`](stubs.md)；Search SH 专项设计见 [`search_sh.md`](search_sh.md)。
+> 数值占位与待真机核对项见 [`stubs.md`](stubs.md)；Wave 4（4A–4D）分期执行路线与里程碑见 [`wave4_plan.md`](wave4_plan.md)（4A 已完成，4B–4D 暂缓）；Search SH 专项设计见 [`search_sh.md`](search_sh.md)。
 
 ---
 

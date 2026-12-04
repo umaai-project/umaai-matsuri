@@ -21,7 +21,7 @@ pub mod testing;
 pub mod trainer;
 mod value;
 
-pub use config::{DistilledPolicy, MatsuriConfig, Qie};
+pub use config::{DistilledPolicy, MatsuriConfig, Qie, SearchSchemeKind};
 pub use darc::{DarcConfig, DarcTrace, Gate as DarcGate};
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};
