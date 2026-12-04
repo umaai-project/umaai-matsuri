@@ -24,6 +24,20 @@ use super::{
 };
 use crate::diag;
 
+/// 单遍训练位扫描结果（供估值层复用，避免对 `distribution[train]` 重复遍历）
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TrainSlotEval {
+    pub(crate) advice: ParticipantAdvice,
+    pub(crate) buffs: umasim::game::CardTrainingEffect,
+    pub(crate) shining: usize,
+    pub(crate) person_count: usize,
+    pub(crate) gauge_add: [i32; 5],
+    pub(crate) fs_base_weighted: f64,
+    pub(crate) fs_lesson_weight: f64,
+    pub(crate) hint_count: i32,
+    pub(crate) kensan_hit: bool,
+}
+
 /// 上层训练数值（剧本来源增量；体力 / 干劲改动也在这里汇总）
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct TrainingUpper {
@@ -218,6 +232,45 @@ impl MatsuriGame {
     ) -> Result<(TrainingPreview, ParticipantAdvice, usize)> {
         let thresholds = &Data::get()?.consts.training_vital_threshold;
         self.preview_training_fast(train, keiko, thresholds)
+    }
+
+    /// 估值层融合训练预览（单遍同时返回羁绊因子、入槽增量与研鑽命中）
+    pub(crate) fn preview_training_eval(
+        &self,
+        train: usize,
+        keiko: bool,
+        thresholds: &[Vec<f32>],
+        kensan_act: Option<usize>,
+    ) -> Result<(TrainingPreview, TrainSlotEval)> {
+        if train >= 5 {
+            return Err(anyhow::anyhow!("普通训练下标越界: {train}（训练位 0–4）"));
+        }
+        let scan = self.scan_train_slot_eval(train, kensan_act);
+        let failure_rate = self.calc_training_failure_rate_with_thresholds(
+            &scan.buffs,
+            train,
+            &scan.advice,
+            thresholds,
+        )?;
+        let mut value = self.calc_training_value_fast(
+            &scan.buffs,
+            train,
+            &scan.advice,
+            keiko,
+            scan.shining > 0,
+            scan.person_count,
+        )?;
+        if self.is_fat() {
+            value.status_pt[0] = 0;
+        }
+        Ok((
+            TrainingPreview {
+                value,
+                failure_rate,
+                keiko,
+            },
+            scan,
+        ))
     }
 
     /// 热路径训练预览（零原子操作、单遍扫描训练位、直接透传 `keiko` 与阈值表）
@@ -899,9 +952,9 @@ impl MatsuriGame {
             hint_len,
             all_hint
         );
-        // 加练（非夏合宿；引擎基础局口径）
-        let extra_train_prob = Data::get()?.event_prob("extra_train")?;
-        if !self.is_xiahesu() && rng.random_bool(extra_train_prob) {
+        // 加练（非夏合宿；引擎基础局口径，走静态概率缓存）
+        let ev_cache = super::event::cached_event_data()?;
+        if !self.is_xiahesu() && rng.random_bool(ev_cache.extra_train) {
             let mut event = umasim::game::extra_training_event(train)?;
             if let Some(yayoi) = self.person_index_of_type(PersonType::Yayoi) {
                 event.person_index = Some(yayoi as i32);
@@ -935,8 +988,7 @@ impl MatsuriGame {
                     }
                 }
                 _ => {
-                    let prob = Data::get()?.event_prob("friend_click")?;
-                    if rng.random_bool(prob)
+                    if rng.random_bool(ev_cache.friend_click)
                         && let Some(event) = Data::get()?.events.friend_events.get("click")
                     {
                         self.unresolved_events.push(event.clone());
@@ -971,7 +1023,7 @@ impl MatsuriGame {
         rng: &mut impl Rng,
     ) -> Result<()> {
         let data = Data::get()?;
-        let attr_prob = data.event_prob("hint_attr")?;
+        let attr_prob = super::event::cached_event_data()?.hint_attr;
         let card_id = self.persons[person_index].card_id();
         // 每卡上限 = 5 × 技能池（`cardDB.json` 的 `skillCount`）；查不到回退引擎常量
         let max_hint = card_id

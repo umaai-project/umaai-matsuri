@@ -531,9 +531,88 @@ impl MatsuriGame {
         value
     }
 
-    /// 原地累加单张卡的训练效果（与 `CardTrainingEffect::add` 逐位一致，省去 64B 结构体拷贝）
+    /// 栈上填充合法动作（零 Vec 堆分配，与 `Game::list_actions` 逐项一致）
+    pub(crate) fn list_actions_into(&self, out: &mut [Action; 10]) -> usize {
+        if self.plan.race && !self.forced_rest {
+            out[0] = Action::Race;
+            return 1;
+        }
+        if self.forced_rest {
+            out[0] = Action::Rest;
+            return 1;
+        }
+        if self.plan.camp_train(self.forced_rest) {
+            for i in 0..5u8 {
+                out[usize::from(i)] = Action::ActTrain(i);
+            }
+            let mut len = 5;
+            out[len] = Action::Rest;
+            len += 1;
+            if self.outing_allowed() {
+                out[len] = Action::NormalOuting;
+                len += 1;
+                if self.base.can_friend_outing() {
+                    out[len] = Action::FriendOuting;
+                    len += 1;
+                }
+            }
+            if self.base.can_self_race() {
+                out[len] = Action::Race;
+                len += 1;
+            }
+            if !self.uma().flags.ill.is_empty() {
+                out[len] = Action::Clinic;
+                len += 1;
+            }
+            return len;
+        }
+        if self.plan.ura_period {
+            for i in 0..5u8 {
+                out[usize::from(i)] = Action::ActTrain(i);
+            }
+            let mut len = 5;
+            out[len] = Action::Rest;
+            len += 1;
+            out[len] = Action::NormalOuting;
+            len += 1;
+            if !self.uma().flags.ill.is_empty() {
+                out[len] = Action::Clinic;
+                len += 1;
+            }
+            return len;
+        }
+        let gauge_max = self.data.rules.act_gauge_max;
+        for train in 0..5u8 {
+            let act = self.act_of_train(train as usize);
+            out[usize::from(train)] = if self.acts.gauge[act] >= gauge_max {
+                Action::ActTrain(act as u8)
+            } else {
+                Action::Train(train)
+            };
+        }
+        let mut len = 5;
+        out[len] = Action::Rest;
+        len += 1;
+        out[len] = Action::NormalOuting;
+        len += 1;
+        if self.base.can_friend_outing() {
+            out[len] = Action::FriendOuting;
+            len += 1;
+        }
+        if self.base.can_self_race() {
+            out[len] = Action::Race;
+            len += 1;
+        }
+        if !self.uma().flags.ill.is_empty() {
+            out[len] = Action::Clinic;
+            len += 1;
+        }
+        len
+    }
+
+    /// 原地累加单张卡的训练相关字段（跳过训练结算不读的 deyilv/saihou/event/hint_count）
     #[inline]
-    fn add_card_effect_in_place(
+    fn add_train_card_effect(
         dst: &mut CardTrainingEffect,
         src: &CardTrainingEffect,
         shining: bool,
@@ -543,21 +622,236 @@ impl MatsuriGame {
         }
         dst.ganjing += src.ganjing;
         dst.xunlian += src.xunlian;
-        dst.saihou += src.saihou;
-        dst.deyilv = (100.0 + dst.deyilv) * (100.0 + src.deyilv) / 100.0 - 100.0;
         for i in 0..6 {
             dst.bonus[i] += src.bonus[i];
         }
         if shining {
             dst.wiz_vital_bonus += src.wiz_vital_bonus;
         }
-        dst.fail_rate_drop =
-            100.0 - (100.0 - dst.fail_rate_drop) * (100.0 - src.fail_rate_drop) / 100.0;
-        dst.vital_cost_drop =
-            100.0 - (100.0 - dst.vital_cost_drop) * (100.0 - src.vital_cost_drop) / 100.0;
+        if src.fail_rate_drop != 0.0 {
+            dst.fail_rate_drop =
+                100.0 - (100.0 - dst.fail_rate_drop) * (100.0 - src.fail_rate_drop) / 100.0;
+        }
+        if src.vital_cost_drop != 0.0 {
+            dst.vital_cost_drop =
+                100.0 - (100.0 - dst.vital_cost_drop) * (100.0 - src.vital_cost_drop) / 100.0;
+        }
+    }
+
+    /// 原地累加单张卡的完整训练效果（与 `CardTrainingEffect::add` 逐位一致，供 `calc_training_buff_fast` 使用）
+    #[inline]
+    fn add_card_effect_in_place(
+        dst: &mut CardTrainingEffect,
+        src: &CardTrainingEffect,
+        shining: bool,
+    ) {
+        Self::add_train_card_effect(dst, src, shining);
+        dst.saihou += src.saihou;
+        if src.deyilv != 0.0 {
+            dst.deyilv = (100.0 + dst.deyilv) * (100.0 + src.deyilv) / 100.0 - 100.0;
+        }
         dst.event_effect_up += src.event_effect_up;
         dst.event_recovery_amount_up += src.event_recovery_amount_up;
         dst.hint_count_bonus += src.hint_count_bonus;
+    }
+
+    /// 单遍扫描训练位（估值层用）：同步算出 advice、buffs、shining、person_count、入槽增量、羁绊/灵感因子与研鑽命中
+    pub(crate) fn scan_train_slot_eval(
+        &self,
+        train: usize,
+        kensan_act: Option<usize>,
+    ) -> super::train::TrainSlotEval {
+        let mut buffs = CardTrainingEffect::default();
+        let Some(indices) = self.base.distribution.get(train) else {
+            return super::train::TrainSlotEval::default();
+        };
+        let deck_len = self.base.deck.len();
+        let train_i32 = train as i32;
+        let has_group_buff = self.base.friend.group_buff_turn > 0;
+        let gain_friend = self.data.rules.act_gauge_gain.friendship;
+        let gain_member = self.data.rules.act_gauge_gain.member;
+        let fs_card = self.data.rules.friendship_gain.card;
+        let fs_friend = self.data.rules.friendship_gain.friend;
+
+        let mut act_counts = [0i32; 5];
+        let mut gauge_add = [0i32; 5];
+        let mut participant_count = 0i32;
+        let mut shining = 0usize;
+        let mut person_count = 0usize;
+        let mut kensan_hit = false;
+        let mut fs_base_weighted = 0.0f64;
+        let mut fs_lesson_weight = 0.0f64;
+        let mut hint_count = 0i32;
+
+        if !self.deck_has_shining_extra {
+            // 严格单遍路径（卡组无 type 13 闪彩型固有）
+            for &index in indices {
+                if index < 0 {
+                    continue;
+                }
+                let person_index = index as usize;
+                let Some(person) = self.persons.get(person_index) else {
+                    continue;
+                };
+                let pt = person.base.person_type;
+                let is_sh = match pt {
+                    PersonType::Card => {
+                        person.base.train_type == train_i32 && person.base.friendship >= 80
+                    }
+                    PersonType::TeamCard => has_group_buff,
+                    _ => false,
+                };
+                if is_sh {
+                    shining += 1;
+                }
+                if !matches!(pt, PersonType::Yayoi | PersonType::Reporter) {
+                    person_count += 1;
+                }
+                if let Some(act) = person.act {
+                    if act < 5 {
+                        act_counts[act] += 1;
+                        gauge_add[act] += if is_sh { gain_friend } else { gain_member };
+                    }
+                    participant_count += 1;
+                    if kensan_act == Some(act) {
+                        kensan_hit = true;
+                    }
+                }
+                if person_index < deck_len {
+                    let card = &self.base.deck[person_index];
+                    if let Some(cache) = self.card_effects.get(person_index) {
+                        let eff = cache.threshold_effect_ref(card.friendship);
+                        Self::add_train_card_effect(&mut buffs, eff, is_sh);
+                    } else {
+                        let eff = card.calc_training_effect(self, train_i32);
+                        Self::add_train_card_effect(&mut buffs, &eff, is_sh);
+                    }
+                }
+                // 羁绊与灵感估值聚合（与 value.rs::training_friendship 逐位一致）
+                let factor = if person.base.friendship < 80 { 1.5 } else { 0.5 };
+                let base_gain = match pt {
+                    PersonType::Yayoi | PersonType::Reporter => 5,
+                    _ => match person.origin {
+                        PersonOrigin::Card => {
+                            fs_lesson_weight += factor;
+                            fs_card
+                        }
+                        PersonOrigin::Friend => {
+                            fs_lesson_weight += factor;
+                            fs_friend
+                        }
+                        _ => 0,
+                    },
+                };
+                if base_gain > 0 {
+                    fs_base_weighted += f64::from(base_gain) * factor;
+                }
+                if person.base.is_hint {
+                    hint_count += 1;
+                }
+            }
+        } else {
+            // 含 type 13 闪彩型固有：先算 shining 与元数据，再累加卡效果
+            for &index in indices {
+                if index < 0 {
+                    continue;
+                }
+                let person_index = index as usize;
+                let Some(person) = self.persons.get(person_index) else {
+                    continue;
+                };
+                let pt = person.base.person_type;
+                let is_sh = match pt {
+                    PersonType::Card => {
+                        person.base.train_type == train_i32 && person.base.friendship >= 80
+                    }
+                    PersonType::TeamCard => has_group_buff,
+                    _ => false,
+                };
+                if is_sh {
+                    shining += 1;
+                }
+                if !matches!(pt, PersonType::Yayoi | PersonType::Reporter) {
+                    person_count += 1;
+                }
+                if let Some(act) = person.act {
+                    if act < 5 {
+                        act_counts[act] += 1;
+                        gauge_add[act] += if is_sh { gain_friend } else { gain_member };
+                    }
+                    participant_count += 1;
+                    if kensan_act == Some(act) {
+                        kensan_hit = true;
+                    }
+                }
+                let factor = if person.base.friendship < 80 { 1.5 } else { 0.5 };
+                let base_gain = match pt {
+                    PersonType::Yayoi | PersonType::Reporter => 5,
+                    _ => match person.origin {
+                        PersonOrigin::Card => {
+                            fs_lesson_weight += factor;
+                            fs_card
+                        }
+                        PersonOrigin::Friend => {
+                            fs_lesson_weight += factor;
+                            fs_friend
+                        }
+                        _ => 0,
+                    },
+                };
+                if base_gain > 0 {
+                    fs_base_weighted += f64::from(base_gain) * factor;
+                }
+                if person.base.is_hint {
+                    hint_count += 1;
+                }
+            }
+            let has_shining = shining > 0;
+            for &index in indices {
+                if index < 0 {
+                    continue;
+                }
+                let person_index = index as usize;
+                if person_index >= deck_len {
+                    continue;
+                }
+                let person = &self.persons[person_index];
+                let is_sh = match person.base.person_type {
+                    PersonType::Card => {
+                        person.base.train_type == train_i32 && person.base.friendship >= 80
+                    }
+                    PersonType::TeamCard => has_group_buff,
+                    _ => false,
+                };
+                let card = &self.base.deck[person_index];
+                if let Some(cache) = self.card_effects.get(person_index) {
+                    if has_shining && let Some((k, v)) = cache.shining_extra {
+                        let mut eff = cache.threshold_effect(card.friendship);
+                        eff.add_effect_line(k, v);
+                        Self::add_train_card_effect(&mut buffs, &eff, is_sh);
+                    } else {
+                        let eff = cache.threshold_effect_ref(card.friendship);
+                        Self::add_train_card_effect(&mut buffs, eff, is_sh);
+                    }
+                } else {
+                    let eff = card.calc_training_effect(self, train_i32);
+                    Self::add_train_card_effect(&mut buffs, &eff, is_sh);
+                }
+            }
+        }
+
+        let advice = self.aggregate_participant_advice(&act_counts, participant_count);
+        super::train::TrainSlotEval {
+            advice,
+            buffs,
+            shining,
+            person_count,
+            gauge_add,
+            fs_base_weighted,
+            fs_lesson_weight,
+            hint_count,
+            kensan_hit,
+        }
     }
 
     /// 单遍扫描训练位：一次遍历 `distribution[train]` 同步算出 `advice`、`buffs`、`shining` 与 `person_count`
@@ -565,96 +859,8 @@ impl MatsuriGame {
         &self,
         train: usize,
     ) -> (ParticipantAdvice, CardTrainingEffect, usize, usize) {
-        let mut buffs = CardTrainingEffect::default();
-        let Some(indices) = self.base.distribution.get(train) else {
-            return (ParticipantAdvice::default(), buffs, 0, 0);
-        };
-        let deck_len = self.base.deck.len();
-        let train_i32 = train as i32;
-        let has_group_buff = self.base.friend.group_buff_turn > 0;
-        let mut act_counts = [0i32; 5];
-        let mut participant_count = 0i32;
-        let mut shining = 0usize;
-        let mut person_count = 0usize;
-        let mut has_shining_extra = false;
-
-        // Pass 1（至多 5 元素寄存器循环）：统计闪彩、人数、演目担当计数
-        for &index in indices {
-            if index < 0 {
-                continue;
-            }
-            let person_index = index as usize;
-            let Some(person) = self.persons.get(person_index) else {
-                continue;
-            };
-            let pt = person.base.person_type;
-            if !matches!(pt, PersonType::Yayoi | PersonType::Reporter) {
-                person_count += 1;
-            }
-            if let Some(act) = person.act {
-                if act < 5 {
-                    act_counts[act] += 1;
-                }
-                participant_count += 1;
-            }
-            let is_sh = match pt {
-                PersonType::Card => {
-                    person.base.train_type == train_i32 && person.base.friendship >= 80
-                }
-                PersonType::TeamCard => has_group_buff,
-                _ => false,
-            };
-            if is_sh {
-                shining += 1;
-            }
-            if person_index < deck_len
-                && self
-                    .card_effects
-                    .get(person_index)
-                    .is_some_and(|c| c.shining_extra.is_some())
-            {
-                has_shining_extra = true;
-            }
-        }
-
-        let has_shining = shining > 0;
-        for &index in indices {
-            if index < 0 {
-                continue;
-            }
-            let person_index = index as usize;
-            if person_index >= deck_len {
-                continue;
-            }
-            let person = &self.persons[person_index];
-            let is_sh = match person.base.person_type {
-                PersonType::Card => {
-                    person.base.train_type == train_i32 && person.base.friendship >= 80
-                }
-                PersonType::TeamCard => has_group_buff,
-                _ => false,
-            };
-            let card = &self.base.deck[person_index];
-            if let Some(cache) = self.card_effects.get(person_index) {
-                if has_shining_extra
-                    && has_shining
-                    && let Some((k, v)) = cache.shining_extra
-                {
-                    let mut eff = cache.threshold_effect(card.friendship);
-                    eff.add_effect_line(k, v);
-                    Self::add_card_effect_in_place(&mut buffs, &eff, is_sh);
-                } else {
-                    let eff = cache.threshold_effect_ref(card.friendship);
-                    Self::add_card_effect_in_place(&mut buffs, eff, is_sh);
-                }
-            } else {
-                let eff = card.calc_training_effect(self, train_i32);
-                Self::add_card_effect_in_place(&mut buffs, &eff, is_sh);
-            }
-        }
-
-        let advice = self.aggregate_participant_advice(&act_counts, participant_count);
-        (advice, buffs, shining, person_count)
+        let ev = self.scan_train_slot_eval(train, None);
+        (ev.advice, ev.buffs, ev.shining, ev.person_count)
     }
 
     /// 使用预计算 `card_effects` 缓存计算训练位支援卡 buff（与引擎 `default_calc_training_buff` 逐位一致）
@@ -731,24 +937,18 @@ impl MatsuriGame {
         let basic_value = &rows[train_level];
         let uma = self.uma();
         let basic_motivation = ((uma.motivation - 3) * 10) as f32;
-        let b = &uma.five_status_bonus;
-        let status_bonus = [b[0], b[1], b[2], b[3], b[4], 0];
         let m_youqing = 1.0 + 0.01 * buffs.youqing;
         let m_ganjing = 1.0 + 0.01 * basic_motivation * (1.0 + 0.01 * buffs.ganjing as f32);
         let m_xunlian = 1.0 + 0.01 * buffs.xunlian as f32;
         let m_person = 1.0 + 0.05 * person_count as f32;
+        let sbm = &self.status_bonus_mult;
 
         let mut ret = ActionValue::default();
         for i in 0..6 {
             let basic = basic_value[i];
             if basic > 0 {
                 let base_val = (basic + buffs.bonus[i]) as f32;
-                let real_value = base_val
-                    * m_youqing
-                    * m_ganjing
-                    * m_xunlian
-                    * m_person
-                    * (1.0 + 0.01 * status_bonus[i] as f32);
+                let real_value = base_val * m_youqing * m_ganjing * m_xunlian * m_person * sbm[i];
                 ret.status_pt[i] = real_value.floor() as i32;
             }
         }
