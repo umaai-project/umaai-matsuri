@@ -10,9 +10,10 @@
 //! 手动面板复用。后续扫参只改 `[trainer]` 配置段，不改这里的公式骨架。
 
 use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use anyhow::Result;
-use umaai_core::gamedata::{ActionValue, EventChoice, ExtraStatus, GameConstants};
+use umaai_core::gamedata::{ActionValue, EventChoice, EventData, ExtraStatus, GameConstants};
 use umaai_core::{Data, Ill, UmaFlags};
 use umasim::game::{Game, Person, PersonType, UmaFlagsExt};
 
@@ -50,6 +51,57 @@ const ACT_LEVEL_CAP: i32 = 10;
 /// 第三年合宿结束后的稽古兑现窗口末回合（本番后空窗期结束、URA 前）
 const ENDGAME_LAST_TURN: i32 = 71;
 
+/// 五维评分公式查表上限（覆盖全部常规属性 0..=4095；超出回退原公式）
+const STATUS_LUT_LEN: usize = 4096;
+
+#[inline]
+fn fast_status_point(value: i32) -> i32 {
+    static LUT: OnceLock<Box<[i32; STATUS_LUT_LEN]>> = OnceLock::new();
+    if value <= 0 {
+        return 0;
+    }
+    let idx = value as usize;
+    if idx < STATUS_LUT_LEN {
+        let lut = LUT.get_or_init(|| {
+            let mut arr = Box::new([0i32; STATUS_LUT_LEN]);
+            for (i, slot) in arr.iter_mut().enumerate() {
+                *slot = umaai_core::score::status_point(i as i32);
+            }
+            arr
+        });
+        lut[idx]
+    } else {
+        umaai_core::score::status_point(value)
+    }
+}
+
+#[inline]
+fn vital_curve_raw(vital: i32) -> f64 {
+    let value = f64::from(vital.max(0));
+    if value <= 50.0 {
+        2.5 * value
+    } else if value <= 70.0 {
+        125.0 + 1.5 * (value - 50.0)
+    } else {
+        155.0 + (value - 70.0)
+    }
+}
+
+fn normal_outing_events() -> &'static [&'static EventData] {
+    static EVENTS: OnceLock<Vec<&'static EventData>> = OnceLock::new();
+    EVENTS.get_or_init(|| {
+        let Ok(data) = Data::get() else {
+            return Vec::new();
+        };
+        data.events
+            .system_events
+            .iter()
+            .filter(|(key, _)| key.starts_with("normal_outing"))
+            .map(|(_, ev)| ev)
+            .collect()
+    })
+}
+
 /// 估算上下文（构造时一次算定，避免每次动作重复遍历人头）
 struct Context {
     /// 预计剩余普通训练回合
@@ -72,12 +124,8 @@ struct Context {
     checkpoint: Option<CheckpointCtx>,
     /// 五维动态权重乘子（`status_catchup`；全 1 = 关闭）
     dyn_status: [f64; 5],
-    /// 演目 Lv 动态权重乘子（`act_catchup`；全 1 = 关闭）
-    dyn_act: [f64; 5],
     /// 体力影子价格乘子（`vital_decay`；1 = 关闭）
     vital_scale: f64,
-    /// 稽古节奏乘子（`keiko_tempo`；1 = 关闭，>1 落后要加速，<1 领先可卡回合）
-    tempo_scale: f64,
     /// 近顶轴标记（按**生效上限**判定；`overflow.margin`）
     near_cap: [bool; 5],
     /// 非近顶轴的溢出放大因子（全 1 = 关闭）
@@ -86,6 +134,16 @@ struct Context {
     endgame: bool,
     /// 满槽数超过剩余普通回合的比例（0–1）
     endgame_pressure: f64,
+    /// 当前五维的基线评分（预计算，每次状态增量少查 1 次表）
+    base_status_score: [f64; 5],
+    /// 当前体力的曲线基线值（预计算）
+    vital_base: f64,
+    /// 当前亮起状态与数量（预计算）
+    lit: [bool; 5],
+    lit_count: usize,
+    gauge_max: i32,
+    /// 各演目 +1 Lv 的预计算价值
+    level_values: [f64; 5],
 }
 
 /// 下一次発表会 / 本番的达标压力
@@ -116,8 +174,8 @@ pub(crate) struct Model<'a> {
     cfg: &'a TrainerConfig,
     /// 每点 PT 的评分（含 `pt_favor_rate`）
     pt_value: f64,
-    weights: ValueWeights,
-    advice: AdviceWeights,
+    weights: &'a ValueWeights,
+    advice: &'a AdviceWeights,
     status_weights: [f64; 5],
     ctx: Context,
     /// 教诲分配查表缓存（首次分配打分时惰性建立）
@@ -296,15 +354,46 @@ impl<'a> Model<'a> {
             0.0
         };
 
+        let uma = game.uma();
+        let base_status_score = std::array::from_fn(|axis| {
+            let v = uma.five_status[axis].min(uma.five_status_limit[axis]).max(0);
+            f64::from(fast_status_point(v))
+        });
+        let max_vital = uma.max_vital.max(1);
+        let clamped_vital = uma.vital.clamp(0, max_vital);
+        let vital_base = vital_curve_raw(clamped_vital) * cfg.weights.vital * vital_scale;
+        let gauge_max = game.act_gauge_max();
+        let lit = game.lit_acts();
+        let lit_count = lit.iter().filter(|flag| **flag).count();
+        let level_values = std::array::from_fn(|act| {
+            let mut value = cfg.weights.act_level;
+            if let Some(cp) = &checkpoint
+                && game.acts.level[act] < cp.required
+            {
+                let margin = f64::from(cfg.checkpoint_margin).max(1.0);
+                let urgency = ((margin * 2.0 - cp.turns_left).max(0.0) / (margin * 2.0)).min(1.0);
+                value += cfg.weights.checkpoint * (0.5 + urgency);
+            }
+            if cfg.act_level_target > 0
+                && cards[act] > 0.0
+                && senior_camp_left > 0.0
+                && game.acts.level[act] < cfg.act_level_target
+            {
+                let urgency = ((30.0 - senior_camp_left).max(0.0) / 30.0).min(1.0);
+                value += cfg.weights.act_level * (0.5 + urgency);
+            }
+            value * dyn_act[act] * tempo_scale
+        });
+
         Ok(Self {
             game,
             consts,
             cfg,
             pt_value: f64::from(consts.pt_score_rate)
                 * cfg.pt_favor_rate
-                * f64::from(game.uma().flags.pt_score_rate_factor()),
-            weights: cfg.weights.clone(),
-            advice: cfg.advice.clone(),
+                * f64::from(uma.flags.pt_score_rate_factor()),
+            weights: &cfg.weights,
+            advice: &cfg.advice,
             status_weights: cfg.status_weights,
             advice_cache: OnceCell::new(),
             ctx: Context {
@@ -318,13 +407,83 @@ impl<'a> Model<'a> {
                 share,
                 checkpoint,
                 dyn_status,
-                dyn_act,
                 vital_scale,
-                tempo_scale,
                 near_cap,
                 overflow_factor,
                 endgame,
                 endgame_pressure,
+                base_status_score,
+                vital_base,
+                lit,
+                lit_count,
+                gauge_max,
+                level_values,
+            },
+        })
+    }
+
+    /// 轻量构造（仅事件选项估值用：跳过人头 / 合宿 / 演目节奏等无关预计算）
+    pub(crate) fn new_for_event(game: &'a MatsuriGame, cfg: &'a TrainerConfig) -> Result<Self> {
+        let consts = &Data::get()?.consts;
+        let turn = game.turn();
+        let dynamic = &cfg.dynamic;
+        let max_turn = f64::from(game.max_turn().max(1));
+        let phase = (f64::from(turn) / max_turn).clamp(0.0, 1.0);
+        let uma = game.uma();
+        let dyn_status = if dynamic.status_catchup > 0.0 {
+            let head: [f64; 5] = std::array::from_fn(|axis| {
+                let limit = uma.five_status_limit[axis].max(1);
+                let value = uma.five_status[axis].clamp(0, limit);
+                f64::from(limit - value) / f64::from(limit)
+            });
+            let mean = head.iter().sum::<f64>() / 5.0;
+            std::array::from_fn(|axis| {
+                (1.0 + dynamic.status_catchup * 2.0 * (head[axis] - mean)).max(0.0)
+            })
+        } else {
+            [1.0; 5]
+        };
+        let vital_scale = 1.0 - dynamic.vital_decay * phase;
+        let base_status_score = std::array::from_fn(|axis| {
+            let v = uma.five_status[axis].min(uma.five_status_limit[axis]).max(0);
+            f64::from(fast_status_point(v))
+        });
+        let max_vital = uma.max_vital.max(1);
+        let clamped_vital = uma.vital.clamp(0, max_vital);
+        let vital_base = vital_curve_raw(clamped_vital) * cfg.weights.vital * vital_scale;
+        Ok(Self {
+            game,
+            consts,
+            cfg,
+            pt_value: f64::from(consts.pt_score_rate)
+                * cfg.pt_favor_rate
+                * f64::from(uma.flags.pt_score_rate_factor()),
+            weights: &cfg.weights,
+            advice: &cfg.advice,
+            status_weights: cfg.status_weights,
+            advice_cache: OnceCell::new(),
+            ctx: Context {
+                train_turns: 0.0,
+                keiko_turns: 0.0,
+                camp_turns: 0.0,
+                senior_camp_left: 0.0,
+                persons: [0.0; 5],
+                cards: [0.0; 5],
+                avg_friend: [0.0; 5],
+                share: [0.2; 5],
+                checkpoint: None,
+                dyn_status,
+                vital_scale,
+                near_cap: [false; 5],
+                overflow_factor: [1.0; 5],
+                endgame: false,
+                endgame_pressure: 0.0,
+                base_status_score,
+                vital_base,
+                lit: [false; 5],
+                lit_count: 0,
+                gauge_max: 0,
+                level_values: [0.0; 5],
             },
         })
     }
@@ -480,8 +639,11 @@ impl<'a> Model<'a> {
         action: &Action,
         correction: impl FnOnce(&crate::TrainingPreview, usize) -> f64,
     ) -> f64 {
-        // 预览同时返回参与教诲与闪彩人数，供羁绊估值复用（同一候选不重算）
-        let Ok((preview, advice, shining)) = self.game.preview_training_full(train, keiko) else {
+        // 预览同时返回参与教诲与闪彩人数，供羁绊估值复用（热路径零原子切换、单遍扫描）
+        let Ok((preview, advice, shining)) =
+            self.game
+                .preview_training_fast(train, keiko, &self.consts.training_vital_threshold)
+        else {
             return f64::NEG_INFINITY;
         };
         let fail_prob = (f64::from(preview.failure_rate) / 100.0).clamp(0.0, 1.0);
@@ -598,21 +760,18 @@ impl<'a> Model<'a> {
 
     /// 普通出行估值（出行事件期望 + 演目槽 +1）
     fn normal_outing_value(&self) -> f64 {
-        // 单遍累加：原实现先把 22 条系统事件过滤进临时 Vec，再取长度与求和
-        let mut sum = 0.0;
-        let mut count = 0usize;
-        if let Ok(data) = Data::get() {
-            for (key, event) in &data.events.system_events {
-                if !key.starts_with("normal_outing") {
-                    continue;
-                }
-                count += 1;
+        let events = normal_outing_events();
+        let expected = if events.is_empty() {
+            60.0
+        } else {
+            let mut sum = 0.0;
+            for event in events {
                 if let Some(group) = event.choices.first() {
                     sum += self.event_choice_value(0, 0, group);
                 }
             }
-        }
-        let expected = if count == 0 { 60.0 } else { sum / count as f64 };
+            sum / events.len() as f64
+        };
         let mut value = expected + self.resource_value(&Action::NormalOuting);
         // 满体力闲逛惩罚（GA 验证：vital ≥ 70 时普通出行是浪费）
         value -= self.idle_penalty(self.game.uma().vital);
@@ -722,42 +881,49 @@ impl<'a> Model<'a> {
                 _ => "race_g4",
             }
         };
-        let Some(mut event) = Data::get()
+        let Some(event) = Data::get()
             .ok()
-            .and_then(|data| data.events.system_events.get(key).cloned())
+            .and_then(|data| data.events.system_events.get(key))
         else {
             return 80.0;
         };
-        // 五维与 PT 倍率不同（铁心 PT ×0.46）：先按结算口径缩放面板，再估值
+        let Some(group) = event.choices.first() else {
+            return 0.0;
+        };
+        if group.is_empty() {
+            return 0.0;
+        }
+        // 五维与 PT 倍率不同（铁心 PT ×0.46）：直接在栈上缩放面板，避免深拷贝 EventData
         let stats_scale = self.game.race_scale();
         let pt_scale = stats_scale * self.game.race_pt_rate();
-        for group in &mut event.choices {
-            for row in group {
-                for point in &mut row.value.status_pt[..5] {
-                    *point = (f64::from(*point) * stats_scale).floor() as i32;
-                }
-                row.value.status_pt[5] =
-                    (f64::from(row.value.status_pt[5]) * pt_scale).floor() as i32;
+        let total_prob: i32 = group.iter().map(|row| row.prob.max(0)).sum();
+        let mut total = 0.0;
+        for row in group {
+            let weight = if total_prob > 0 {
+                f64::from(row.prob.max(0)) / f64::from(total_prob)
+            } else {
+                1.0 / group.len() as f64
+            };
+            let mut scaled = row.value.clone();
+            for point in &mut scaled.status_pt[..5] {
+                *point = (f64::from(*point) * stats_scale).floor() as i32;
             }
+            scaled.status_pt[5] = (f64::from(scaled.status_pt[5]) * pt_scale).floor() as i32;
+            let row_val = self.value_of(&scaled)
+                + self.extra_status_value(row.extra_status.as_ref())
+                + self.flags_value(row.add_flags.as_ref(), 1.0)
+                + self.flags_value(row.remove_flags.as_ref(), -1.0);
+            total += weight * row_val;
         }
-        event
-            .choices
-            .first()
-            .map_or(0.0, |group| self.event_choice_value(event.id, 0, group))
+        total
     }
 
     // ------------------------------------------------------------------
     // 基础折算
     // ------------------------------------------------------------------
 
-    /// 五维公式评分（先按本局上限夹取，再代入单项属性公式）
-    fn status_score(&self, axis: usize, value: i32) -> f64 {
-        let limit = self.game.uma().five_status_limit[axis];
-        let value = value.min(limit).max(0);
-        f64::from(umaai_core::score::status_point(value))
-    }
-
     /// 五维增量评分（含策略权重 `status_weights`）
+    #[inline]
     fn status_gain(&self, gains: &[i32; 5]) -> f64 {
         self.status_gain_with(gains, false)
     }
@@ -766,21 +932,23 @@ impl<'a> Model<'a> {
     ///
     /// 事件 / 比赛 / 教诲分配走 `status_gain`（不放大），只有训练估值走 `training=true`，
     /// 避免溢出层污染事件与比赛口径。
+    #[inline]
     fn status_gain_with(&self, gains: &[i32; 5], training: bool) -> f64 {
         let uma = self.game.uma();
         let mut total = 0.0;
-        for (axis, gain) in gains.iter().enumerate() {
-            if *gain == 0 {
+        for (axis, &gain) in gains.iter().enumerate() {
+            if gain == 0 {
                 continue;
             }
             let current = uma.five_status[axis];
-            let after = (current + *gain).min(uma.five_status_limit[axis]);
+            let limit = uma.five_status_limit[axis];
+            let after = (current + gain).min(limit).max(0);
             let overflow = if training {
                 self.ctx.overflow_factor[axis]
             } else {
                 1.0
             };
-            total += (self.status_score(axis, after) - self.status_score(axis, current))
+            total += (f64::from(fast_status_point(after)) - self.ctx.base_status_score[axis])
                 * self.status_weights[axis]
                 * self.ctx.dyn_status[axis]
                 * overflow;
@@ -801,16 +969,9 @@ impl<'a> Model<'a> {
     }
 
     /// 体力价值曲线（分段递减；再乘配置权重）
+    #[inline]
     fn vital_curve(&self, vital: i32) -> f64 {
-        let value = f64::from(vital.max(0));
-        let raw = if value <= 50.0 {
-            2.5 * value
-        } else if value <= 70.0 {
-            125.0 + 1.5 * (value - 50.0)
-        } else {
-            155.0 + (value - 70.0)
-        };
-        raw * self.weights.vital * self.ctx.vital_scale
+        vital_curve_raw(vital) * self.weights.vital * self.ctx.vital_scale
     }
 
     /// 满体力闲置惩罚（休息 / 普通出行；`vital_idle` 让它随超出量线性放大）
@@ -823,14 +984,18 @@ impl<'a> Model<'a> {
     }
 
     /// 体力增量价值（按上限夹取）
+    #[inline]
     fn vital_gain(&self, current: i32, delta: i32) -> f64 {
         if delta == 0 {
             return 0.0;
         }
         let max = self.game.uma().max_vital.max(1);
-        let current = current.clamp(0, max);
-        let after = (current + delta).clamp(0, max);
-        self.vital_curve(after) - self.vital_curve(current)
+        let after = (current.clamp(0, max) + delta).clamp(0, max);
+        if current == self.game.uma().vital {
+            self.vital_curve(after) - self.ctx.vital_base
+        } else {
+            self.vital_curve(after) - self.vital_curve(current.clamp(0, max))
+        }
     }
 
     /// 一次 `ActionValue` 的评分折算（属性 + PT + 体力 + 干劲 + 羁绊 + 灵感）
@@ -893,51 +1058,29 @@ impl<'a> Model<'a> {
         total
     }
 
-    /// 动作的演目资源价值（槽 / Lv / 达标急迫 / 亮起囤积惩罚）
+    /// 动作的演目资源价值（槽 / Lv / 达标急迫 / 亮起囤积惩罚；跳过 DiagGuard 原子操作与重复计算）
     fn resource_value(&self, action: &Action) -> f64 {
-        let preview = self.game.preview_action_resources(action);
-        let lit = self.game.lit_acts();
-        let lit_count = lit.iter().filter(|flag| **flag).count();
-        let gauge_max = self.game.act_gauge_max();
+        let mut acts = self.game.acts.clone();
+        self.game.act_resources_on_fast(&mut acts, action);
+        let lit = self.ctx.lit;
+        let lit_count = self.ctx.lit_count;
+        let gauge_max = self.ctx.gauge_max;
         let mut total = 0.0;
-        for (act, lit_act) in lit.iter().enumerate() {
-            let level_gain = f64::from(preview.level_delta[act]);
-            total += f64::from(preview.gauge_delta[act]) * self.weights.gauge;
-            total += level_gain * self.level_value(act);
-            // 多亮起囤积惩罚：本动作把某演目推满、且已有其他亮起时
-            let after_gauge = self.game.acts.gauge[act] + preview.gauge_delta[act];
-            if preview.gauge_delta[act] > 0
-                && !lit_act
-                && after_gauge >= gauge_max
-                && lit_count >= 1
-            {
-                total -= LIT_HOARD_PENALTY;
+        for act in 0..5 {
+            let gauge_delta = acts.gauge[act] - self.game.acts.gauge[act];
+            let level_delta = acts.level[act] - self.game.acts.level[act];
+            if gauge_delta != 0 {
+                total += f64::from(gauge_delta) * self.weights.gauge;
+                // 多亮起囤积惩罚：本动作把某演目推满、且已有其他亮起时
+                if gauge_delta > 0 && !lit[act] && acts.gauge[act] >= gauge_max && lit_count >= 1 {
+                    total -= LIT_HOARD_PENALTY;
+                }
+            }
+            if level_delta != 0 {
+                total += f64::from(level_delta) * self.ctx.level_values[act];
             }
         }
         total
-    }
-
-    /// 演目 +1 Lv 的估值（普通价值 + 発表会急迫 + Senior 合宿前目标）
-    fn level_value(&self, act: usize) -> f64 {
-        let mut value = self.weights.act_level;
-        if let Some(checkpoint) = &self.ctx.checkpoint
-            && self.game.acts.level[act] < checkpoint.required
-        {
-            let margin = f64::from(self.cfg.checkpoint_margin).max(1.0);
-            let urgency =
-                ((margin * 2.0 - checkpoint.turns_left).max(0.0) / (margin * 2.0)).min(1.0);
-            value += self.weights.checkpoint * (0.5 + urgency);
-        }
-        if self.cfg.act_level_target > 0
-            && self.ctx.cards[act] > 0.0
-            && self.ctx.senior_camp_left > 0.0
-            && self.game.acts.level[act] < self.cfg.act_level_target
-        {
-            let urgency = ((30.0 - self.ctx.senior_camp_left).max(0.0) / 30.0).min(1.0);
-            value += self.weights.act_level * (0.5 + urgency);
-        }
-        // 动态调制：演目 Lv 追赶 × 稽古节奏（落后加速 / 领先卡回合）
-        value * self.ctx.dyn_act.get(act).copied().unwrap_or(1.0) * self.ctx.tempo_scale
     }
 
     /// 兑现「追加稽古」掷中的额外价值（该训练位参与者含研鑽绑定演目担当）
