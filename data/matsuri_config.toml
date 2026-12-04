@@ -44,8 +44,8 @@ mode = "bucket"
 
 # 搜索档作用面（FlatSearch；search_n = 0 时全部退化回手写档）
 [search]
-# 搜索样本分配方案：ucb（既有 UCB 分配，默认）/ sh（引擎 CRN 配对 Successive Halving）
-scheme = "ucb"
+# 搜索样本分配方案：race（自适应 CRN 配对 Racing，默认）/ ucb（既有 UCB 分配）/ sh（引擎 CRN 配对 Successive Halving）
+scheme = "race"
 # 每个候选的 rollout 次数：0 = 手写档
 search_n = 8192
 # 搜索 rayon 全局池线程数：0 = 自动（逻辑核数）；显式设了 RAYON_NUM_THREADS 时以环境变量为准
@@ -61,9 +61,9 @@ event = true
 # 刷 PT 档示例：pt_favor_rate = 5.0（配合 --search-n 才有意义）
 # pt_favor_rate = 5.0
 
-# D-ARC 阶段 1 分布风险控制（默认关闭，开启时锁定均匀采样并按实时运气 Z 调度右尾权重）
+# D-ARC 阶段 1 分布风险控制（默认开启，配合 Race 存活集与右尾保护按实时运气 Z 调度右尾权重）
 [search.darc]
-enabled = false
+enabled = true
 alpha = 0.15
 lambda_max = 0.35
 k = 2.5

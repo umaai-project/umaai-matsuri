@@ -57,11 +57,13 @@ pub struct MatsuriConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchSchemeKind {
-    /// 引擎既有 UCB 分配（兼容旧基线，默认）
-    #[default]
+    /// 引擎既有 UCB 分配（兼容旧基线）
     Ucb,
     /// 引擎 CRN 配对 Successive Halving / Racing
     Sh,
+    /// 自适应 CRN 配对 Racing（倍增批次 + 统计显著性早停淘汰，默认）
+    #[default]
+    Race,
 }
 
 /// 搜索档作用面：预算 + 并行度 + 每一类决策走搜索还是手写
@@ -100,7 +102,7 @@ impl Default for SearchScopeConfig {
     /// 与仓内默认层 `[search]` 段同值
     fn default() -> Self {
         Self {
-            scheme: SearchSchemeKind::Ucb,
+            scheme: SearchSchemeKind::Race,
             search_n: 8192,
             threads: 0,
             train: true,
@@ -695,7 +697,7 @@ mod tests {
     #[test]
     fn search_darc_default_overlay_and_validation() {
         let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
-        assert!(!cfg.search.darc.enabled, "生产默认必须关闭 D-ARC");
+        assert!(cfg.search.darc.enabled, "生产默认开启 D-ARC");
         assert_eq!(cfg.search.darc, DarcConfig::default());
 
         let overlay = "[search]\nsearch_n = 2048\n[search.darc]\nenabled = true\nalpha = 0.20\nlambda_max = 0.40\n";
@@ -726,7 +728,7 @@ mod tests {
     #[test]
     fn search_scheme_default_overlay_and_rejection() {
         let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
-        assert_eq!(cfg.search.scheme, SearchSchemeKind::Ucb);
+        assert_eq!(cfg.search.scheme, SearchSchemeKind::Race);
         assert_eq!(cfg.search.search_n, 8192);
 
         let overlay_sh = "[search]\nscheme = \"sh\"\nsearch_n = 4096\n";
@@ -735,10 +737,16 @@ mod tests {
         assert_eq!(merged.search.scheme, SearchSchemeKind::Sh);
         assert_eq!(merged.search.search_n, 4096);
 
+        let overlay_ucb = "[search]\nscheme = \"ucb\"\nsearch_n = 2048\n";
+        let merged_ucb =
+            MatsuriConfig::parse(&repo_text(), Some(overlay_ucb)).expect("ucb 覆盖层应可合并");
+        assert_eq!(merged_ucb.search.scheme, SearchSchemeKind::Ucb);
+        assert_eq!(merged_ucb.search.search_n, 2048);
+
         let overlay_omitted = "[search]\nsearch_n = 1024\n";
         let omitted = MatsuriConfig::parse(&repo_text(), Some(overlay_omitted))
             .expect("省略 scheme 应回落默认");
-        assert_eq!(omitted.search.scheme, SearchSchemeKind::Ucb);
+        assert_eq!(omitted.search.scheme, SearchSchemeKind::Race);
 
         let bad_scheme = "[search]\nscheme = \"racing\"\n";
         assert!(
