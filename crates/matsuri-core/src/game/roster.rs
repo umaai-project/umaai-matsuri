@@ -233,6 +233,7 @@ impl MatsuriGame {
         // ⑥ 落盘（按加入顺序重编 person_index）
         self.persons.clear();
         self.friend_idx = None;
+        self.has_card_in_act = [false; 5];
         for person in persons {
             self.add_person(person);
         }

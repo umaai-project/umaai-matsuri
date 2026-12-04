@@ -677,6 +677,27 @@ fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
 }
 
 /// 批量跑局并打印 CSV + 汇总
+fn play_from_template(
+    template: &MatsuriGame,
+    seed: u64,
+    trainer: &impl Trainer<MatsuriGame>,
+) -> Result<Outcome> {
+    let mut game = template.clone();
+    game.set_rule_master(seed);
+    let mut rng = StdRng::seed_from_u64(seed);
+    game.run_stage(trainer, &mut rng)?;
+    while game.next() {
+        game.run_stage(trainer, &mut rng)?;
+    }
+    game.on_simulation_end(trainer, &mut rng)?;
+    Ok(Outcome {
+        score: game.uma().calc_score()?,
+        pt: game.uma().total_pt()?,
+        skill_pt: game.uma().skill_pt,
+        turn: game.turn(),
+    })
+}
+
 fn run_batch<T: Trainer<MatsuriGame>>(
     env: &Env,
     config: &MatsuriConfig,
@@ -686,8 +707,10 @@ fn run_batch<T: Trainer<MatsuriGame>>(
     warmup: usize,
     search_n: usize,
 ) -> Result<()> {
+    let mut template = build_game_with_aptitude(&env.engine, config, env.data.clone())?;
+    template.record_events = false;
     for index in 0..warmup {
-        let _ = play(env, config, seed + index as u64, trainer)?;
+        let _ = play_from_template(&template, seed + index as u64, trainer)?;
     }
     let mut total = std::time::Duration::ZERO;
     let mut scores = Vec::with_capacity(games);
@@ -696,7 +719,7 @@ fn run_batch<T: Trainer<MatsuriGame>>(
     for index in 0..games {
         let run_seed = seed + index as u64;
         let started = Instant::now();
-        let outcome = play(env, config, run_seed, trainer)?;
+        let outcome = play_from_template(&template, run_seed, trainer)?;
         let elapsed = started.elapsed();
         total += elapsed;
         scores.push(outcome.score);
