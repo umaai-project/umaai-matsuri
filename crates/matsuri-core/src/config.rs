@@ -53,15 +53,29 @@ pub struct MatsuriConfig {
     pub deck: Arc<DeckParams>,
 }
 
+/// 剧本搜索分配方案（`matsuri_config.toml [search].scheme`）
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSchemeKind {
+    /// 引擎既有 UCB 分配（兼容旧基线，默认）
+    #[default]
+    Ucb,
+    /// 引擎 CRN 配对 Successive Halving / Racing
+    Sh,
+}
+
 /// 搜索档作用面：预算 + 并行度 + 每一类决策走搜索还是手写
 ///
-/// `search_n` 归剧本配置（每候选 rollout 次数，`0` = 手写档，默认 8192）；`threads`
-/// 是搜索 rayon 全局池线程数（`0` = 自动，由入口在首次搜索前应用）；其余内核参数
-/// （`max_depth` / UCB / 激进度）仍取引擎 `[search]`。候选剪枝宽度不进配置，
-/// 由搜索训练员的常量决定（Train 全量、教诲两段 Successive Halving）。
+/// `search_n` 归剧本配置（每候选 rollout 次数，`0` = 手写档，默认 8192）；`scheme`
+/// 决定引擎样本分配策略（默认 [`SearchSchemeKind::Ucb`]，可选 [`SearchSchemeKind::Sh`]）；
+/// `threads` 是搜索 rayon 全局池线程数（`0` = 自动，由入口在首次搜索前应用）；其余内核参数
+/// （`max_depth` / UCB / 激进度）仍取引擎 `[search]`。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchScopeConfig {
+    /// 搜索样本分配方案（`ucb` = 既有 UCB 分配，`sh` = CRN 配对 Successive Halving）
+    #[serde(default)]
+    pub scheme: SearchSchemeKind,
     /// 每个候选的 rollout 次数（0 = 手写档；测试 1/1024；默认 8192）
     pub search_n: usize,
     /// 搜索 rayon 全局池线程数（0 = 自动；显式 `RAYON_NUM_THREADS` 优先）
@@ -86,6 +100,7 @@ impl Default for SearchScopeConfig {
     /// 与仓内默认层 `[search]` 段同值
     fn default() -> Self {
         Self {
+            scheme: SearchSchemeKind::Ucb,
             search_n: 8192,
             threads: 0,
             train: true,
@@ -705,6 +720,30 @@ mod tests {
         assert!(
             MatsuriConfig::parse(&repo_text(), Some(unknown_key)).is_err(),
             "未知键必须被拒绝"
+        );
+    }
+
+    #[test]
+    fn search_scheme_default_overlay_and_rejection() {
+        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
+        assert_eq!(cfg.search.scheme, SearchSchemeKind::Ucb);
+        assert_eq!(cfg.search.search_n, 8192);
+
+        let overlay_sh = "[search]\nscheme = \"sh\"\nsearch_n = 4096\n";
+        let merged =
+            MatsuriConfig::parse(&repo_text(), Some(overlay_sh)).expect("sh 覆盖层应可合并");
+        assert_eq!(merged.search.scheme, SearchSchemeKind::Sh);
+        assert_eq!(merged.search.search_n, 4096);
+
+        let overlay_omitted = "[search]\nsearch_n = 1024\n";
+        let omitted = MatsuriConfig::parse(&repo_text(), Some(overlay_omitted))
+            .expect("省略 scheme 应回落默认");
+        assert_eq!(omitted.search.scheme, SearchSchemeKind::Ucb);
+
+        let bad_scheme = "[search]\nscheme = \"racing\"\n";
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some(bad_scheme)).is_err(),
+            "未知 scheme 必须被拒绝"
         );
     }
 }

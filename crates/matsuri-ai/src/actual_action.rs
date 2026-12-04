@@ -94,7 +94,10 @@ impl FrameLedgerSnapshot {
     }
 }
 
-/// 按 `act_type`（1..=5）提取 5 条演目的等级 / 槽 / 教诲 ID，避免数组顺序漂移
+/// 按 `act_type`（1..=5）提取 5 条演目的等级 / 槽 / 归一化的基础教诲 ID，避免数组顺序漂移
+///
+/// 与 `MatsuriGame::restore_advice` 同口径：未融合槽取 `advice_id`（101–501），
+/// 已融合槽取 `fusion_id`（指回原基础教诲 101–501），确保跨融合窗口可按基础槽唯一对齐。
 fn extract_acts(
     festa: &FestaState,
     levels: &mut [i32; ACT_COUNT],
@@ -106,7 +109,11 @@ fn extract_acts(
             let idx = (act.act_type - 1) as usize;
             levels[idx] = act.level;
             gauges[idx] = act.gauge;
-            advices[idx] = act.advice_id;
+            advices[idx] = if act.fusion_id == 0 {
+                act.advice_id
+            } else {
+                act.fusion_id
+            };
         }
     }
 }
@@ -206,6 +213,8 @@ pub struct PendingDecision {
     chosen_index: usize,
     hand_index: usize,
     official_q: Vec<f64>,
+    /// 该动作下标是否真实进入本次搜索候选表（防止教诲两段剪枝未评估槽用占位分算虚假遗憾）
+    evaluated: Vec<bool>,
     unbiased_chosen_official: Option<f64>,
     actions: Vec<Action>,
     pre: FrameLedgerSnapshot,
@@ -223,14 +232,26 @@ impl PendingDecision {
         summary: &SearchSummary,
     ) -> Self {
         let mut pre = FrameLedgerSnapshot::from_frame(frame);
-        // T2 首轮教诲窗口帧内 acts[].advice_id 尚为 0，由已还原局面补齐初始基础槽 [101..=501]
-        if pre.acts_advice.iter().all(|&id| id == 0) {
+        // 教诲决策的 `actions` 基于 `game.advice_slots()` 生成（T2 已补 [101..=501]，
+        // T23/T47 已完成 `apply_window_fusion` 与 `enforce_advice_constraints` 硬约束换位），
+        // 必须直接采用局面当前基础槽，避免与原始帧未换位槽序错配；
+        // 仅当局面尚未获得教诲（单测构造态）时沿用帧内归一化槽位。
+        if surface == DecisionSurface::Advice {
+            let game_slots = game.advice_slots();
+            if game_slots.iter().any(|&id| id != 0) {
+                pre.acts_advice = game_slots;
+            }
+        } else if pre.acts_advice.iter().all(|&id| id == 0) {
             pre.acts_advice = game.advice_slots();
         }
         let mut official_q = vec![summary.expected_score; actions.len()];
+        let mut evaluated = vec![false; actions.len()];
         for cand in &summary.candidates {
             if let Some(slot) = official_q.get_mut(cand.index) {
                 *slot = cand.official_score;
+            }
+            if let Some(flag) = evaluated.get_mut(cand.index) {
+                *flag = true;
             }
         }
         let previews = if surface == DecisionSurface::Train {
@@ -247,6 +268,7 @@ impl PendingDecision {
             chosen_index: summary.chosen,
             hand_index: summary.hand_index,
             official_q,
+            evaluated,
             unbiased_chosen_official: summary.chosen_unbiased_official_score,
             actions: actions.to_vec(),
             pre,
@@ -298,16 +320,32 @@ impl PendingDecision {
     #[must_use]
     pub fn to_actual_choice_input(&self, matched: ActionMatch) -> Option<ActualChoiceInput> {
         let hand_official_score = *self.official_q.get(self.hand_index)?;
-        let actual_official_score = *self.official_q.get(matched.index)?;
+        // 若命中的动作未进入搜索候选（如教诲两段剪枝中被滤掉的方案），`official_q` 里
+        // 只是 `summary.expected_score` 占位值，不能拿来算遗憾或丢弃无偏重估，安全回落一选。
+        let effective_index = if self.evaluated.get(matched.index).copied().unwrap_or(false) {
+            matched.index
+        } else {
+            self.chosen_index
+        };
+        let actual_official_score = *self.official_q.get(effective_index)?;
         let best_official_score = self
             .official_q
             .iter()
-            .copied()
+            .zip(self.evaluated.iter())
+            .filter_map(|(&q, &eval)| eval.then_some(q))
             .fold(f64::NEG_INFINITY, f64::max);
+        let best_official_score = if best_official_score.is_finite() {
+            best_official_score
+        } else {
+            self.official_q
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
         if !best_official_score.is_finite() {
             return None;
         }
-        let unbiased_actual_official_score = if matched.index == self.chosen_index {
+        let unbiased_actual_official_score = if effective_index == self.chosen_index {
             self.unbiased_chosen_official
         } else {
             None
@@ -333,24 +371,13 @@ impl PendingDecision {
         if next_advices.iter().all(|&id| id == 0) {
             return self.fallback();
         }
-        let mut next_fusions = [0; ACT_COUNT];
-        for act in &next_frame.festa.acts {
-            if (1..=ACT_COUNT as i32).contains(&act.act_type) {
-                next_fusions[(act.act_type - 1) as usize] = act.fusion_id;
-            }
-        }
         let mut matched: Option<usize> = None;
         for (idx, action) in self.actions.iter().enumerate() {
             let Action::AssignAdvice(assign) = action else {
                 continue;
             };
             let ok = assign.slots().iter().enumerate().all(|(dst, &src)| {
-                if src >= ACT_COUNT {
-                    return false;
-                }
-                let prev_id = self.pre.acts_advice[src];
-                next_advices[dst] == prev_id
-                    || (next_fusions[dst] != 0 && next_fusions[dst] == prev_id)
+                src < ACT_COUNT && next_advices[dst] == self.pre.acts_advice[src]
             });
             if ok {
                 if matched.is_some() {
@@ -371,10 +398,11 @@ impl PendingDecision {
     fn resolve_train(&self, next_frame: &ParsedFrame) -> ActionMatch {
         let next = FrameLedgerSnapshot::from_frame(next_frame);
 
-        // 1. 比赛：race_history 增长或新增本回合记录
-        let race_added = next.race_history.len() > self.pre.race_history.len()
-            || (next.race_history.contains(&self.turn)
-                && !self.pre.race_history.contains(&self.turn));
+        // 1. 比赛：必须命中 `self.turn` 本回合新增参赛记录。
+        // 不可在跨强制赛桥接（`next_turn > self.turn + 1`）时仅凭 `race_history.len()` 增长判定，
+        // 否则会把强制赛前一回合的训练/稽古/友人出行误判为当回合打了低分自选赛。
+        let race_added =
+            next.race_history.contains(&self.turn) && !self.pre.race_history.contains(&self.turn);
         if race_added && let Some(index) = self.find_action(|a| matches!(a, Action::Race)) {
             return ActionMatch {
                 index,
@@ -441,7 +469,14 @@ impl PendingDecision {
         }
 
         // 6. 模拟器预览最近邻推断（覆盖合宿期、休息 vs 普通出行、训练失败等）
-        if let Some(index) = self.infer_by_preview(&next) {
+        // 跳过已被外部结算污染的帧：
+        // - `special` 帧（教诲/発表会/结算中间态，已叠加発表会或合宿前固定事件奖励）
+        // - 跨强制赛桥接（`next_turn > self.turn + 1`，中间夹带强制赛奖励与多回合事件）
+        // - 教诲/合宿前固定事件节点（T2 / T11 / T23 / T35 / T47 / T59）
+        let polluted_boundary = next_frame.source() == "special"
+            || next_frame.status.turn > self.turn + 1
+            || matches!(next_frame.status.turn, 2 | 11 | 23 | 35 | 47 | 59);
+        if !polluted_boundary && let Some(index) = self.infer_by_preview(&next) {
             return ActionMatch {
                 index,
                 kind: ActionMatchKind::InferredPreview,
@@ -462,6 +497,29 @@ impl PendingDecision {
         let mut obs_gauge = [0; ACT_COUNT];
         for (i, slot) in obs_gauge.iter_mut().enumerate() {
             *slot = next.acts_gauge[i] - self.pre.acts_gauge[i];
+        }
+
+        // 污染护栏：单次训练/休息/出行不会让 4 维及以上同时上涨（典型为発表会/继承/剧本事件），
+        // 且体力增量若明显超过所有候选预览上限，说明叠加了外部回复事件，放弃最近邻推断。
+        let max_preview_five_axes = self
+            .previews
+            .iter()
+            .flatten()
+            .map(|p| p.five_delta.iter().filter(|&&d| d > 0).count())
+            .max()
+            .unwrap_or(0);
+        if obs_five.iter().filter(|&&d| d > 0).count() >= 4 && max_preview_five_axes < 4 {
+            return None;
+        }
+        let max_preview_vital = self
+            .previews
+            .iter()
+            .flatten()
+            .map(|p| p.vital_delta)
+            .max()
+            .unwrap_or(0);
+        if obs_vital > max_preview_vital + 10 {
+            return None;
         }
 
         let mut scored: Vec<(usize, f64)> = Vec::new();
@@ -818,5 +876,142 @@ mod tests {
             .expect("valid");
         assert_eq!(dev_in.unbiased_actual_official_score, None);
         assert!((dev_in.best_official_score - dev_in.actual_official_score - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn advice_matching_uses_post_constraint_game_slots_and_fused_base_ids() {
+        let mut game = matsuri_core::testing::sample_game();
+        // 模拟 T47 融合并经 401+801 硬约束换位后：局面槽序 [501, 101, 401, 301, 201]，
+        // 与原始帧未换位前的 [201, 101, 301, 401, 501] 不同。
+        game.set_advice(true, [501, 101, 401, 301, 201], [801, 601, 1001, 901, 701]);
+
+        let mut pre = base_frame(47);
+        let raw_pre = [(201, 701), (101, 601), (301, 0), (401, 0), (501, 0)];
+        for (i, (base_id, fused_id)) in raw_pre.into_iter().enumerate() {
+            if fused_id == 0 {
+                pre.festa.acts[i].advice_id = base_id;
+                pre.festa.acts[i].fusion_id = 0;
+            } else {
+                pre.festa.acts[i].advice_id = fused_id;
+                pre.festa.acts[i].fusion_id = base_id;
+            }
+        }
+
+        let actions = vec![
+            Action::AssignAdvice(AdviceAssignment([0, 1, 2, 3, 4])),
+            Action::AssignAdvice(AdviceAssignment([0, 2, 1, 4, 3])),
+        ];
+        let summary = make_summary(&actions, 0, 0, Some(80_010.0));
+        let pending = PendingDecision::from_decision(
+            &game,
+            &pre,
+            DecisionSurface::Advice,
+            &actions,
+            &summary,
+        );
+
+        // 下一帧（T48）按 AI 推荐方案 0 落位：[801/501, 601/101, 1001/401, 901/301, 701/201]
+        let mut next = base_frame(48);
+        let landed = [(801, 501), (601, 101), (1001, 401), (901, 301), (701, 201)];
+        for (i, (adv_id, fus_id)) in landed.into_iter().enumerate() {
+            next.festa.acts[i].advice_id = adv_id;
+            next.festa.acts[i].fusion_id = fus_id;
+        }
+        assert_eq!(
+            pending.resolve_actual(&next),
+            ActionMatch {
+                index: 0,
+                kind: ActionMatchKind::ExactLedger,
+            }
+        );
+    }
+
+    #[test]
+    fn pruned_advice_candidate_falls_back_without_fake_regret() {
+        let mut game = matsuri_core::testing::sample_game();
+        game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        let pre = base_frame(11);
+        let actions = vec![
+            Action::AssignAdvice(AdviceAssignment([0, 1, 2, 3, 4])),
+            Action::AssignAdvice(AdviceAssignment([1, 0, 2, 3, 4])),
+            Action::AssignAdvice(AdviceAssignment([4, 3, 2, 1, 0])),
+        ];
+        // 仅候选 0、1 进入搜索，候选 2 被两段剪枝滤掉
+        let mut summary = make_summary(&actions[..2], 1, 0, Some(80_045.0));
+        summary.expected_score = 79_000.0;
+        let pending = PendingDecision::from_decision(
+            &game,
+            &pre,
+            DecisionSurface::Advice,
+            &actions,
+            &summary,
+        );
+        let input = pending
+            .to_actual_choice_input(ActionMatch {
+                index: 2,
+                kind: ActionMatchKind::ExactLedger,
+            })
+            .expect("valid");
+        assert_eq!(input.unbiased_actual_official_score, Some(80_045.0));
+        assert!((input.best_official_score - input.actual_official_score).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bridged_forced_race_does_not_misclassify_previous_turn_as_race() {
+        let game = matsuri_core::testing::sample_game();
+        let actions = vec![
+            Action::ActTrain(0),
+            Action::Train(0),
+            Action::Rest,
+            Action::Race,
+        ];
+        let summary = make_summary(&actions, 0, 0, Some(80_000.0));
+        let pre = base_frame(32);
+        let pending =
+            PendingDecision::from_decision(&game, &pre, DecisionSurface::Train, &actions, &summary);
+
+        // T32 实际执行了 ActTrain(0)（Lv 3→4），T33 为强制赛（race_history 新增 33，不含 32），
+        // 下一观测帧为 T34：必须命中 ActTrain(0)，绝不能因 race_history.len() 增长误判为 Race。
+        let mut next = base_frame(34);
+        next.festa.acts[0].level = 4;
+        next.festa.acts[0].gauge = 0;
+        next.status.race_history.push(33);
+        assert_eq!(
+            pending.resolve_actual(&next),
+            ActionMatch {
+                index: 0,
+                kind: ActionMatchKind::ExactLedger,
+            }
+        );
+    }
+
+    #[test]
+    fn special_frame_and_event_polluted_rest_skip_preview_inference() {
+        let mut game = matsuri_core::testing::sample_game();
+        game.turn = 10;
+        game.base.distribution = vec![Vec::new(); 5];
+        let mut pre = base_frame(10);
+        pre.status.vital = 70;
+        pre.status.max_vital = 100;
+        pre.status.motivation = 3;
+        let actions = vec![Action::Rest, Action::NormalOuting];
+        let summary = make_summary(&actions, 0, 0, Some(80_000.0));
+        let pending =
+            PendingDecision::from_decision(&game, &pre, DecisionSurface::Train, &actions, &summary);
+
+        // T10 休息后进入 T11 教诲帧（special），叠加固定事件 400015104（体力+15、干劲+1）：
+        // 若走 infer_by_preview 会被干劲+1 拉向 NormalOuting，跳过推断后安全回落 Rest（chosen=0）。
+        let mut next = pre.clone();
+        next.status.turn = 11;
+        next.status.source = Some("special".to_string());
+        next.status.vital = 100;
+        next.status.motivation = 4;
+        assert_eq!(
+            pending.resolve_actual(&next),
+            ActionMatch {
+                index: 0,
+                kind: ActionMatchKind::FallbackChosen,
+            }
+        );
     }
 }

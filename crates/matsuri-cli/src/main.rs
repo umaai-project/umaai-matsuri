@@ -21,7 +21,9 @@ use clap::{Parser, Subcommand};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
-use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriSearchTrainer, MatsuriTrainer, build_game_with_aptitude};
+use matsuri_core::{
+    MatsuriConfig, MatsuriData, MatsuriSearchTrainer, MatsuriTrainer, build_game_with_aptitude,
+};
 use umaai::Config;
 use umaai::runner::Runner;
 use umaai_cli::frontend::{PrintFrontend, PrintOptions, Verbosity};

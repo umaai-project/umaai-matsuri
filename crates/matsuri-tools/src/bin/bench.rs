@@ -31,7 +31,8 @@ use anyhow::{Context, Result, bail};
 use matsuri_core::game::Action;
 use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckTracker, P90Config, QuitStatus};
 use matsuri_core::{
-    MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer, Qie, build_game_with_aptitude,
+    MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer, Qie,
+    build_game_with_aptitude,
 };
 use matsuri_sim::baseline::judge;
 use rand::SeedableRng;

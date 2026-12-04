@@ -8,24 +8,28 @@
 //! - `run,turn,N,s,chosen,best,regret_off,regret_prod,gap,indep_se,na,nb,total,cand`：一次生产搜索；
 //! - `cand,turn,N,s,i,n,mean,sd,se`：逐候选样本数 / 均分 / 标准差 / 均分标准误；
 //! - `pair,turn,N,s,a,b,m,md,paired_se,indep_se`：前两名的配对差（公共序号前缀）；
-//! - `alloc,turn,N,s,hist`：UCB 预算分配直方图；
+//! - `alloc,turn,N,s,hist`：UCB / SH 预算分配直方图；
+//! - `sh,turn,N,s,rounds,traj,r0_alive,final_alive,flip,a,b,paired_z`：SH 轮次轨迹、早轮误杀、终局翻转与配对 Z；
 //! - `cobj,turn,s,tag,chosen,official_of_chosen,official_best`：目标口径对照（官方 1.0 vs 生产）。
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use matsuri_core::game::Action;
-use matsuri_core::{MatsuriConfig, MatsuriData, MatsuriGame, MatsuriTrainer, build_game_with_aptitude};
+use matsuri_core::{
+    MatsuriConfig, MatsuriData, MatsuriGame, MatsuriTrainer, SearchSchemeKind,
+    build_game_with_aptitude,
+};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use std::sync::Arc;
 use umaai_core::Data;
 use umaai_core::gamedata::{EventChoice, EventData};
 use umasim::game::{Game, Trainer};
-use umasim::search::{FlatSearch, NoTerminal, SearchConfig};
+use umasim::search::{FlatSearch, NoTerminal, SearchConfig, SearchProbe, SearchScheme};
 
 const DATA_ROOT: &str = "data";
+const SH_GROUP_ALIGN: usize = 256;
 
 struct Env {
     engine: umaai::Config,
@@ -153,20 +157,90 @@ fn search_once(
     config: &MatsuriConfig,
     engine: &SearchConfig,
     n: usize,
+    scheme: SearchSchemeKind,
     ucb: bool,
     record: bool,
     pt: f64,
     search_seed: u64,
-) -> Result<umasim::search::SearchOutput<Action>> {
+) -> Result<(umasim::search::SearchOutput<Action>, Option<SearchProbe>)> {
     let mut cfg = engine.clone().with_search_n(n);
-    cfg.use_ucb = ucb;
+    match scheme {
+        SearchSchemeKind::Ucb => {
+            cfg.scheme = SearchScheme::Ucb;
+            cfg.use_ucb = ucb;
+        }
+        SearchSchemeKind::Sh => {
+            cfg.scheme = SearchScheme::sh(n);
+            cfg.search_group_size = SH_GROUP_ALIGN;
+        }
+    }
     cfg.record_ordered_rollouts = record;
     cfg.pt_favor_rate = pt;
     let mut rng = StdRng::seed_from_u64(search_seed);
+    let probe = Arc::new(Mutex::new(Vec::new()));
     let search = FlatSearch::<MatsuriGame>::new(cfg)
         .with_rollout_trainer(MatsuriTrainer::new(config.clone()))
-        .with_parallel(true);
-    search.search::<NoTerminal, _>(game, actions, &mut rng, |_| NoTerminal)
+        .with_parallel(true)
+        .with_probe(Arc::clone(&probe));
+    let out = search.search::<NoTerminal, _>(game, actions, &mut rng, |_| NoTerminal)?;
+    let last_probe = probe.lock().ok().and_then(|mut list| list.pop());
+    Ok((out, last_probe))
+}
+
+fn parse_scheme(args: &[String]) -> Result<SearchSchemeKind> {
+    match args.iter().position(|a| a == "--scheme") {
+        Some(i) => {
+            let val = args
+                .get(i + 1)
+                .context("--scheme 缺少值（应为 ucb 或 sh）")?;
+            match val.as_str() {
+                "ucb" => Ok(SearchSchemeKind::Ucb),
+                "sh" => Ok(SearchSchemeKind::Sh),
+                other => bail!("--scheme 仅支持 ucb 或 sh（当前 {other}）"),
+            }
+        }
+        None => Ok(SearchSchemeKind::Ucb),
+    }
+}
+
+/// 在共同前缀 `0..min_n` 上找出均分最高的候选下标（无法计算时返回 `fallback`）
+fn best_at_min_n(
+    ordered: Option<&umasim::search::OrderedRollouts>,
+    cand: usize,
+    min_n: usize,
+    fallback: usize,
+) -> usize {
+    let Some(ordered) = ordered else {
+        return fallback;
+    };
+    if min_n == 0 {
+        return fallback;
+    }
+    let mut best_idx = fallback;
+    let mut best_mean = f64::NEG_INFINITY;
+    for i in 0..cand {
+        let Some(row) = ordered.per_candidate.get(i) else {
+            continue;
+        };
+        let mut sum = 0.0;
+        let mut cnt = 0usize;
+        for val in row.iter().take(min_n) {
+            if let Some(v) = val
+                && v.is_finite()
+            {
+                sum += *v;
+                cnt += 1;
+            }
+        }
+        if cnt > 0 {
+            let mean = sum / cnt as f64;
+            if mean > best_mean {
+                best_mean = mean;
+                best_idx = i;
+            }
+        }
+    }
+    best_idx
 }
 
 fn parse_usize(args: &[String], name: &str, default: usize) -> Result<usize> {
@@ -204,14 +278,27 @@ fn main() -> Result<()> {
         .into_iter()
         .map(|t| t as i32)
         .collect();
+    let scheme = parse_scheme(&args)?;
+    let scheme_name = match scheme {
+        SearchSchemeKind::Ucb => "ucb",
+        SearchSchemeKind::Sh => "sh",
+    };
     let env = Env::load()?;
-    let config = env.config.clone();
+    let mut config = env.config.clone();
+    config.search.scheme = scheme;
     let engine = env.engine.search.clone();
     let prod_pt = config.deck.trainer.pt_favor_rate;
 
     println!(
-        "# meta seed={seed} nt={seeds} ref_n={ref_n} ref_roots={ref_roots} prod_pt={prod_pt} ucb={} group={} cpuct={} exp_sd={}",
-        engine.use_ucb, engine.search_group_size, engine.search_cpuct, engine.expected_search_stdev
+        "# meta seed={seed} nt={seeds} ref_n={ref_n} ref_roots={ref_roots} prod_pt={prod_pt} scheme={scheme_name} ucb={} group={} cpuct={} exp_sd={}",
+        engine.use_ucb,
+        if scheme == SearchSchemeKind::Sh {
+            SH_GROUP_ALIGN
+        } else {
+            engine.search_group_size
+        },
+        engine.search_cpuct,
+        engine.expected_search_stdev
     );
 
     let roots = capture_roots(&env, &config, seed, turns.clone())?;
@@ -226,12 +313,13 @@ fn main() -> Result<()> {
         let mut truth_sd = [[0.0f64; 2]; 32];
         for (oi, pt) in [1.0f64, prod_pt].into_iter().enumerate() {
             for r in 0..ref_roots {
-                let out = search_once(
+                let (out, _) = search_once(
                     &game,
                     &actions,
                     &config,
                     &engine,
                     ref_n,
+                    SearchSchemeKind::Ucb,
                     false,
                     false,
                     pt,
@@ -266,14 +354,22 @@ fn main() -> Result<()> {
         );
 
         for &n in &ns {
+            let mut sh_r0_elim = 0usize;
+            let mut sh_final_elim = 0usize;
+            let mut sh_flips = 0usize;
+            let mut sh_total_sum = 0usize;
+            let mut sh_paired_z_sum = 0.0f64;
+            let mut sh_paired_z_cnt = 0usize;
+
             for s in 0..seeds {
-                let record = n * cand <= 120_000;
-                let out = search_once(
+                let record = scheme == SearchSchemeKind::Sh || n * cand <= 120_000;
+                let (out, probe) = search_once(
                     &game,
                     &actions[..cand],
                     &config,
                     &engine,
                     n,
+                    scheme,
                     true,
                     record,
                     prod_pt,
@@ -296,13 +392,14 @@ fn main() -> Result<()> {
                 let indep = (se_a * se_a + se_b * se_b).sqrt();
                 let regret_off = truth[best_off][0] - truth[chosen][0];
                 let regret_prod = truth[best_off][1] - truth[chosen][1];
+                let total_cnt: u32 = counts.iter().sum();
                 println!(
                     "run,{turn},{n},{s},{chosen},{best_off},{regret_off:.4},{regret_prod:.4},{:.4},{:.4},{},{},{},{}",
                     means[a] - means[b],
                     indep,
                     counts[a],
                     counts[b],
-                    counts.iter().sum::<u32>(),
+                    total_cnt,
                     cand
                 );
                 for i in 0..cand {
@@ -329,18 +426,89 @@ fn main() -> Result<()> {
                     .collect::<Vec<_>>()
                     .join("|");
                 println!("alloc,{turn},{n},{s},{body}");
+
+                let (pair_a, pair_b) = if scheme == SearchSchemeKind::Sh
+                    && let Some(last_round) = probe.as_ref().and_then(|p| p.sh_rounds.last())
+                    && last_round.len() >= 2
+                {
+                    (last_round[0], last_round[1])
+                } else {
+                    (a, b)
+                };
+                let mut paired_z = 0.0f64;
                 if let Some(ordered) = out.ordered_rollouts.as_ref() {
                     // 保持历史符号 `a − b`：`paired_diff(x, y)` 记 `y − x`，故两臂对调
                     let empty: &[Option<f64>] = &[];
-                    let left = ordered.per_candidate.get(b).map_or(empty, Vec::as_slice);
-                    let right = ordered.per_candidate.get(a).map_or(empty, Vec::as_slice);
+                    let left = ordered
+                        .per_candidate
+                        .get(pair_b)
+                        .map_or(empty, Vec::as_slice);
+                    let right = ordered
+                        .per_candidate
+                        .get(pair_a)
+                        .map_or(empty, Vec::as_slice);
                     if let Some(paired) = matsuri_tools::stat::paired_diff(left, right) {
+                        if paired.se > 0.0 && paired.mean.is_finite() {
+                            paired_z = paired.mean / paired.se;
+                            sh_paired_z_sum += paired_z.abs();
+                            sh_paired_z_cnt += 1;
+                        }
                         println!(
-                            "pair,{turn},{n},{s},{a},{b},{},{:.4},{:.4},{indep:.4}",
+                            "pair,{turn},{n},{s},{pair_a},{pair_b},{},{:.4},{:.4},{indep:.4}",
                             paired.n, paired.mean, paired.se
                         );
                     }
                 }
+
+                if scheme == SearchSchemeKind::Sh {
+                    let sh_rounds = probe
+                        .as_ref()
+                        .map(|p| p.sh_rounds.as_slice())
+                        .unwrap_or(&[]);
+                    let traj = sh_rounds
+                        .iter()
+                        .map(|r| r.len().to_string())
+                        .collect::<Vec<_>>()
+                        .join(">");
+                    let r0_alive = sh_rounds.first().is_some_and(|r| r.contains(&best_off));
+                    let final_alive = sh_rounds.last().is_some_and(|r| r.contains(&best_off));
+                    if !r0_alive {
+                        sh_r0_elim += 1;
+                    }
+                    if !final_alive {
+                        sh_final_elim += 1;
+                    }
+                    let min_n = counts.iter().copied().min().unwrap_or(0) as usize;
+                    let min_best = best_at_min_n(out.ordered_rollouts.as_ref(), cand, min_n, a);
+                    let flipped = chosen != min_best;
+                    if flipped {
+                        sh_flips += 1;
+                    }
+                    sh_total_sum += total_cnt as usize;
+                    println!(
+                        "sh,{turn},{n},{s},{},{traj},{},{},{},{pair_a},{pair_b},{paired_z:.4}",
+                        sh_rounds.len(),
+                        usize::from(r0_alive),
+                        usize::from(final_alive),
+                        usize::from(flipped),
+                    );
+                }
+            }
+
+            if scheme == SearchSchemeKind::Sh && seeds > 0 {
+                let denom = seeds as f64;
+                let avg_pz = if sh_paired_z_cnt > 0 {
+                    sh_paired_z_sum / sh_paired_z_cnt as f64
+                } else {
+                    0.0
+                };
+                println!(
+                    "# sh_summary turn={turn} N={n} seeds={seeds} r0_elim_rate={:.4} final_elim_rate={:.4} flip_rate={:.4} avg_total={:.1} avg_paired_z={avg_pz:.4}",
+                    sh_r0_elim as f64 / denom,
+                    sh_final_elim as f64 / denom,
+                    sh_flips as f64 / denom,
+                    sh_total_sum as f64 / denom,
+                );
             }
         }
 
@@ -350,12 +518,13 @@ fn main() -> Result<()> {
             let total = n + (cand - 1) * engine.search_group_size;
             let un = (total / cand).max(1);
             for s in 0..seeds.min(12) {
-                let out = search_once(
+                let (out, _) = search_once(
                     &game,
                     &actions[..cand],
                     &config,
                     &engine,
                     un,
+                    SearchSchemeKind::Ucb,
                     false,
                     false,
                     prod_pt,
@@ -376,12 +545,13 @@ fn main() -> Result<()> {
         // 目标口径对照：均匀分配，同根种子，官方 vs 生产
         for s in 0..seeds.min(10) {
             for (tag, pt) in [("off", 1.0f64), ("prod", prod_pt)] {
-                let out = search_once(
+                let (out, _) = search_once(
                     &game,
                     &actions[..cand],
                     &config,
                     &engine,
                     4096,
+                    SearchSchemeKind::Ucb,
                     false,
                     false,
                     pt,
