@@ -315,8 +315,21 @@ impl MatsuriGame {
                 self.distribute_hint(&mut streams.turn_fixed)?;
             }
             Stage::Train => {
-                let actions = self.list_actions()?;
-                let selection = trainer.select_action(self, &actions, decision)?;
+                let mut actions_buf = [
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                ];
+                let len = self.list_actions_into(&mut actions_buf);
+                let actions = &actions_buf[..len];
+                let selection = trainer.select_action(self, actions, decision)?;
                 let action = actions.get(selection).ok_or_else(|| {
                     anyhow!(
                         "训练员返回的动作下标越界: {selection}（候选 {} 个）",
