@@ -203,11 +203,14 @@ impl MatsuriGame {
     /// 不走数据表（`event_extras` 只登记剧本事件）；② `event_extras` 按 `(event_id, choice)`
     /// 定位的剧本效果（最低演目槽 / 解一个 debuff）。
     pub(crate) fn apply_event_extra(&mut self, event_id: u32, choice: usize) {
+        let diag_on = umaai_core::diag::enabled();
         let mut parts: Vec<String> = Vec::new();
         // ① 追加訓練上档（体力 −5、训练轴 +5）：附带治疗变胖
         if event_id == EXTRA_TRAIN_EVENT_ID && choice == 0 && self.is_fat() {
             self.uma_mut().flags.ill.remove(Ill::FAT);
-            parts.push("解除变胖".to_owned());
+            if diag_on {
+                parts.push("解除变胖".to_owned());
+            }
         }
         // ② 剧本事件额外效果
         if let Some(extra) = self
@@ -220,21 +223,24 @@ impl MatsuriGame {
             let gauge_before = self.acts.gauge;
             if extra.act_gauge_lowest > 0 {
                 self.gain_lowest_act_gauge(extra.act_gauge_lowest);
-                for (act, (before, after)) in
-                    gauge_before.iter().zip(self.acts.gauge.iter()).enumerate()
-                {
-                    if before != after {
-                        parts.push(format!("演目{act}槽{before}→{after}"));
+                if diag_on {
+                    for (act, (before, after)) in
+                        gauge_before.iter().zip(self.acts.gauge.iter()).enumerate()
+                    {
+                        if before != after {
+                            parts.push(format!("演目{act}槽{before}→{after}"));
+                        }
                     }
                 }
             }
             if extra.clear_debuff
                 && let Some(name) = self.clear_one_debuff()
+                && diag_on
             {
                 parts.push(format!("解除{name}"));
             }
         }
-        if !parts.is_empty() {
+        if diag_on && !parts.is_empty() {
             diag!(
                 "【事件附加】T{} 事件#{} 选项{} {}",
                 self.turn(),
