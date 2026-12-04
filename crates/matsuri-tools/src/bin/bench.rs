@@ -183,6 +183,7 @@ fn play_with_engine(
     trainer: &impl Trainer<MatsuriGame>,
 ) -> Result<Outcome> {
     let mut game = build_game_with_aptitude(engine, config, env.data.clone())?;
+    game.record_events = false;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
     game.run_stage(trainer, &mut rng)?;
