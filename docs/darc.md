@@ -7,12 +7,12 @@
 
 ## 1. 定位与默认开关
 
-- **生产默认关闭（不会在对局中自动开启）**：`[search.darc] enabled = false` 是功能总开关，关闭时 100% 走引擎原生 UCB 快路径，零额外开销，`SearchSummary.darc` 恒为 `None`。仅当用户在配置或工作目录覆盖层显式设置 `enabled = true` 后，对局中才会按实时运气 $Z_{\text{luck}}(t)$ 与安全门控动态调节 $\lambda(s_t)$。
-- **阶段 1 默认关闭的原因与 Wave 4A 推荐配置**：
-  1. **配对 SH 已落地（Wave 4A）**：在 `scheme = "ucb"` 下开启 D-ARC 仍须回退均匀 CRN 采样（`use_ucb = false`），在 `search_n = 8192` 下算力约为 UCB 的 **3.5–4 倍**；Wave 4A 落地引擎级 `SearchScheme::Sh` 与 `PairedQuantileSh` 后，推荐开启 D-ARC 时同步设置 **`scheme = "sh"` + `search_n = 4096`**——100 对 CRN 验证（`73300..73399`）相对 `D-ARC + Uniform(4096)` 均分 **`+128.6`**（`59W/38L/3T`，P50 `+114.5` / P90 `+412.7` / P95 `+233.8` / P99 `+620.9`，`main`/`shadow` 双正向）且整局加速 **`1.099×`**（相对生产 `Uniform 8192` 预计 `> 2.2×`）；
-  2. **1-ply 收益定位**：阶段 1 仅在根节点做 1-ply 分布重排，核心目标是先打牢「零漂移、零早盘噪声、跨构筑不崩盘」地基，真正显著拉开 P90/P95/P99 天花板需等后续分位数网络与多步截断随机树（Wave 4B–4D）落地后再评估默认开启；
-  3. **零回归风险**：保持默认关闭（`scheme = "ucb"`, `search_n = 8192`, `[search.darc] enabled = false`）可确保现有玩家与历史回归基线逐位不变，需要体验或冲榜时在覆盖层写入 `[search] scheme = "sh"`, `search_n = 4096` 与 `[search.darc] enabled = true` 即可启用。
-- **开启期约束**：`enabled = true` 时，构造期锁定主搜索器 `radical_factor_max = 0.0`、`record_ordered_rollouts = true` 并预建默认无偏复评器 `unbiased_eval_n = 256.min(search_n)`（外部显式调用 `.with_unbiased_eval_n(n)` 时按调用方覆盖）；其中 `scheme = "ucb"` 强制 `use_ucb = false`（均匀 CRN + `coarse_advice` 同步记录），`scheme = "sh"` 则通过 `PairedQuantileSh`（首轮冻结 $(\lambda, \delta, \text{Gate})$）直接驱动引擎级 CRN 配对 SH，不再强制均匀采样。
+- **生产默认开启（Wave 5 起配合 `scheme = "race"`）**：自 Wave 5 起，仓内默认配置为 `[search] scheme = "race"`、`search_n = 8192`、`[search.darc] enabled = true`。如需回退旧版纯均值基线，在覆盖层或 CLI 设置 `scheme = "ucb"` 与 `[search.darc] enabled = false` 即可（关闭时 `SearchSummary.darc` 恒为 `None`）。
+- **三种搜索方案与 D-ARC 的配合方式**：
+  1. **`scheme = "race"` + `darc.enabled = true`（生产默认，Wave 5）**：自适应 CRN 配对 Racing 在首轮（64 局）后冻结 $(\lambda, z_{\text{luck}}, \sigma_{\text{rem}}, \text{Gate})$；$\lambda > 0$ 时每轮在同 $n$ 存活集上保护 D-ARC 首选及目标分不劣于均值头名的右尾候选免于均值 Z 检验误杀，终局仅在等样本数存活集 `alive` 上执行 `darc::pick`。100 局 `N=8192` 非蒸馏 CRN 配对验证相对 `UCB(8192)`：Mean `-53.7 ± 141.4`（`t=-0.38`，51W/49L），**P50 `+57.0` / P90 `+63.2` / P95 `+469.6` / P99 `+711.7`**，同时节省 **30.8%** rollout、整局提速 **1.18×**（20 局 `N=1024` 亦实现 P50/P90/P95/P99 全正向且提速 **1.49×**）；
+  2. **`scheme = "sh"` + `darc.enabled = true`（Wave 4A 保留）**：通过 `PairedQuantileSh`（首轮冻结上下文 + 每轮按 `darc::rank` 排序）驱动引擎级 CRN 配对 SH，与 `Race + D-ARC` 按 `scheme` 互斥分发、互不冲突；
+  3. **`scheme = "ucb"` + `darc.enabled = true`（兼容路径）**：为避免不等样本数下的尾部 $\operatorname{UCVaR}_\alpha$ 偏差，强制 `use_ucb = false` 回退均匀 CRN 采样（`cand × search_n`）。
+- **开启期约束**：`enabled = true` 时，构造期锁定主搜索器 `radical_factor_max = 0.0`、`record_ordered_rollouts = true` 并预建默认无偏复评器 `unbiased_eval_n = 256.min(search_n)`（外部显式调用 `.with_unbiased_eval_n(n)` 时按调用方覆盖）。
 - **跨仓边界**：D-ARC 数学与门控逻辑全部留在剧本仓；`umaai_next/` 仅提供无剧本语义的通用 `SearchScheme::Sh` 与排名回调钩子（默认 `Ucb` 逐位不变）。
 
 ---
@@ -58,7 +58,7 @@
 
 | 参数 | 默认值 | 校验约束 | 含义 |
 |---|---:|---|---|
-| `enabled` | `false` | — | 总开关 |
+| `enabled` | `true` | — | 总开关（Wave 5 起默认开启，配合 `scheme = "race"`） |
 | `alpha` | `0.15` | $(0, 1]$ | $\operatorname{UCVaR}_\alpha$ 右尾分位带宽 |
 | `lambda_max` | `0.35` | $[0, 1]$ | 风险预算上限 $\lambda_{\max}$ |
 | `k` | `2.5` | $> 0$ | Logistic 斜率 |
@@ -92,7 +92,7 @@
 |---|---|---|
 | `Train` | **生效** | `FlatSearch` 后试算实时 $(z, \sigma_{\text{rem}})$ 并 `darc::rank`，离线提交一次 `offline_luck` |
 | `Advice`（两段 SH 粗筛 + 精搜） | **生效** | Stage 1 粗筛仅用只读克隆试算并按 D-ARC `objective` 排序扩容（不推进 tracker）；Stage 2 精搜用 `hand_official_score`（未晋级时回落 Stage 1 缓存）试算、`darc::rank` 并仅在此时提交一次 `offline_luck` |
-| `Advice`（单段精搜，候选 $\le 8$） | **生效** | 与两段 Stage 2 复用同一排序与提交逻辑 |
+| `Advice`（`Race` / `Sh` Top-32 直入） | **生效** | 启发式 Top-32 直接进入 `Race`（右尾保护 + 同 $n$ 存活集 `darc::pick`）或 `PairedQuantileSh`；`Ucb` 候选 $\le 8$ 走单段精搜 |
 | `Event` | **不生效** | 保持纯均值排序（`SearchSummary.darc == None`），不消费 `external_luck`；但在离线自博弈且 `darc.enabled == true` 时仍向 `offline_luck` 提交 `DecisionSurface::Event`，防止事件搜索技能收益泄漏为后续回合 `z_luck` 的正向漂移 |
 
 ---

@@ -9,10 +9,12 @@
 //! **生成与剧本侧结算**，通用数值入账仍走引擎 `BaseGame::apply_event`。
 //! 事件抑制 = 合宿规则层（剧本自持）+ 引擎 `no_event_turns` 基线层，合并为单一判定。
 
+use std::sync::OnceLock;
+
 use anyhow::{Result, anyhow};
 use rand::Rng;
 use rand::seq::IndexedRandom;
-use umaai_core::gamedata::{ActionValue, EventData};
+use umaai_core::gamedata::{ActionValue, EventData, TriggerType};
 use umaai_core::{Data, Ill};
 use umasim::game::{FriendOutState, Game, sample_bucket};
 
@@ -26,6 +28,63 @@ pub(crate) const EXTRA_TRAIN_EVENT_ID: u32 = 102;
 /// 友人（吾妻）出行解锁事件 ID（`809052004` 求むるは、新たな書）
 pub(crate) const FRIEND_OUT_EVENT_ID: u32 = 809052004;
 
+/// 全局只读事件概率与固定事件索引缓存（首次初始化，热路径零 HashMap 查找与全表扫描）
+pub(crate) struct CachedEventData {
+    pub(crate) event_dist: [f64; 4],
+    pub(crate) extra_train: f64,
+    pub(crate) hint_attr: f64,
+    pub(crate) friend_click: f64,
+    pub(crate) friend_unlock_low: f64,
+    pub(crate) friend_unlock_high: f64,
+    pub(crate) base_hint_rate: f64,
+    pub(crate) no_event_mask: u128,
+    pub(crate) story_by_turn: Vec<Vec<&'static EventData>>,
+    pub(crate) story_random: Vec<&'static EventData>,
+}
+
+pub(crate) fn cached_event_data() -> Result<&'static CachedEventData> {
+    static CACHE: OnceLock<CachedEventData> = OnceLock::new();
+    if let Some(c) = CACHE.get() {
+        return Ok(c);
+    }
+    let data = Data::get()?;
+    let mut no_event_mask = 0u128;
+    for &t in &data.consts.no_event_turns {
+        if (0..128).contains(&t) {
+            no_event_mask |= 1u128 << (t as u32);
+        }
+    }
+    let mut story_by_turn: Vec<Vec<&'static EventData>> = vec![Vec::new(); 80];
+    let mut story_random: Vec<&'static EventData> = Vec::new();
+    for ev in &data.events.story_events {
+        match &ev.trigger {
+            TriggerType::Random { .. } => story_random.push(ev),
+            TriggerType::Code => {}
+            TriggerType::Fixed { turns } => {
+                for &t in turns {
+                    if (0..80).contains(&t) {
+                        story_by_turn[t as usize].push(ev);
+                    }
+                }
+            }
+        }
+    }
+    let built = CachedEventData {
+        event_dist: data.consts.get_event_distribution(),
+        extra_train: data.event_prob("extra_train").unwrap_or(0.0),
+        hint_attr: data.event_prob("hint_attr").unwrap_or(0.0),
+        friend_click: data.event_prob("friend_click").unwrap_or(0.0),
+        friend_unlock_low: data.event_prob("friend_unlock_low").unwrap_or(0.0),
+        friend_unlock_high: data.event_prob("friend_unlock_high").unwrap_or(0.0),
+        base_hint_rate: data.consts.base_hint_rate / 100.0,
+        no_event_mask,
+        story_by_turn,
+        story_random,
+    };
+    let _ = CACHE.set(built);
+    CACHE.get().ok_or_else(|| anyhow!("事件缓存初始化失败"))
+}
+
 impl MatsuriGame {
     /// 回合开始事件链（引擎契约 `Game::generate_events` 的剧本实现）
     ///
@@ -35,19 +94,37 @@ impl MatsuriGame {
         let Ok(data) = Data::get() else {
             return vec![];
         };
-        // ① 固定回合事件：引擎通用 + 剧本自有
-        let mut fixed = self.list_turn_events(&data.events.story_events);
-        fixed.extend(self.list_turn_events(&self.data.scenario_events));
+        let Ok(ev_cache) = cached_event_data() else {
+            return vec![];
+        };
+        let turn = self.turn();
+        // ① 固定回合事件：引擎通用（O(1) 查表）+ 剧本自有
+        let mut fixed = Vec::new();
+        if ev_cache.story_random.is_empty() && (0..80).contains(&turn) {
+            for &ev in &ev_cache.story_by_turn[turn as usize] {
+                fixed.push(ev.clone());
+            }
+        } else {
+            fixed = self.list_turn_events(&data.events.story_events);
+        }
+        for ev in &self.data.scenario_events {
+            match &ev.trigger {
+                TriggerType::Random { .. } => fixed.push(ev.clone()),
+                TriggerType::Code => {}
+                TriggerType::Fixed { turns } => {
+                    if turns.contains(&turn) {
+                        fixed.push(ev.clone());
+                    }
+                }
+            }
+        }
         if !fixed.is_empty() {
-            diag!("【事件链】T{} 固定事件 {} 件", self.turn(), fixed.len());
+            diag!("【事件链】T{} 固定事件 {} 件", turn, fixed.len());
             return fixed;
         }
-        // ② 抑制判定（合宿规则 + 引擎基线）
+        // ② 抑制判定（合宿规则 + 引擎基线位掩码）
         if self.random_events_suppressed() {
-            diag!(
-                "【事件链】T{} 随机事件抑制（合宿 / 引擎禁事件回合）",
-                self.turn()
-            );
+            diag!("【事件链】T{} 随机事件抑制（合宿 / 引擎禁事件回合）", turn);
             return vec![];
         }
         // ③ 友人出行解锁：首次点击后（BeforeUnlock）按羁绊高低取概率，命中后本回合只发生这一件
@@ -55,28 +132,38 @@ impl MatsuriGame {
             let friendship = self
                 .friend_person_index()
                 .map_or(0, |index| self.persons[index].friendship());
-            let key = if friendship < 60 {
-                "friend_unlock_low"
+            let prob = if friendship < 60 {
+                ev_cache.friend_unlock_low
             } else {
-                "friend_unlock_high"
+                ev_cache.friend_unlock_high
             };
-            if rng.random_bool(data.event_prob(key).unwrap_or(0.0))
+            if rng.random_bool(prob)
                 && let Some(event) = data.events.friend_events.get("out")
             {
-                diag!("【事件链】T{} 友人出行解锁 #{}", self.turn(), event.id);
+                diag!("【事件链】T{} 友人出行解锁 #{}", turn, event.id);
                 return vec![event.clone()];
             }
         }
         // ④ 一般随机事件分布（支援卡连续 / 马娘 / 掉心情）
-        let Ok(bucket) = sample_bucket(&data.consts.get_event_distribution(), rng) else {
+        let Ok(bucket) = sample_bucket(&ev_cache.event_dist, rng) else {
             return vec![];
         };
-        diag!("【事件链】T{} 随机事件桶 {bucket}", self.turn());
+        diag!("【事件链】T{} 随机事件桶 {bucket}", turn);
         match bucket {
             0 => {
-                // 支援卡连续事件：只取可用 **支援卡** 人头（友人 / 团队不计入连续事件）
-                let candidates = self.card_event_candidates();
-                let Some(&person_index) = candidates.choose(rng) else {
+                // 支援卡连续事件：栈上收集可用支援卡人头，零 Vec 分配
+                let mut buf = [0usize; 16];
+                let mut len = 0usize;
+                for index in 0..self.persons.len() {
+                    if self.persons[index].origin == PersonOrigin::Card
+                        && self.person_is_available(index)
+                        && len < buf.len()
+                    {
+                        buf[len] = index;
+                        len += 1;
+                    }
+                }
+                let Some(&person_index) = buf[..len].choose(rng) else {
                     return vec![];
                 };
                 self.base
@@ -93,7 +180,7 @@ impl MatsuriGame {
                 .collect(),
             2 => {
                 // 掉心情只在第 12 回合之后进入分布
-                if self.turn() >= 12 {
+                if turn >= 12 {
                     data.system_event("drop_motivation")
                         .ok()
                         .cloned()
@@ -108,11 +195,6 @@ impl MatsuriGame {
     }
 
     /// 随机事件是否抑制：合宿规则层优先，其次引擎 `no_event_turns` 基线层
-    ///
-    /// 合宿规则：第 1 年合宿两类随机事件都发生；
-    /// 第 2/3 年**常规**合宿回合两类都不发生；**延长段事件轴等同正常回合**——支援卡连续 /
-    /// 普通马娘 / 掉心情等随机事件均可触发（仅训练全变稽古），故不经过合宿抑制层、只按引擎
-    /// 基线判定。固定事件不经过本判定。引擎基线层为 STUB，等剧本专属禁事件回合表出来只替换第二层。
     pub(crate) fn random_events_suppressed(&self) -> bool {
         if self.plan.camp_zone
             && self.plan.camp_regular
@@ -120,8 +202,14 @@ impl MatsuriGame {
         {
             return true;
         }
+        let turn = self.turn();
+        if (0..128).contains(&turn)
+            && let Ok(c) = cached_event_data()
+        {
+            return (c.no_event_mask >> (turn as u32)) & 1 != 0;
+        }
         Data::get()
-            .map(|data| data.consts.no_event_turns.contains(&self.turn()))
+            .map(|data| data.consts.no_event_turns.contains(&turn))
             .unwrap_or(true)
     }
 
@@ -203,11 +291,14 @@ impl MatsuriGame {
     /// 不走数据表（`event_extras` 只登记剧本事件）；② `event_extras` 按 `(event_id, choice)`
     /// 定位的剧本效果（最低演目槽 / 解一个 debuff）。
     pub(crate) fn apply_event_extra(&mut self, event_id: u32, choice: usize) {
+        let diag_on = umaai_core::diag::enabled();
         let mut parts: Vec<String> = Vec::new();
         // ① 追加訓練上档（体力 −5、训练轴 +5）：附带治疗变胖
         if event_id == EXTRA_TRAIN_EVENT_ID && choice == 0 && self.is_fat() {
             self.uma_mut().flags.ill.remove(Ill::FAT);
-            parts.push("解除变胖".to_owned());
+            if diag_on {
+                parts.push("解除变胖".to_owned());
+            }
         }
         // ② 剧本事件额外效果
         if let Some(extra) = self
@@ -220,21 +311,24 @@ impl MatsuriGame {
             let gauge_before = self.acts.gauge;
             if extra.act_gauge_lowest > 0 {
                 self.gain_lowest_act_gauge(extra.act_gauge_lowest);
-                for (act, (before, after)) in
-                    gauge_before.iter().zip(self.acts.gauge.iter()).enumerate()
-                {
-                    if before != after {
-                        parts.push(format!("演目{act}槽{before}→{after}"));
+                if diag_on {
+                    for (act, (before, after)) in
+                        gauge_before.iter().zip(self.acts.gauge.iter()).enumerate()
+                    {
+                        if before != after {
+                            parts.push(format!("演目{act}槽{before}→{after}"));
+                        }
                     }
                 }
             }
             if extra.clear_debuff
                 && let Some(name) = self.clear_one_debuff()
+                && diag_on
             {
                 parts.push(format!("解除{name}"));
             }
         }
-        if !parts.is_empty() {
+        if diag_on && !parts.is_empty() {
             diag!(
                 "【事件附加】T{} 事件#{} 选项{} {}",
                 self.turn(),
@@ -305,6 +399,7 @@ impl MatsuriGame {
     }
 
     /// 支援卡事件人头候选：可用支援卡（`PersonOrigin::Card`）人头下标
+    #[cfg(test)]
     pub(crate) fn card_event_candidates(&self) -> Vec<usize> {
         (0..self.persons.len())
             .filter(|index| {

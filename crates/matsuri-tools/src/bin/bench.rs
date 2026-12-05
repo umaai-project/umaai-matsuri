@@ -32,7 +32,7 @@ use matsuri_core::game::Action;
 use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckTracker, P90Config, QuitStatus};
 use matsuri_core::{
     MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer, Qie,
-    build_game_with_aptitude,
+    SearchSchemeKind, build_game_with_aptitude,
 };
 use matsuri_sim::baseline::judge;
 use rand::SeedableRng;
@@ -183,6 +183,7 @@ fn play_with_engine(
     trainer: &impl Trainer<MatsuriGame>,
 ) -> Result<Outcome> {
     let mut game = build_game_with_aptitude(engine, config, env.data.clone())?;
+    game.record_events = false;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
     game.run_stage(trainer, &mut rng)?;
@@ -631,6 +632,114 @@ fn cmd_baseline(env: &Env, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// 统计 `bench game` 搜索模式下各决策面（Train / Advice / Event）的计划 rollout 数与决策次数
+struct SearchRolloutCounter {
+    inner: MatsuriSearchTrainer,
+    scheme: SearchSchemeKind,
+    search_n: usize,
+    train_calls: AtomicU64,
+    train_rollouts: AtomicU64,
+    advice_calls: AtomicU64,
+    advice_rollouts: AtomicU64,
+    event_calls: AtomicU64,
+    event_rollouts: AtomicU64,
+}
+
+impl SearchRolloutCounter {
+    fn new(inner: MatsuriSearchTrainer, scheme: SearchSchemeKind, search_n: usize) -> Self {
+        Self {
+            inner,
+            scheme,
+            search_n,
+            train_calls: AtomicU64::new(0),
+            train_rollouts: AtomicU64::new(0),
+            advice_calls: AtomicU64::new(0),
+            advice_rollouts: AtomicU64::new(0),
+            event_calls: AtomicU64::new(0),
+            event_rollouts: AtomicU64::new(0),
+        }
+    }
+
+    fn print_summary(&self, total_games: usize) {
+        let g = total_games.max(1) as f64;
+        let tc = self.train_calls.load(Ordering::Relaxed);
+        let tr = self.train_rollouts.load(Ordering::Relaxed);
+        let ac = self.advice_calls.load(Ordering::Relaxed);
+        let ar = self.advice_rollouts.load(Ordering::Relaxed);
+        let ec = self.event_calls.load(Ordering::Relaxed);
+        let er = self.event_rollouts.load(Ordering::Relaxed);
+        let tot = tr + ar + er;
+        println!(
+            "# rollouts_per_game={:.1} train={:.1}({:.1}c) advice={:.1}({:.1}c) event={:.1}({:.1}c)",
+            tot as f64 / g,
+            tr as f64 / g,
+            tc as f64 / g,
+            ar as f64 / g,
+            ac as f64 / g,
+            er as f64 / g,
+            ec as f64 / g,
+        );
+    }
+}
+
+impl Trainer<MatsuriGame> for SearchRolloutCounter {
+    fn select_action(
+        &self,
+        game: &MatsuriGame,
+        actions: &[Action],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        let is_advice = !actions.is_empty()
+            && actions
+                .iter()
+                .all(|action| matches!(action, Action::AssignAdvice(_)));
+        let res = self.inner.select_action(game, actions, rng)?;
+        if let Some(health) = self.inner.last_health() {
+            if is_advice {
+                self.advice_calls.fetch_add(1, Ordering::Relaxed);
+                // UCB 两段教诲 Stage 1 粗筛（<=32 × min(search_n, 256)）未挂入主 probe，此处一并计入
+                let extra = if self.scheme == SearchSchemeKind::Ucb && actions.len() > 8 {
+                    actions.len().min(32) * self.search_n.min(256)
+                } else {
+                    0
+                };
+                self.advice_rollouts
+                    .fetch_add((health.planned + extra) as u64, Ordering::Relaxed);
+            } else {
+                self.train_calls.fetch_add(1, Ordering::Relaxed);
+                self.train_rollouts
+                    .fetch_add(health.planned as u64, Ordering::Relaxed);
+            }
+        }
+        Ok(res)
+    }
+
+    fn select_choice(
+        &self,
+        game: &MatsuriGame,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        self.inner.select_choice(game, choices, rng)
+    }
+
+    fn select_event_choice(
+        &self,
+        game: &MatsuriGame,
+        event: &EventData,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        let res = self.inner.select_event_choice(game, event, choices, rng)?;
+        if let Some(health) = self.inner.last_health() {
+            self.event_calls.fetch_add(1, Ordering::Relaxed);
+            self.event_rollouts
+                .fetch_add(health.planned as u64, Ordering::Relaxed);
+        }
+        Ok(res)
+    }
+}
+
 /// 整局：bench game --games 20 --seed 61444 [--search-n 0] [--warmup 1]
 fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
     let games = parse_usize(args, "--games", 10)?;
@@ -656,6 +765,21 @@ fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
 
     let mut config = env.config.clone();
     config.search.search_n = search_n;
+    if let Some(raw_scheme) = parse_arg(args, "--scheme") {
+        config.search.scheme = match raw_scheme.as_str() {
+            "ucb" => SearchSchemeKind::Ucb,
+            "sh" => SearchSchemeKind::Sh,
+            "race" => SearchSchemeKind::Race,
+            other => bail!("--scheme 仅支持 ucb / sh / race（当前 {other}）"),
+        };
+    } else if args.iter().any(|arg| arg == "--scheme") {
+        bail!("--scheme 缺少值（应为 ucb / sh / race）");
+    }
+    if args.iter().any(|arg| arg == "--darc") {
+        config.search.darc.enabled = true;
+    } else if args.iter().any(|arg| arg == "--no-darc") {
+        config.search.darc.enabled = false;
+    }
     if no_distilled {
         config.distilled = None;
     }
@@ -664,7 +788,10 @@ fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
             config.clone(),
             env.engine.search.clone().with_search_n(search_n),
         )?;
-        run_batch(env, &config, &trainer, games, seed, warmup, search_n)
+        let counted = SearchRolloutCounter::new(trainer, config.search.scheme, search_n);
+        run_batch(env, &config, &counted, games, seed, warmup, search_n)?;
+        counted.print_summary(games + warmup);
+        Ok(())
     } else {
         let mut trainer = MatsuriTrainer::new(config.clone());
         if let Some(path) = policy_file {
@@ -676,6 +803,27 @@ fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
 }
 
 /// 批量跑局并打印 CSV + 汇总
+fn play_from_template(
+    template: &MatsuriGame,
+    seed: u64,
+    trainer: &impl Trainer<MatsuriGame>,
+) -> Result<Outcome> {
+    let mut game = template.clone();
+    game.set_rule_master(seed);
+    let mut rng = StdRng::seed_from_u64(seed);
+    game.run_stage(trainer, &mut rng)?;
+    while game.next() {
+        game.run_stage(trainer, &mut rng)?;
+    }
+    game.on_simulation_end(trainer, &mut rng)?;
+    Ok(Outcome {
+        score: game.uma().calc_score()?,
+        pt: game.uma().total_pt()?,
+        skill_pt: game.uma().skill_pt,
+        turn: game.turn(),
+    })
+}
+
 fn run_batch<T: Trainer<MatsuriGame>>(
     env: &Env,
     config: &MatsuriConfig,
@@ -685,8 +833,10 @@ fn run_batch<T: Trainer<MatsuriGame>>(
     warmup: usize,
     search_n: usize,
 ) -> Result<()> {
+    let mut template = build_game_with_aptitude(&env.engine, config, env.data.clone())?;
+    template.record_events = false;
     for index in 0..warmup {
-        let _ = play(env, config, seed + index as u64, trainer)?;
+        let _ = play_from_template(&template, seed + index as u64, trainer)?;
     }
     let mut total = std::time::Duration::ZERO;
     let mut scores = Vec::with_capacity(games);
@@ -695,7 +845,7 @@ fn run_batch<T: Trainer<MatsuriGame>>(
     for index in 0..games {
         let run_seed = seed + index as u64;
         let started = Instant::now();
-        let outcome = play(env, config, run_seed, trainer)?;
+        let outcome = play_from_template(&template, run_seed, trainer)?;
         let elapsed = started.elapsed();
         total += elapsed;
         scores.push(outcome.score);

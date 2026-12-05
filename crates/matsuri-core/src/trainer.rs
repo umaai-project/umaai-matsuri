@@ -353,19 +353,19 @@ impl MatsuriTrainer {
         // 守门 ②：合宿禁令（合宿训练回合内休息 / 比赛 = 浪费训练等级 buff，强制不选）
         // 体力危险线 32 以下仍保命休息
         if game.plan.camp_train(game.forced_rest) && game.uma().vital > 32 {
-            let training_actions: Vec<usize> = actions
+            let first_train = actions
                 .iter()
-                .enumerate()
-                .filter(|(_, action)| matches!(action, Action::Train(_) | Action::ActTrain(_)))
-                .map(|(index, _)| index)
-                .collect();
-            if !training_actions.is_empty() {
-                // 合宿期间只从训练/稽古里选（进打分表但排除休息/比赛/出行）
+                .position(|action| matches!(action, Action::Train(_) | Action::ActTrain(_)));
+            if let Some(first_index) = first_train {
+                // 合宿期间只从训练/稽古里选（进打分表但排除休息/比赛/出行；零 Vec 分配）
                 let model = Model::new(game, &self.config.deck.trainer)?;
-                let mut best = training_actions[0];
+                let mut best = first_index;
                 let mut best_value = f64::NEG_INFINITY;
-                for &index in &training_actions {
-                    let value = model.action_value(&actions[index]);
+                for (index, action) in actions.iter().enumerate() {
+                    if !matches!(action, Action::Train(_) | Action::ActTrain(_)) {
+                        continue;
+                    }
+                    let value = model.action_value(action);
                     if value.is_nan() {
                         continue;
                     }
@@ -645,7 +645,7 @@ impl Trainer<MatsuriGame> for MatsuriTrainer {
         if choices.len() == 1 {
             return Ok(0);
         }
-        let model = Model::new(game, &self.config.deck.trainer)?;
+        let model = Model::new_for_event(game, &self.config.deck.trainer)?;
         let mut best = 0;
         let mut best_value = f64::NEG_INFINITY;
         for (index, group) in choices.iter().enumerate() {
@@ -676,7 +676,7 @@ impl Trainer<MatsuriGame> for MatsuriTrainer {
         if choices.len() == 1 {
             return Ok(0);
         }
-        let model = Model::new(game, &self.config.deck.trainer)?;
+        let model = Model::new_for_event(game, &self.config.deck.trainer)?;
         let mut best = 0;
         let mut best_value = f64::NEG_INFINITY;
         for (index, group) in choices.iter().enumerate() {

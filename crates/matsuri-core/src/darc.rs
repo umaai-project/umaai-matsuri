@@ -39,10 +39,10 @@ pub struct DarcConfig {
 }
 
 impl Default for DarcConfig {
-    /// 与仓内默认层 `[search.darc]` 段同值（默认关闭）
+    /// 与仓内默认层 `[search.darc]` 段同值（默认开启）
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             alpha: 0.15,
             lambda_max: 0.35,
             k: 2.5,

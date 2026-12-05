@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, bail};
 use matsuri_core::game::Action;
 use matsuri_core::{
-    MatsuriConfig, MatsuriData, MatsuriGame, MatsuriTrainer, SearchSchemeKind,
-    build_game_with_aptitude,
+    MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer,
+    SearchSchemeKind, build_game_with_aptitude,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -164,6 +164,26 @@ fn search_once(
     search_seed: u64,
 ) -> Result<(umasim::search::SearchOutput<Action>, Option<SearchProbe>)> {
     let mut cfg = engine.clone().with_search_n(n);
+    cfg.record_ordered_rollouts = record;
+    cfg.pt_favor_rate = pt;
+    if scheme == SearchSchemeKind::Race {
+        let mut race_cfg = config.clone();
+        race_cfg.search.scheme = SearchSchemeKind::Race;
+        race_cfg.search.search_n = n;
+        race_cfg.search.pt_favor_rate = Some(pt);
+        let trainer = MatsuriSearchTrainer::new(race_cfg, cfg)?;
+        let mut rng = StdRng::seed_from_u64(search_seed);
+        let (out_term, last_probe) = trainer.search_root_with_probe(game, actions, &mut rng)?;
+        let mut out = umasim::search::SearchOutput::with_terminals_and_best(
+            out_term.actions,
+            out_term.action_results,
+            vec![umasim::search::NoTerminalStats; actions.len()],
+            out_term.radical_factor,
+            out_term.best_action_idx,
+        )?;
+        out.ordered_rollouts = out_term.ordered_rollouts;
+        return Ok((out, last_probe));
+    }
     match scheme {
         SearchSchemeKind::Ucb => {
             cfg.scheme = SearchScheme::Ucb;
@@ -173,9 +193,8 @@ fn search_once(
             cfg.scheme = SearchScheme::sh(n);
             cfg.search_group_size = SH_GROUP_ALIGN;
         }
+        SearchSchemeKind::Race => unreachable!(),
     }
-    cfg.record_ordered_rollouts = record;
-    cfg.pt_favor_rate = pt;
     let mut rng = StdRng::seed_from_u64(search_seed);
     let probe = Arc::new(Mutex::new(Vec::new()));
     let search = FlatSearch::<MatsuriGame>::new(cfg)
@@ -192,11 +211,12 @@ fn parse_scheme(args: &[String]) -> Result<SearchSchemeKind> {
         Some(i) => {
             let val = args
                 .get(i + 1)
-                .context("--scheme 缺少值（应为 ucb 或 sh）")?;
+                .context("--scheme 缺少值（应为 ucb / sh / race）")?;
             match val.as_str() {
                 "ucb" => Ok(SearchSchemeKind::Ucb),
                 "sh" => Ok(SearchSchemeKind::Sh),
-                other => bail!("--scheme 仅支持 ucb 或 sh（当前 {other}）"),
+                "race" => Ok(SearchSchemeKind::Race),
+                other => bail!("--scheme 仅支持 ucb / sh / race（当前 {other}）"),
             }
         }
         None => Ok(SearchSchemeKind::Ucb),
@@ -282,10 +302,14 @@ fn main() -> Result<()> {
     let scheme_name = match scheme {
         SearchSchemeKind::Ucb => "ucb",
         SearchSchemeKind::Sh => "sh",
+        SearchSchemeKind::Race => "race",
     };
     let env = Env::load()?;
     let mut config = env.config.clone();
     config.search.scheme = scheme;
+    if args.iter().any(|a| a == "--no-distilled") {
+        config.distilled = None;
+    }
     let engine = env.engine.search.clone();
     let prod_pt = config.deck.trainer.pt_favor_rate;
 
@@ -362,7 +386,7 @@ fn main() -> Result<()> {
             let mut sh_paired_z_cnt = 0usize;
 
             for s in 0..seeds {
-                let record = scheme == SearchSchemeKind::Sh || n * cand <= 120_000;
+                let record = scheme != SearchSchemeKind::Ucb || n * cand <= 120_000;
                 let (out, probe) = search_once(
                     &game,
                     &actions[..cand],
@@ -460,7 +484,7 @@ fn main() -> Result<()> {
                     }
                 }
 
-                if scheme == SearchSchemeKind::Sh {
+                if matches!(scheme, SearchSchemeKind::Sh | SearchSchemeKind::Race) {
                     let sh_rounds = probe
                         .as_ref()
                         .map(|p| p.sh_rounds.as_slice())
@@ -495,7 +519,7 @@ fn main() -> Result<()> {
                 }
             }
 
-            if scheme == SearchSchemeKind::Sh && seeds > 0 {
+            if matches!(scheme, SearchSchemeKind::Sh | SearchSchemeKind::Race) && seeds > 0 {
                 let denom = seeds as f64;
                 let avg_pz = if sh_paired_z_cnt > 0 {
                     sh_paired_z_sum / sh_paired_z_cnt as f64
@@ -512,6 +536,9 @@ fn main() -> Result<()> {
             }
         }
 
+        if args.iter().any(|a| a == "--skip-extra") {
+            continue;
+        }
         // 等预算对照：均匀分配（每候选 n=总预算/候选数）vs UCB，回答「预算不够还是分配错了」
         for &n in &ns {
             // UCB 的计划总量 ≈ n + (cand-1) × 首组大小；均匀分配用同一总量除以候选数

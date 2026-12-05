@@ -24,6 +24,20 @@ use super::{
 };
 use crate::diag;
 
+/// 单遍训练位扫描结果（供估值层复用，避免对 `distribution[train]` 重复遍历）
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TrainSlotEval {
+    pub(crate) advice: ParticipantAdvice,
+    pub(crate) buffs: umasim::game::CardTrainingEffect,
+    pub(crate) shining: usize,
+    pub(crate) person_count: usize,
+    pub(crate) gauge_add: [i32; 5],
+    pub(crate) fs_base_weighted: f64,
+    pub(crate) fs_lesson_weight: f64,
+    pub(crate) hint_count: i32,
+    pub(crate) kensan_hit: bool,
+}
+
 /// 上层训练数值（剧本来源增量；体力 / 干劲改动也在这里汇总）
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct TrainingUpper {
@@ -216,11 +230,70 @@ impl MatsuriGame {
         train: usize,
         keiko: bool,
     ) -> Result<(TrainingPreview, ParticipantAdvice, usize)> {
-        let advice = self.participant_advice(train);
-        let shining = self.shining_count(train);
-        let buffs = self.calc_training_buff(train)?;
-        let failure_rate = self.calc_training_failure_rate_inner(&buffs, train, &advice)?;
-        let mut value = self.calc_training_value_inner(&buffs, train, &advice)?;
+        let thresholds = &Data::get()?.consts.training_vital_threshold;
+        self.preview_training_fast(train, keiko, thresholds)
+    }
+
+    /// 估值层融合训练预览（单遍同时返回羁绊因子、入槽增量与研鑽命中）
+    pub(crate) fn preview_training_eval(
+        &self,
+        train: usize,
+        keiko: bool,
+        thresholds: &[Vec<f32>],
+        kensan_act: Option<usize>,
+    ) -> Result<(TrainingPreview, TrainSlotEval)> {
+        if train >= 5 {
+            return Err(anyhow::anyhow!("普通训练下标越界: {train}（训练位 0–4）"));
+        }
+        let scan = self.scan_train_slot_eval(train, kensan_act);
+        let failure_rate = self.calc_training_failure_rate_with_thresholds(
+            &scan.buffs,
+            train,
+            &scan.advice,
+            thresholds,
+        )?;
+        let mut value = self.calc_training_value_fast(
+            &scan.buffs,
+            train,
+            &scan.advice,
+            keiko,
+            scan.shining > 0,
+            scan.person_count,
+        )?;
+        if self.is_fat() {
+            value.status_pt[0] = 0;
+        }
+        Ok((
+            TrainingPreview {
+                value,
+                failure_rate,
+                keiko,
+            },
+            scan,
+        ))
+    }
+
+    /// 热路径训练预览（零原子操作、单遍扫描训练位、直接透传 `keiko` 与阈值表）
+    pub(crate) fn preview_training_fast(
+        &self,
+        train: usize,
+        keiko: bool,
+        thresholds: &[Vec<f32>],
+    ) -> Result<(TrainingPreview, ParticipantAdvice, usize)> {
+        if train >= 5 {
+            return Err(anyhow::anyhow!("普通训练下标越界: {train}（训练位 0–4）"));
+        }
+        let (advice, buffs, shining, person_count) = self.scan_train_slot(train);
+        let failure_rate =
+            self.calc_training_failure_rate_with_thresholds(&buffs, train, &advice, thresholds)?;
+        let mut value = self.calc_training_value_fast(
+            &buffs,
+            train,
+            &advice,
+            keiko,
+            shining > 0,
+            person_count,
+        )?;
         // 【变胖】预览与正式结算同口径：训练 / 排练速度增量归零
         if self.is_fat() {
             value.status_pt[0] = 0;
@@ -411,6 +484,11 @@ impl MatsuriGame {
         preview
     }
 
+    /// 在给定演目账本副本上模拟动作资源侧（供估值层零原子开销调用；与正式结算同源）
+    pub(crate) fn act_resources_on_fast(&self, acts: &mut ActLedger, action: &Action) {
+        self.act_resources_on(acts, action);
+    }
+
     /// 在给定演目账本副本上模拟动作资源侧（预览用；与正式结算同源助手）
     fn act_resources_on(&self, acts: &mut ActLedger, action: &Action) {
         let started = self.scenario_started();
@@ -507,8 +585,7 @@ impl MatsuriGame {
             train,
             act: keiko.then(|| self.act_of_train(train)),
         };
-        let advice = self.participant_advice(train);
-        let buffs = self.calc_training_buff(train)?;
+        let (advice, buffs, shining, person_count) = self.scan_train_slot(train);
         let failure_rate = self.calc_training_failure_rate_inner(&buffs, train, &advice)?;
         let fail_prob = f64::from(failure_rate) / 100.0;
         if rng.random_bool(fail_prob) {
@@ -520,7 +597,14 @@ impl MatsuriGame {
             );
             return self.apply_training_failure(fail_prob, rng);
         }
-        let mut value = self.calc_training_value_inner(&buffs, train, &advice)?;
+        let mut value = self.calc_training_value_fast(
+            &buffs,
+            train,
+            &advice,
+            keiko,
+            shining > 0,
+            person_count,
+        )?;
         // 【变胖】训练 / 排练的速度增量归零；训练后事件 / 休息 / 出行 / 比赛 / 事件仍可加速度
         if self.is_fat() {
             value.status_pt[0] = 0;
@@ -552,8 +636,8 @@ impl MatsuriGame {
                 self.add_act_level(act, 1);
                 self.acts.gauge[act] = 0;
             }
-            // 助カの支え：稽古获得（重置次数）
-            if self.participant_advice(train).effect.support_assist {
+            // 助カの支え：稽古获得（重置次数；复用本次结算已算好的 advice）
+            if advice.effect.support_assist {
                 self.assist_support_left = self.data.rules.assist_support.count;
                 diag!(
                     "【助力支撑】T{} 稽古#{} 获得 重置为 {}",
@@ -634,10 +718,22 @@ impl MatsuriGame {
         keiko: bool,
         advice: &ParticipantAdvice,
     ) -> TrainingUpper {
+        let friend_training = self.shining_count(train) > 0;
+        self.training_upper_with_shining(train, lower, keiko, advice, friend_training)
+    }
+
+    /// [`Self::training_upper_with`] 的闪彩复用版（避免同一候选重复扫描 distribution）
+    pub(crate) fn training_upper_with_shining(
+        &self,
+        train: usize,
+        lower: &ActionValue,
+        keiko: bool,
+        advice: &ParticipantAdvice,
+        friend_training: bool,
+    ) -> TrainingUpper {
         let advice = advice.effect;
         let presentation = self.presentation_bonus();
         let five_types = self.deck_has_five_types();
-        let friend_training = self.shining_count(train) > 0;
         let act = self.act_of_train(train);
         let act_effect = keiko.then(|| self.act_effect(act));
 
@@ -778,7 +874,8 @@ impl MatsuriGame {
         let mut friendship_sum = 0;
         let mut friendship_count = 0;
         let lesson = advice.relationship_gain;
-        let mut hint_persons: Vec<usize> = Vec::new();
+        let mut hint_persons = [0usize; 8];
+        let mut hint_len = 0usize;
         let mut friend_clicked = false;
         let mut yayoi_clicked = false;
         let mut reporter_clicked = false;
@@ -815,8 +912,9 @@ impl MatsuriGame {
                 friendship_sum += self.persons[person_index].friendship() - before;
                 friendship_count += 1;
             }
-            if self.persons[person_index].hint() {
-                hint_persons.push(person_index);
+            if self.persons[person_index].hint() && hint_len < hint_persons.len() {
+                hint_persons[hint_len] = person_index;
+                hint_len += 1;
             }
             match person_type {
                 PersonType::Yayoi => yayoi_clicked = true,
@@ -837,11 +935,12 @@ impl MatsuriGame {
             0
         };
         let hints_before = self.uma().total_hints;
+        let hint_slice = &hint_persons[..hint_len];
         if all_hint {
-            for person_index in &hint_persons {
-                self.do_hint_with_bonus(*person_index, hint_level_bonus, rng)?;
+            for &person_index in hint_slice {
+                self.do_hint_with_bonus(person_index, hint_level_bonus, rng)?;
             }
-        } else if let Some(&person_index) = hint_persons.choose(rng) {
+        } else if let Some(&person_index) = hint_slice.choose(rng) {
             self.do_hint_with_bonus(person_index, hint_level_bonus, rng)?;
         }
         // 临时诊断（H3 产生率对账用）：普通/排练、全结算与否、红点数
@@ -850,12 +949,12 @@ impl MatsuriGame {
             "【灵感回合】T{} {} 红点{} 全结算={}",
             self.turn(),
             if keiko { "排练" } else { "训练" },
-            hint_persons.len(),
+            hint_len,
             all_hint
         );
-        // 加练（非夏合宿；引擎基础局口径）
-        let extra_train_prob = Data::get()?.event_prob("extra_train")?;
-        if !self.is_xiahesu() && rng.random_bool(extra_train_prob) {
+        // 加练（非夏合宿；引擎基础局口径，走静态概率缓存）
+        let ev_cache = super::event::cached_event_data()?;
+        if !self.is_xiahesu() && rng.random_bool(ev_cache.extra_train) {
             let mut event = umasim::game::extra_training_event(train)?;
             if let Some(yayoi) = self.person_index_of_type(PersonType::Yayoi) {
                 event.person_index = Some(yayoi as i32);
@@ -889,8 +988,7 @@ impl MatsuriGame {
                     }
                 }
                 _ => {
-                    let prob = Data::get()?.event_prob("friend_click")?;
-                    if rng.random_bool(prob)
+                    if rng.random_bool(ev_cache.friend_click)
                         && let Some(event) = Data::get()?.events.friend_events.get("click")
                     {
                         self.unresolved_events.push(event.clone());
@@ -902,7 +1000,7 @@ impl MatsuriGame {
         let summary = AfterTrainSummary {
             friendship_sum,
             friendship_count,
-            hint_count: hint_persons.len(),
+            hint_count: hint_len,
             queued,
             friend_clicked,
             yayoi_clicked,
@@ -925,17 +1023,26 @@ impl MatsuriGame {
         rng: &mut impl Rng,
     ) -> Result<()> {
         let data = Data::get()?;
-        let attr_prob = data.event_prob("hint_attr")?;
+        let attr_prob = super::event::cached_event_data()?.hint_attr;
         let card_id = self.persons[person_index].card_id();
         // 每卡上限 = 5 × 技能池（`cardDB.json` 的 `skillCount`）；查不到回退引擎常量
         let max_hint = card_id
             .and_then(|id| self.data.card_skills.get(&id))
             .map_or(data.consts.max_hint_per_card, |count| 5 * count);
         let card = card_id.and_then(|card_id| {
-            self.base
+            if self
+                .base
                 .deck
-                .iter()
-                .position(|card| card.card_id == card_id)
+                .get(person_index)
+                .is_some_and(|c| c.card_id == card_id)
+            {
+                Some(person_index)
+            } else {
+                self.base
+                    .deck
+                    .iter()
+                    .position(|card| card.card_id == card_id)
+            }
         });
         let (hint_level, hint_count) = match card {
             Some(index) => {
@@ -943,12 +1050,16 @@ impl MatsuriGame {
                     .min(5)
                     .min(max_hint - self.base.deck[index].total_hints)
                     .max(0);
-                // 灵感次数按**当前羁绊**现算（只依赖阈值固有，与闪彩无关）。
-                // 训练后羁绊已由 `after_train` 的 `add_friendship` 同步，所以本条灵感
-                // 能立即吃到本回合训练带来的门槛提升。
-                let count = 1 + self.base.deck[index]
-                    .calc_threshold_effect(&self.base.deck)
-                    .hint_count_bonus;
+                // 灵感次数按**当前羁绊**现算（复用预计算阈值缓存，与闪彩无关）。
+                let count = 1 + if let Some(cache) = self.card_effects.get(index) {
+                    cache
+                        .threshold_effect(self.base.deck[index].friendship)
+                        .hint_count_bonus
+                } else {
+                    self.base.deck[index]
+                        .calc_threshold_effect(&self.base.deck)
+                        .hint_count_bonus
+                };
                 (level, count)
             }
             None => (1 + level_bonus, 1),
@@ -980,7 +1091,9 @@ impl MatsuriGame {
                 skill_levels += effective_level;
                 umasim::game::hint_skill_event(effective_level, person_index)
             };
-            if let Some(index) = card {
+            if (self.record_events || umaai_core::diag::enabled())
+                && let Some(index) = card
+            {
                 event.name = format!("{} - {}", event.name, self.base.deck[index].short_name());
             }
             self.unresolved_events.push(event);

@@ -315,8 +315,21 @@ impl MatsuriGame {
                 self.distribute_hint(&mut streams.turn_fixed)?;
             }
             Stage::Train => {
-                let actions = self.list_actions()?;
-                let selection = trainer.select_action(self, &actions, decision)?;
+                let mut actions_buf = [
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                    super::Action::Rest,
+                ];
+                let len = self.list_actions_into(&mut actions_buf);
+                let actions = &actions_buf[..len];
+                let selection = trainer.select_action(self, actions, decision)?;
                 let action = actions.get(selection).ok_or_else(|| {
                     anyhow!(
                         "训练员返回的动作下标越界: {selection}（候选 {} 个）",
@@ -329,8 +342,10 @@ impl MatsuriGame {
             Stage::AfterTrain => {
                 // 本回合动作与训练后处理挂出的事件统一在这里结算：
                 // 比赛奖励 / 出行 / 红点 / 友人点击 / 加练 / 失败事件等。
-                let after_events = std::mem::take(&mut self.unresolved_events);
-                self.run_event_queue(after_events, trainer, decision, &mut streams.event)?;
+                if !self.unresolved_events.is_empty() {
+                    let after_events = std::mem::take(&mut self.unresolved_events);
+                    self.run_event_queue(after_events, trainer, decision, &mut streams.event)?;
+                }
             }
             Stage::End => {
                 // 合宿计数：比赛 / 强制休息回合不计入，计满窗口长度后本次合宿结束。
@@ -349,8 +364,10 @@ impl MatsuriGame {
                 // 剧本结算：発表会 / 本番 → 合宿结束全演目 Lv+1 → 自选比赛区间判定
                 self.settle_turn_end()?;
                 // End 阶段挂出的事件（自选比赛达标的生涯比赛胜利奖励）在本回合内结算
-                let end_events = std::mem::take(&mut self.unresolved_events);
-                self.run_event_queue(end_events, trainer, decision, &mut streams.event)?;
+                if !self.unresolved_events.is_empty() {
+                    let end_events = std::mem::take(&mut self.unresolved_events);
+                    self.run_event_queue(end_events, trainer, decision, &mut streams.event)?;
+                }
                 // 教诲窗口：先应用融合（配置预设），再把 120 个分配候选交给 Trainer
                 self.settle_advice_window(trainer, decision)?;
                 // turn 66（Senior 10 月前半行动后）进化技能：只记 hint_level + 1

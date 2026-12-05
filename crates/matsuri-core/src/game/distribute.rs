@@ -14,7 +14,6 @@
 
 use anyhow::Result;
 use rand::Rng;
-use umaai_core::Data;
 use umasim::game::{Game, Person, PersonType};
 
 use super::MatsuriGame;
@@ -115,23 +114,22 @@ impl MatsuriGame {
         })
     }
 
-    /// 亮起演目的担当（卡 / 神驹）强制锁位（不判不在）
+    /// 亮起演目的担当（卡 / 神驹）强制锁位（不判不在；单遍扫描，各演目对应不同训练位故顺序不变）
     fn place_locked(&mut self, practice: &[bool; 5]) {
+        if !practice.iter().any(|&lit| lit) {
+            return;
+        }
         let mut locked = 0;
-        for (act, lit) in practice.iter().enumerate() {
-            if !*lit {
+        for person_index in 0..self.persons.len() {
+            let Some(act) = self.persons[person_index].act else {
+                continue;
+            };
+            if act >= 5 || !practice[act] || !self.person_is_available(person_index) {
                 continue;
             }
             let train = self.train_of_act(act);
-            for person_index in 0..self.persons.len() {
-                if self.persons[person_index].act != Some(act)
-                    || !self.person_is_available(person_index)
-                {
-                    continue;
-                }
-                if self.push_to_train(train, person_index) {
-                    locked += 1;
-                }
+            if self.push_to_train(train, person_index) {
+                locked += 1;
             }
         }
         if locked > 0 {
@@ -140,6 +138,129 @@ impl MatsuriGame {
                 self.turn(),
                 (0..5).filter(|act| practice[*act]).collect::<Vec<_>>()
             );
+        }
+    }
+
+    /// 预计算各演目本回合剧本得意率（发布会 + 教诲），供 `distribute_others` 复用
+    #[inline]
+    fn turn_act_deyilv(&self) -> (i32, [i32; 5]) {
+        let base_dy = self.presentation_bonus().deyilv;
+        let act_dy = std::array::from_fn(|act| {
+            base_dy
+                + self
+                    .advice_slot_effect_ref(act)
+                    .map_or_else(|| self.advice_slot_effect(act).deyilv, |e| e.deyilv)
+        });
+        (base_dy, act_dy)
+    }
+
+    /// 卡/NPC 人头快速落位（与 `Game::distribute_person` 逐位一致；预计算不在概率 + 闭式分桶）
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn distribute_card_or_npc_fast(
+        &mut self,
+        person_index: usize,
+        locked: bool,
+        base_dy: i32,
+        act_dy: &[i32; 5],
+        p_card: f64,
+        p_npc: f64,
+        rng: &mut impl Rng,
+    ) {
+        let person = &self.persons[person_index];
+        let pt = person.base.person_type;
+        let train_type = person.base.train_type as usize;
+        let absent_prob = match pt {
+            PersonType::Card => p_card,
+            PersonType::Npc => p_npc,
+            _ => {
+                let r = self.absent_weight(person_index);
+                if r > 0 {
+                    r as f64 / (500 + r) as f64
+                } else {
+                    0.0
+                }
+            }
+        };
+        if absent_prob > 0.0 && rng.random_bool(absent_prob) {
+            return;
+        }
+        let word = rng.next_u64();
+        if locked {
+            return;
+        }
+        let p_i32 = person_index as i32;
+        if train_type > 4 {
+            // NPC / 均匀 [100; 5]：与 bucket_of(word, &[100; 5]) 逐位一致
+            let intended = ((((u128::from(word) * 500u128) >> 64) as i64) / 100) as usize;
+            let d = &self.base.distribution;
+            let chosen = if d[intended].len() >= TRAIN_CAP || d[intended].contains(&p_i32) {
+                let mut feasible = [100i32; 5];
+                for (t, w) in feasible.iter_mut().enumerate() {
+                    if d[t].len() >= TRAIN_CAP || d[t].contains(&p_i32) {
+                        *w = 0;
+                    }
+                }
+                bucket_of(word, &feasible)
+            } else {
+                Some(intended)
+            };
+            if let Some(train) = chosen {
+                self.base.distribution[train].push(p_i32);
+            }
+            return;
+        }
+        let dy = if person_index < self.base.deck.len() {
+            let card = &self.base.deck[person_index];
+            let card_dy = if let Some(cache) = self.card_effects.get(person_index) {
+                if let Some((k, v)) = cache.shining_extra
+                    && self.shining_count(0) > 0
+                {
+                    let mut eff = cache.threshold_effect(card.friendship);
+                    eff.add_effect_line(k, v);
+                    eff.deyilv
+                } else {
+                    cache.threshold_effect_ref(card.friendship).deyilv
+                }
+            } else {
+                card.calc_training_effect(self, 0).deyilv
+            };
+            let scen_dy = person.act.map_or(base_dy, |act| act_dy[act]);
+            (card_dy + scen_dy as f32) as i32
+        } else {
+            0
+        };
+        let total = 500i64 + i64::from(dy);
+        let intended = if total > 0 && dy >= -100 {
+            let pick = ((u128::from(word) * total as u128) >> 64) as i64;
+            let before = (train_type as i64) * 100;
+            if pick < before {
+                (pick / 100) as usize
+            } else if pick < before + 100 + i64::from(dy) {
+                train_type
+            } else {
+                ((pick - i64::from(dy)) / 100) as usize
+            }
+        } else {
+            let mut weights = [100i32; 5];
+            weights[train_type] += dy;
+            bucket_of(word, &weights).unwrap_or(0)
+        };
+        let d = &self.base.distribution;
+        let chosen = if d[intended].len() >= TRAIN_CAP || d[intended].contains(&p_i32) {
+            let mut feasible = [100i32; 5];
+            feasible[train_type] += dy;
+            for (t, w) in feasible.iter_mut().enumerate() {
+                if d[t].len() >= TRAIN_CAP || d[t].contains(&p_i32) {
+                    *w = 0;
+                }
+            }
+            bucket_of(word, &feasible)
+        } else {
+            Some(intended)
+        };
+        if let Some(train) = chosen {
+            self.base.distribution[train].push(p_i32);
         }
     }
 
@@ -153,42 +274,59 @@ impl MatsuriGame {
         practice_train: &[bool; 5],
         rng: &mut impl Rng,
     ) -> Result<()> {
-        let sequence = [
-            PersonType::Yayoi,
-            PersonType::Reporter,
-            PersonType::Card,
-            PersonType::Npc,
-        ];
         let friend_index = self.friend_person_index();
+        let (base_dy, act_dy) = self.turn_act_deyilv();
+        let absent_card = 50 - self.base.absent_rate_drop;
+        let p_card = if absent_card > 0 {
+            absent_card as f64 / (500 + absent_card) as f64
+        } else {
+            0.0
+        };
+        let p_npc = 50.0 / 550.0;
+        // 单遍分桶收集 4 类人头下标（紧凑 u8 栈数组 96B，零分配，严格保持 Yayoi → Reporter → Card → Npc 顺序）
+        let mut buckets = [[0u8; 24]; 4];
+        let mut lens = [0usize; 4];
+        for person_index in 0..self.persons.len() {
+            if Some(person_index) == friend_index || !self.person_is_available(person_index) {
+                continue;
+            }
+            let b = match self.persons[person_index].base.person_type {
+                PersonType::Yayoi => 0,
+                PersonType::Reporter => 1,
+                PersonType::Card => 2,
+                PersonType::Npc => 3,
+                _ => continue,
+            };
+            if lens[b] < 24 && person_index < 256 {
+                buckets[b][lens[b]] = person_index as u8;
+                lens[b] += 1;
+            }
+        }
         let mut guests_hidden = 0;
-        for ty in sequence {
-            for person_index in 0..self.persons.len() {
-                if self.persons[person_index].person_type() != ty {
-                    continue;
-                }
-                if Some(person_index) == friend_index {
-                    continue;
-                }
-                if !self.person_is_available(person_index) {
-                    continue;
-                }
-                // 亮起演目的担当已锁位，不再参与普通分布
-                if let Some(act) = self.persons[person_index].act
-                    && practice[act]
-                {
-                    // 锁位分支补消费：按「未锁位时 distribute_person 会抽多少」推进随机流，
-                    // 避免后续人头的抽取游标整体错位（不改变落位结果）
-                    self.burn_locked_person(person_index, rng)?;
-                    continue;
-                }
-                if matches!(ty, PersonType::Yayoi | PersonType::Reporter) {
-                    if !self.place_guest_outside_practice(person_index, practice_train, rng) {
+        for b in 0..4 {
+            for &raw in &buckets[b][..lens[b]] {
+                let person_index = usize::from(raw);
+                let locked = self.persons[person_index]
+                    .act
+                    .is_some_and(|act| practice[act]);
+                if b < 2 {
+                    if locked {
+                        self.burn_locked_person(person_index, rng)?;
+                    } else if !self.place_guest_outside_practice(person_index, practice_train, rng)
+                    {
                         guests_hidden += 1;
                     }
-                    continue;
+                } else {
+                    self.distribute_card_or_npc_fast(
+                        person_index,
+                        locked,
+                        base_dy,
+                        &act_dy,
+                        p_card,
+                        p_npc,
+                        rng,
+                    );
                 }
-                // 神驹按剧本口径也有不在率（STUB：absent_weight = 50，U29）；其余走各自权重
-                Game::distribute_person(self, person_index as i32, true, rng)?;
             }
         }
         if guests_hidden > 0 {
@@ -285,12 +423,19 @@ impl MatsuriGame {
             self.finals_done && (crate::URA_START_TURN..=crate::MAX_TURN).contains(&self.turn);
         let camp = self.plan.camp_train(self.forced_rest);
         for (act, lit) in practice.iter().enumerate() {
-            let effect = self.advice_slot_effect(act);
+            let (cooperate_split, camp_extra_person) =
+                self.advice_slot_effect_ref(act).map_or_else(
+                    || {
+                        let e = self.advice_slot_effect(act);
+                        (e.cooperate_split, e.camp_extra_person)
+                    },
+                    |e| (e.cooperate_split, e.camp_extra_person),
+                );
             // 協力 801：该演目每个担当（卡 + 神驹）各 +1 处
-            let mut count = effect.cooperate_split;
+            let mut count = cooperate_split;
             // 転成 101：合宿中该演目每个担当各 +1 处
             if *lit && camp {
-                count += effect.camp_extra_person;
+                count += camp_extra_person;
             }
             // URA 本番演出：该演目稽古的**编成卡**各 +1 人（不含友人 / 团体 / 神驹）
             let finals_extra = if finals && *lit {
@@ -362,50 +507,61 @@ impl MatsuriGame {
 
     /// 灵感（Hint）分配：基础公式 + 卡面加成 + 剧本加成；排练 5 种卡时全灵感图标
     pub(crate) fn distribute_hints(&mut self, rng: &mut impl Rng) -> Result<()> {
-        let data = Data::get()?;
-        let base_hint_rate = data.consts.base_hint_rate / 100.0;
-        // 剧本灵感率加成：发布会 + 该卡担当演目的教え（逐人现算，避免每回合临时 Vec）
+        let base_hint_rate = super::event::cached_event_data()?.base_hint_rate;
         let presentation = self.presentation_bonus();
         let practice = self.practice_acts();
         let five_types = self.deck_has_five_types();
-        // 该人头当前是否落在某个排练位上（分身同 person_index 可能重复占位，只记一次）
-        let mut on_practice = vec![false; self.persons.len()];
-        for (train, on_practice_slot) in practice.iter().enumerate() {
-            if !*on_practice_slot {
-                continue;
-            }
-            for &index in &self.base.distribution[train] {
-                if index >= 0
-                    && let Some(slot) = on_practice.get_mut(index as usize)
-                {
-                    *slot = true;
+        let mut on_practice_mask = 0u64;
+        if five_types {
+            for (train, on_practice_slot) in practice.iter().enumerate() {
+                if !*on_practice_slot {
+                    continue;
+                }
+                for &index in &self.base.distribution[train] {
+                    if index >= 0 && (index as usize) < 64 {
+                        on_practice_mask |= 1u64 << (index as usize);
+                    }
                 }
             }
         }
+        let deck_len = self.base.deck.len();
         for person_index in 0..self.persons.len() {
-            if self.persons[person_index].person_type() != PersonType::Card {
+            if self.persons[person_index].base.person_type != PersonType::Card {
                 continue;
             }
-            let Some(bonus) = self.persons[person_index].card_id().and_then(|card_id| {
-                self.base
-                    .deck
-                    .iter()
-                    .find(|card| card.card_id == card_id)
-                    .map(|card| card.card_value().hint_prob_increase)
-            }) else {
+            let Some(card_id) = self.persons[person_index].base.card_id else {
                 continue;
             };
+            let bonus =
+                if person_index < deck_len && self.base.deck[person_index].card_id == card_id {
+                    if person_index < self.card_hint_prob_increase.len() {
+                        self.card_hint_prob_increase[person_index]
+                    } else {
+                        self.base.deck[person_index].card_value().hint_prob_increase
+                    }
+                } else {
+                    let Some(b) = self
+                        .base
+                        .deck
+                        .iter()
+                        .find(|card| card.card_id == card_id)
+                        .map(|card| card.card_value().hint_prob_increase)
+                    else {
+                        continue;
+                    };
+                    b
+                };
             let scenario = presentation.hint_rate
-                + self
-                    .persons
-                    .get(person_index)
-                    .and_then(|person| person.act)
-                    .map_or(0, |act| self.advice_slot_effect(act).hint_rate);
+                + self.persons[person_index].act.map_or(0, |act| {
+                    self.advice_slot_effect_ref(act)
+                        .map_or_else(|| self.advice_slot_effect(act).hint_rate, |e| e.hint_rate)
+                });
             let hint_prob = (base_hint_rate * ((100 + bonus + scenario) as f64 / 100.0)).min(1.0);
             // 全亮：该人头在排练位 + 编成 5 种卡（不含友人）；不要求该演目 Lv≥4。
             // 「该演目 all_hint(Lv≥4) → 该位红点依次结算」在 after_train 判定。
+            let is_on_practice = person_index < 64 && ((on_practice_mask >> person_index) & 1 != 0);
             let full = five_types
-                && on_practice.get(person_index).copied().unwrap_or(false)
+                && is_on_practice
                 && self.persons[person_index].origin != PersonOrigin::Friend;
             let hit = full || rng.random_bool(hint_prob);
             self.persons[person_index].set_hint(hit);
