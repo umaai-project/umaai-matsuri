@@ -89,11 +89,12 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         raise ConfigError("[support_card] hint_values 需要 5 行，每行 6 项")
 
     race_condition_ids: dict[int, str] = {}
-    race_condition_grades: dict[int, int] = {}
+    race_condition_grades: dict[int, int | None] = {}
     for entry in raw.get("race_condition", []):
         cond_id = int(_require(entry, "id", "race_condition"))
         race_condition_ids[cond_id] = str(entry.get("name", cond_id))
-        race_condition_grades[cond_id] = int(entry.get("grade", 1))
+        grade = entry.get("grade")
+        race_condition_grades[cond_id] = None if grade is None else int(grade)
 
     special_races: dict[int, dict] = {}
     for entry in raw.get("special_races", []):

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """从 master.mdb 生成「场地 × 距离」比赛等级预设，写入 data/ai_config.toml 的 [presets.race_grades]。
 
-口径：只取 grade 100-400（G1/G2/G3/OP），折成 1-4，0 = 该回合无同类比赛。距离 <=1400 短、
+口径：取 grade 100-400（G1/G2/G3/OP）与 700（Pre-OP），折成 1-4（Pre-OP 记 4），
+0 = 该回合无同类比赛。未胜利（800）与新马战（900，固定 T11 出道战）不计入自选赛等级表。
+距离 <=1400 短、
 <=1800 英里、<=2400 中、其余长；场地 ground 1=芝、2=ダート。年龄按 race_permission 分年
 （1-24 回合 2 岁年只算 permission=1，25-48 用 {2,3}，49-72 用 {3,4,5}），第一年 6 月后半前
 按未出道置 0。
@@ -44,21 +46,26 @@ def category(distance: int) -> str:
     return "long"
 
 
+def grade_rank(grade: int) -> int:
+    """grade 原值 → 1-4 档：G1/G2/G3/OP 直接除 100；700（Pre-OP）记 4。"""
+    return 4 if grade == 700 else grade // 100
+
+
 def load_best(mdb: Path) -> dict[tuple[int, int, int, str, str], int]:
-    """(permission, 月, 半, 场地, 距离) → 最高等级（1=G1）。"""
+    """(permission, 月, 半, 场地, 距离) → 最高等级（1=G1；Pre-OP 记 4）。"""
     query = """
         select p.race_permission, p.month, p.half, r.grade, c.ground, c.distance
         from single_mode_program p
         join race_instance i on i.id = p.race_instance_id
         join race r on r.id = i.race_id
         join race_course_set c on c.id = r.course_set
-        where r.grade in (100, 200, 300, 400)
+        where r.grade in (100, 200, 300, 400, 700)
     """
     best: dict[tuple[int, int, int, str, str], int] = {}
     with sqlite3.connect(mdb) as con:
         for perm, month, half, grade, ground, distance in con.execute(query):
             key = (perm, month, half, GROUNDS.get(ground, ""), category(distance))
-            best[key] = min(best.get(key, 9), grade // 100)
+            best[key] = min(best.get(key, 9), grade_rank(grade))
     return best
 
 
@@ -102,7 +109,9 @@ def write_presets(presets: dict[str, list[int]]) -> None:
 
 
 def check(presets: dict[str, list[int]]) -> None:
-    """八表并集与 standard 的一致性（standard 是全场地口径，泥地 G1 也算）。"""
+    """八表并集与 standard 的一致性（standard 是全场地口径，泥地 G1 也算）。
+
+    standard 由人工维护，这里只在测试时对比差异；生产流程不读比对结果。"""
     standard = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["presets"]["race_grades"]["standard"]
     union = []
     for i in range(72):

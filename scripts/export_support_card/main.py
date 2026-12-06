@@ -245,12 +245,15 @@ def parseUma(cfg: Config, uma_list, trans):
                 rank = race.condition_value_1
                 count = race.condition_value_2
                 print(f"  回合 {last_race+1} -> {race.turn} 在 {count} 场 {grade} 中取得 {rank} 名以内")
-                freeRaces.append({
+                free_race = {
                     "startTurn": last_race,
                     "endTurn": race.turn-1,
                     "count": count,
-                    "grade": cfg.race_condition_grades[race.condition_id]
-                })
+                }
+                grade = cfg.race_condition_grades[race.condition_id]
+                if grade is not None:
+                    free_race["grade"] = grade
+                freeRaces.append(free_race)
             elif race.condition_type == 3:
                 # 粉丝数
                 print(f"  回合 {last_race+1} -> {race.turn} 取得 {race.condition_value_1} 粉丝")

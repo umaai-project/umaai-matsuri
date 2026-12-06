@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use anyhow::Result;
 use matsuri_core::SCENARIO_START_TURN;
 use matsuri_core::data::CheckPointResult;
+use matsuri_core::game::race_table::enabled_combinations;
 use matsuri_core::game::{Action, MatsuriGame, MatsuriView, MatsuriYear, PersonOrigin};
 use umaai_cli::render::table::Grid;
 use umaai_cli::render::term;
@@ -524,6 +525,36 @@ pub(crate) fn newgame_config(game: &MatsuriGame) -> String {
         extra.join(" ")
     );
     let _ = writeln!(out, "        开局继承：{}", initial_text.join(" "));
+    let _ = writeln!(
+        out,
+        "{}",
+        paint("【自选比赛表】", Some(ANSI_BRIGHT_CYAN), color)
+    );
+    let combinations = match game.base.uma.get_data() {
+        Ok(row) if row.proper_ground.len() == 2 && row.proper_distance.len() == 4 => {
+            let enabled = enabled_combinations(
+                [row.proper_ground[0], row.proper_ground[1]],
+                [
+                    row.proper_distance[0],
+                    row.proper_distance[1],
+                    row.proper_distance[2],
+                    row.proper_distance[3],
+                ],
+                game.config.deck.trainer.min_race_aptitude,
+            );
+            if enabled.is_empty() {
+                "无（适性全部低于门槛，回退 standard）".to_string()
+            } else {
+                enabled.join(" ")
+            }
+        }
+        _ => "无（适性数据缺失，回退 standard）".to_string(),
+    };
+    let _ = writeln!(
+        out,
+        "{}",
+        paint(&format!("  {combinations}"), Some(ANSI_BRIGHT_CYAN), color)
+    );
     out
 }
 
