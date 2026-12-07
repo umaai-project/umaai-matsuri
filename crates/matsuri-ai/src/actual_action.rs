@@ -642,6 +642,8 @@ mod tests {
                 official_score: 80_000.0 + i as f64 * 50.0,
                 official_stdev: 1000.0,
                 career_failed_rate: 0.0,
+                paired_se: None,
+                eliminated: false,
             })
             .collect();
         SearchSummary {

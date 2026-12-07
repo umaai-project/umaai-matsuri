@@ -404,8 +404,12 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
                 continue;
             }
             let diff = candidate.score - summary.baseline;
-            let code =
-                candidate_color(chosen.score, candidate.score, resolution(chosen, candidate));
+            let code = candidate_color(
+                chosen.score,
+                candidate.score,
+                resolution(chosen, candidate),
+                candidate.eliminated,
+            );
             let line = format!(
                 "#{}: {} {diff:+.0} ({})",
                 rank,
@@ -563,8 +567,13 @@ fn render_luck_p90(
     Ok(())
 }
 
-/// 两候选差的 95% 分辨率（单候选标准误合成）
+/// 两候选差的 95% 分辨率（优先使用 CRN 配对标准误，无配对数据时回落独立标准误合成）
 fn resolution(chosen: &SearchCandidate, other: &SearchCandidate) -> f64 {
+    if let Some(paired_se) = other.paired_se
+        && paired_se.is_finite()
+    {
+        return 1.96 * paired_se;
+    }
     let se = |candidate: &SearchCandidate| {
         if candidate.n <= 1 {
             0.0
@@ -572,21 +581,30 @@ fn resolution(chosen: &SearchCandidate, other: &SearchCandidate) -> f64 {
             candidate.stdev / f64::from(candidate.n).sqrt()
         }
     };
-    let se_chosen = se(chosen);
-    let se_other = se(other);
-    1.96 * (se_chosen * se_chosen + se_other * se_other).sqrt()
+    1.96 * se(chosen).hypot(se(other))
 }
 
-/// 候选颜色：绿（分辨率内）/ 白（落后 <500）/ 灰（落后 ≥500）
-fn candidate_color(chosen_score: f64, candidate_score: f64, resolution: f64) -> &'static str {
+/// 候选颜色：
+/// - 未淘汰且均值显著高于首选（`behind < -resolution`，D-ARC 翻选稳健备选）：青色 (`36`)
+/// - 未淘汰且在配对 95% 分辨率内（`|behind| <= resolution`）：绿色 (`32`)
+/// - 其余落后 <500（含已淘汰）：白色 (`37`)
+/// - 其余落后 >=500（含已淘汰）：灰色 (`90`)
+fn candidate_color(
+    chosen_score: f64,
+    candidate_score: f64,
+    resolution: f64,
+    eliminated: bool,
+) -> &'static str {
     let behind = chosen_score - candidate_score;
-    if behind.abs() <= resolution {
-        "32"
-    } else if behind < 500.0 {
-        "37"
-    } else {
-        "90"
+    if !eliminated {
+        if behind < -resolution {
+            return "36";
+        }
+        if behind.abs() <= resolution {
+            return "32";
+        }
     }
+    if behind < 500.0 { "37" } else { "90" }
 }
 
 /// 相对首选的终局五维 / PT 差
@@ -673,7 +691,10 @@ fn render_verify(report: &matsuri_ai::TrainingReport) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeckProfile, TurnKind, candidate_color, deck_line, render_notes};
+    use super::{
+        DeckProfile, SearchCandidate, TurnKind, candidate_color, deck_line, render_notes,
+        resolution,
+    };
 
     /// 生效档行：构成按五类卡数连写；算不出时标「无法识别」
     #[test]
@@ -713,11 +734,92 @@ mod tests {
     }
 
     #[test]
-    fn candidate_color_has_three_tiers() {
-        assert_eq!(candidate_color(1000.0, 950.0, 60.0), "32", "分辨率内绿色");
-        assert_eq!(candidate_color(1000.0, 700.0, 50.0), "37", "落后 <500 白色");
-        assert_eq!(candidate_color(1000.0, 400.0, 50.0), "90", "落后 ≥500 灰色");
-        assert_eq!(candidate_color(1000.0, 500.0, 50.0), "90", "边界 500 归灰");
+    fn candidate_color_four_tiers_and_eliminated_guard() {
+        // 未淘汰四色分支
+        assert_eq!(
+            candidate_color(1000.0, 1100.0, 60.0, false),
+            "36",
+            "未淘汰且均值显著高于首选应标青"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 1050.0, 60.0, false),
+            "32",
+            "未淘汰且高出但在分辨率内应标绿"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 950.0, 60.0, false),
+            "32",
+            "未淘汰且落后但在分辨率内应标绿"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 700.0, 50.0, false),
+            "37",
+            "落后 <500 白色"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 400.0, 50.0, false),
+            "90",
+            "落后 >=500 灰色"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 500.0, 50.0, false),
+            "90",
+            "边界 500 归灰"
+        );
+
+        // 已淘汰禁绿禁青：即使落在分辨率内或均值更高也只走白/灰
+        assert_eq!(
+            candidate_color(1000.0, 960.0, 60.0, true),
+            "37",
+            "已淘汰落在分辨率内必须禁绿归白"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 1100.0, 60.0, true),
+            "37",
+            "已淘汰均值更高亦不得标青"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 450.0, 60.0, true),
+            "90",
+            "已淘汰且落后 >=500 归灰"
+        );
+    }
+
+    #[test]
+    fn resolution_prefers_paired_se_and_falls_back_to_unpaired() {
+        let mk = |stdev: f64, n: u32, paired_se: Option<f64>| SearchCandidate {
+            index: 0,
+            description: "x".to_string(),
+            score: 80_000.0,
+            stdev,
+            n,
+            five: [0.0; 5],
+            pt: 0.0,
+            official_score: 80_000.0,
+            official_stdev: stdev,
+            career_failed_rate: 0.0,
+            paired_se,
+            eliminated: false,
+        };
+        let chosen = mk(1600.0, 64, None);
+        let paired = mk(1600.0, 64, Some(25.0));
+        assert!(
+            (resolution(&chosen, &paired) - 1.96 * 25.0).abs() < 1e-9,
+            "有有限 paired_se 时优先使用 1.96 * paired_se"
+        );
+
+        let unpaired = mk(1600.0, 64, None);
+        let expected_unpaired = 1.96 * 200.0_f64.hypot(200.0);
+        assert!(
+            (resolution(&chosen, &unpaired) - expected_unpaired).abs() < 1e-9,
+            "无 paired_se 时回落独立标准误合成"
+        );
+
+        let non_finite = mk(1600.0, 64, Some(f64::NAN));
+        assert!(
+            (resolution(&chosen, &non_finite) - expected_unpaired).abs() < 1e-9,
+            "非有限 paired_se 回落独立标准误合成"
+        );
     }
 
     #[test]

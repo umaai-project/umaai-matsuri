@@ -146,6 +146,7 @@ struct ChoiceMeta {
     hand_index: usize,
     unbiased_official_score: Option<f64>,
     darc: Option<DarcTrace>,
+    extra_candidate: Option<SearchCandidate>,
 }
 
 /// D-ARC 单次决策排序的中间结果（供后续无偏重估与离线 tracker 提交）
@@ -661,6 +662,10 @@ pub struct SearchCandidate {
     pub official_stdev: f64,
     /// 育成失败（自选赛未达标）比例（0.0–1.0；无样本时为 0.0）
     pub career_failed_rate: f64,
+    /// 相对 `chosen` 的 CRN 配对差分标准误（`chosen` 自身及无 ≥2 对公共有效样本时为 `None`）
+    pub paired_se: Option<f64>,
+    /// 该候选是否在 `Race` / `Sh` 搜索过程中被提前淘汰（存活至终局集或非淘汰制搜索为 `false`）
+    pub eliminated: bool,
 }
 
 /// 最近一次搜索的摘要
@@ -783,15 +788,15 @@ impl MatsuriSearchTrainer {
             SearchSchemeKind::Sh => {
                 search.scheme = SearchScheme::sh(config.search.search_n);
                 search.search_group_size = SH_GROUP_ALIGN;
+                search.record_ordered_rollouts = true;
                 if darc_enabled {
                     search.radical_factor_max = 0.0;
-                    search.record_ordered_rollouts = true;
                 }
             }
             SearchSchemeKind::Race => {
+                search.record_ordered_rollouts = true;
                 if darc_enabled {
                     search.radical_factor_max = 0.0;
-                    search.record_ordered_rollouts = true;
                 }
             }
         }
@@ -1198,13 +1203,35 @@ impl MatsuriSearchTrainer {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
-    /// 搜索结束后收集有序样本与健康度（探针取最后一条）
-    fn record_rollout(&self, out: &SearchOutput<Action, MatsuriTerminalStats>) {
+    /// 搜索结束后统一收口：单次取出最新探针，构建并保存摘要、有序样本与 rollout 健康度
+    fn finish_search(
+        &self,
+        game: &MatsuriGame,
+        out: &SearchOutput<Action, MatsuriTerminalStats>,
+        index_map: impl Fn(usize) -> usize,
+        describe: impl Fn(usize) -> String,
+        meta: ChoiceMeta,
+    ) {
+        let probe = self.probe.lock().ok().and_then(|mut list| list.pop());
+        let alive = probe
+            .as_ref()
+            .and_then(|p| p.sh_rounds.last())
+            .map(Vec::as_slice);
+        let summary = self.summary_of(game, out, index_map, describe, alive, meta);
+        self.set_last(summary);
+        self.record_rollout(out, probe);
+    }
+
+    /// 搜索结束后收集有序样本与健康度（复用 `finish_search` 取出的探针）
+    fn record_rollout(
+        &self,
+        out: &SearchOutput<Action, MatsuriTerminalStats>,
+        probe: Option<SearchProbe>,
+    ) {
         *self
             .last_ordered
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = out.ordered_rollouts.clone();
-        let probe = self.probe.lock().ok().and_then(|mut list| list.pop());
         let career_failed_rate = out
             .terminal_results
             .iter()
@@ -1234,6 +1261,8 @@ impl MatsuriSearchTrainer {
         position: usize,
         index: usize,
         description: String,
+        paired_se: Option<f64>,
+        eliminated: bool,
     ) -> Option<SearchCandidate> {
         let result = out.action_results.get(position)?;
         let terminal = out
@@ -1273,6 +1302,8 @@ impl MatsuriSearchTrainer {
             } else {
                 0.0
             },
+            paired_se,
+            eliminated,
         })
     }
 
@@ -1286,12 +1317,38 @@ impl MatsuriSearchTrainer {
         out: &SearchOutput<Action, MatsuriTerminalStats>,
         index_map: impl Fn(usize) -> usize,
         describe: impl Fn(usize) -> String,
+        alive: Option<&[usize]>,
         meta: ChoiceMeta,
     ) -> SearchSummary {
-        let candidates: Vec<SearchCandidate> = (0..out.action_results.len())
+        let num_cands = out.action_results.len();
+        let chosen_pos = (0..num_cands).find(|&pos| index_map(pos) == meta.chosen);
+        let per_candidate = out
+            .ordered_rollouts
+            .as_ref()
+            .map(|ordered| ordered.per_candidate.as_slice());
+        let chosen_row = chosen_pos.and_then(|pos| per_candidate.and_then(|rows| rows.get(pos)));
+        let alive_set = alive.filter(|set| !set.is_empty() && num_cands > 1);
+        let mut candidates: Vec<SearchCandidate> = (0..num_cands)
             .filter_map(|position| {
                 let index = index_map(position);
-                Self::candidate_of(out, position, index, describe(index))
+                let is_chosen = Some(position) == chosen_pos;
+                let eliminated = if let Some(survivors) = alive_set {
+                    !is_chosen && !survivors.contains(&position)
+                } else {
+                    false
+                };
+                let paired_se = if is_chosen {
+                    None
+                } else if let (Some(chosen_scores), Some(cand_scores)) = (
+                    chosen_row,
+                    per_candidate.and_then(|rows| rows.get(position)),
+                ) {
+                    let (pair_count, _mean_d, se) = race_paired_diff(chosen_scores, cand_scores);
+                    (pair_count >= 2 && se.is_finite()).then_some(se)
+                } else {
+                    None
+                };
+                Self::candidate_of(out, position, index, describe(index), paired_se, eliminated)
             })
             .collect();
         let baseline = weighted_baseline(&candidates);
@@ -1313,6 +1370,9 @@ impl MatsuriSearchTrainer {
                     .to_string()
             })
             .unwrap_or_default();
+        if let Some(extra) = meta.extra_candidate {
+            candidates.push(extra);
+        }
         SearchSummary {
             candidates,
             chosen: meta.chosen,
@@ -1822,7 +1882,7 @@ impl MatsuriSearchTrainer {
         self.commit_offline_darc_luck(game, DecisionSurface::Train, &out, &darc_decision, unbiased);
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
         let darc_suffix = darc_diag_suffix(darc_decision.trace);
-        self.set_last(self.summary_of(
+        self.finish_search(
             game,
             &out,
             |position| keep[position],
@@ -1832,9 +1892,9 @@ impl MatsuriSearchTrainer {
                 hand_index,
                 unbiased_official_score: unbiased,
                 darc: darc_decision.trace,
+                extra_candidate: None,
             },
-        ));
-        self.record_rollout(&out);
+        );
         match self.scope.scheme {
             SearchSchemeKind::Ucb => diag!(
                 "【搜索】T{} Train 候选 {} × {} → #{} {} 均值={:.0} 耗时={}ms{}",
@@ -1913,7 +1973,7 @@ impl MatsuriSearchTrainer {
         );
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
         let darc_suffix = darc_diag_suffix(darc_decision.trace);
-        self.set_last(self.summary_of(
+        self.finish_search(
             game,
             &out,
             |position| map[position],
@@ -1923,9 +1983,9 @@ impl MatsuriSearchTrainer {
                 hand_index,
                 unbiased_official_score: unbiased,
                 darc: darc_decision.trace,
+                extra_candidate: None,
             },
-        ));
-        self.record_rollout(&out);
+        );
         match self.scope.scheme {
             SearchSchemeKind::Ucb => diag!(
                 "【搜索】T{} 教诲 候选 {}→{} × {} → 方案{} 均值={:.0} 耗时={}ms{}",
@@ -2096,6 +2156,7 @@ impl MatsuriSearchTrainer {
         fine_map.sort_unstable();
 
         // 若 hand 未进 Stage 2，保留 Stage 1 的候选观测供 LuckTracker 解析 hand_official_score
+        // （与 Stage 2 不共享 CRN 种子，显式标 paired_se: None, eliminated: true）
         let extra_hand_candidate = if fine_map.contains(&hand_index) {
             None
         } else {
@@ -2108,6 +2169,8 @@ impl MatsuriSearchTrainer {
                         pos,
                         hand_index,
                         Self::describe_advice_action(game, &actions[hand_index]),
+                        None,
+                        true,
                     )
                 })
         };
@@ -2139,7 +2202,7 @@ impl MatsuriSearchTrainer {
         );
         let mean = fine_out.action_results[picked].weighted_mean(fine_out.radical_factor);
         let darc_suffix = darc_diag_suffix(darc_decision.trace);
-        let mut summary = self.summary_of(
+        self.finish_search(
             game,
             &fine_out,
             |position| fine_map[position],
@@ -2149,13 +2212,9 @@ impl MatsuriSearchTrainer {
                 hand_index,
                 unbiased_official_score: unbiased,
                 darc: darc_decision.trace,
+                extra_candidate: extra_hand_candidate,
             },
         );
-        if let Some(hand_cand) = extra_hand_candidate {
-            summary.candidates.push(hand_cand);
-        }
-        self.set_last(summary);
-        self.record_rollout(&fine_out);
         diag!(
             "【搜索】T{} 教诲SH 候选 {}→{}→{} × {} → 方案{} 均值={:.0} 耗时={}ms{}",
             game.turn(),
@@ -2224,7 +2283,7 @@ impl MatsuriSearchTrainer {
             );
         }
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
-        self.set_last(self.summary_of(
+        self.finish_search(
             game,
             &out,
             |position| position,
@@ -2234,9 +2293,9 @@ impl MatsuriSearchTrainer {
                 hand_index,
                 unbiased_official_score: unbiased,
                 darc: None,
+                extra_candidate: None,
             },
-        ));
-        self.record_rollout(&out);
+        );
         match self.scope.scheme {
             SearchSchemeKind::Ucb => diag!(
                 "【搜索】T{} 事件#{} {} 选项{} × {} → 第{}项 均值={:.0} 耗时={}ms",
@@ -2390,6 +2449,8 @@ mod tests {
             official_score: score,
             official_stdev: stdev,
             career_failed_rate: 0.0,
+            paired_se: None,
+            eliminated: false,
         };
         let candidates = [candidate(100.0, 10.0, 3), candidate(200.0, 20.0, 1)];
         assert!(
@@ -4079,5 +4140,132 @@ mod tests {
         assert!(trace.flipped, "DarcTrace 应记录相对均值头名的翻转");
         assert_eq!(trace.engine_pick, 0);
         assert!(trace.lambda > 0.0);
+    }
+
+    /// `Race` 与 `Sh`（开/关 D-ARC）均准确填充 `paired_se` 与 `eliminated`（含末轮同 `n` 被淘汰者）
+    #[test]
+    fn race_and_sh_populate_paired_se_and_eliminated() {
+        let mut game = crate::testing::sample_game();
+        game.turn = 14;
+        game.stage = Stage::Train;
+        game.plan = game.derive_plan();
+        game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        game.base.distribution = vec![Vec::new(); 5];
+        let actions = vec![
+            Action::Train(0),
+            Action::Train(1),
+            Action::Train(2),
+            Action::Train(3),
+            Action::Train(4),
+            Action::Rest,
+        ];
+
+        // 1. Race 末轮淘汰亚军与 chosen 同 n（均为 RACE_INIT_N = 64）时，仍准确标记 eliminated == true
+        for darc_enabled in [false, true] {
+            let mut cfg = game.config.clone();
+            cfg.search.scheme = SearchSchemeKind::Race;
+            cfg.search.search_n = 512;
+            cfg.search.darc.enabled = darc_enabled;
+            let trainer =
+                MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(512))
+                    .expect("race trainer")
+                    .with_unbiased_eval_n(0);
+            let mut rng = StdRng::seed_from_u64(9001);
+            let synth_actions = vec![Action::Train(0), Action::Train(1), Action::Rest];
+            let out = trainer
+                .run_race_search(&game, &synth_actions, &mut rng, |g, action, seed| {
+                    let common = ((seed % 1000) as f64) - 500.0;
+                    // 加入微小非零配对噪声使 paired_se > 0 且确定淘汰
+                    let jitter = ((seed % 7) as f64) - 3.0;
+                    let score = match action {
+                        Action::Train(0) => 85_000.0 + common,
+                        Action::Train(1) => 84_500.0 + common + jitter,
+                        _ => 83_000.0 + common - jitter,
+                    };
+                    Ok(RolloutOutcome {
+                        score,
+                        terminal: MatsuriTerminal::of(g),
+                    })
+                })
+                .expect("synthetic race");
+            trainer.finish_search(
+                &game,
+                &out,
+                |pos| pos,
+                |idx| synth_actions[idx].decision_label(),
+                ChoiceMeta {
+                    chosen: out.best_action_idx,
+                    hand_index: 0,
+                    unbiased_official_score: None,
+                    darc: None,
+                    extra_candidate: None,
+                },
+            );
+            let summary = trainer.last_search().expect("race summary");
+            assert_eq!(summary.chosen, 0);
+            assert_eq!(summary.candidates[0].n, RACE_INIT_N as u32);
+            assert_eq!(summary.candidates[1].n, RACE_INIT_N as u32);
+            assert_eq!(summary.candidates[2].n, RACE_INIT_N as u32);
+            assert!(
+                !summary.candidates[0].eliminated,
+                "chosen 恒不为 eliminated"
+            );
+            assert!(
+                summary.candidates[0].paired_se.is_none(),
+                "chosen 自身 paired_se 为 None"
+            );
+            assert!(
+                summary.candidates[1].eliminated,
+                "darc={darc_enabled}: 末轮同 n 被淘汰亚军必须标 eliminated == true"
+            );
+            assert!(
+                summary.candidates[2].eliminated,
+                "darc={darc_enabled}: 末轮同 n 被淘汰者必须标 eliminated == true"
+            );
+            for pos in [1, 2] {
+                let se = summary.candidates[pos]
+                    .paired_se
+                    .expect("非 chosen 候选应填充 paired_se");
+                assert!(se.is_finite() && se > 0.0, "paired_se 应为有限正值");
+            }
+        }
+
+        // 2. Sh（开/关 D-ARC）：6 候选多轮淘汰，验证 finalists 为 false、淘汰项为 true、paired_se 完整
+        for darc_enabled in [false, true] {
+            let mut cfg = game.config.clone();
+            cfg.search.scheme = SearchSchemeKind::Sh;
+            cfg.search.search_n = 16;
+            cfg.search.darc.enabled = darc_enabled;
+            let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(16))
+                .expect("sh trainer")
+                .with_unbiased_eval_n(0);
+            let mut rng = StdRng::seed_from_u64(9002);
+            let chosen = trainer
+                .select_action(&game, &actions, &mut rng)
+                .expect("sh select");
+            let summary = trainer.last_search().expect("sh summary");
+            assert_eq!(summary.chosen, chosen);
+            let eliminated_count = summary.candidates.iter().filter(|c| c.eliminated).count();
+            let survivor_count = summary.candidates.iter().filter(|c| !c.eliminated).count();
+            assert!(
+                eliminated_count > 0,
+                "darc={darc_enabled}: SH 6 候选应存在淘汰项"
+            );
+            assert!(
+                (1..=2).contains(&survivor_count),
+                "darc={darc_enabled}: SH 终局存活集应为 1..=2，实得 {survivor_count}"
+            );
+            for cand in &summary.candidates {
+                if cand.index == chosen {
+                    assert!(!cand.eliminated, "chosen 恒为未淘汰");
+                    assert!(cand.paired_se.is_none(), "chosen 自身 paired_se 应为 None");
+                } else {
+                    let se = cand
+                        .paired_se
+                        .expect("darc={darc_enabled}: SH 应无条件记录有序样本并填充 paired_se");
+                    assert!(se.is_finite() && se >= 0.0);
+                }
+            }
+        }
     }
 }
