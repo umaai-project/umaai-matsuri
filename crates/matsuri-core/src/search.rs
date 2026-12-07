@@ -3836,17 +3836,17 @@ mod tests {
 
         let mut cfg_unif = MatsuriConfig::default();
         cfg_unif.search.scheme = SearchSchemeKind::Ucb;
-        cfg_unif.search.search_n = 32;
+        cfg_unif.search.search_n = 16;
         cfg_unif.search.darc.enabled = true;
-        let t_unif = MatsuriSearchTrainer::new(cfg_unif, SearchConfig::default().with_search_n(32))
+        let t_unif = MatsuriSearchTrainer::new(cfg_unif, SearchConfig::default().with_search_n(16))
             .expect("t_unif")
             .with_unbiased_eval_n(0);
 
         let mut cfg_sh = MatsuriConfig::default();
         cfg_sh.search.scheme = SearchSchemeKind::Sh;
-        cfg_sh.search.search_n = 32;
+        cfg_sh.search.search_n = 16;
         cfg_sh.search.darc.enabled = true;
-        let t_sh = MatsuriSearchTrainer::new(cfg_sh, SearchConfig::default().with_search_n(32))
+        let t_sh = MatsuriSearchTrainer::new(cfg_sh, SearchConfig::default().with_search_n(16))
             .expect("t_sh")
             .with_unbiased_eval_n(0);
 
@@ -3869,7 +3869,7 @@ mod tests {
 
         let unif_planned = t_unif.last_health().expect("unif health").planned;
         let sh_planned = t_sh.last_health().expect("sh health").planned;
-        assert_eq!(unif_planned, actions.len() * 32);
+        assert_eq!(unif_planned, actions.len() * 16);
         assert!(
             sh_planned * 2 <= unif_planned,
             "D-ARC + SH 总 rollout ({sh_planned}) 应相对 D-ARC + Uniform ({unif_planned}) 下降 >= 50%"
@@ -3920,8 +3920,8 @@ mod tests {
 
         let mut cfg = game.config.clone();
         cfg.search.scheme = SearchSchemeKind::Race;
-        cfg.search.search_n = 128;
-        let mut sc = SearchConfig::default().with_search_n(128);
+        cfg.search.search_n = RACE_INIT_N;
+        let mut sc = SearchConfig::default().with_search_n(RACE_INIT_N);
         sc.record_ordered_rollouts = true;
 
         let t1 = MatsuriSearchTrainer::new(cfg.clone(), sc.clone()).expect("t1");
@@ -4109,19 +4109,19 @@ mod tests {
 
         let mut cfg_mean = MatsuriConfig::default();
         cfg_mean.search.scheme = SearchSchemeKind::Race;
-        cfg_mean.search.search_n = 128;
+        cfg_mean.search.search_n = RACE_INIT_N;
         cfg_mean.search.darc.enabled = false;
-        let mut sc_mean = SearchConfig::default().with_search_n(128);
+        let mut sc_mean = SearchConfig::default().with_search_n(RACE_INIT_N);
         sc_mean.radical_factor_max = 0.0;
         let t_mean = MatsuriSearchTrainer::new(cfg_mean, sc_mean).expect("t_mean");
 
         let mut cfg_darc = MatsuriConfig::default();
         cfg_darc.search.scheme = SearchSchemeKind::Race;
-        cfg_darc.search.search_n = 128;
+        cfg_darc.search.search_n = RACE_INIT_N;
         cfg_darc.search.darc.enabled = true;
         cfg_darc.search.darc.lambda_max = 0.0;
         let t_darc =
-            MatsuriSearchTrainer::new(cfg_darc, SearchConfig::default().with_search_n(128))
+            MatsuriSearchTrainer::new(cfg_darc, SearchConfig::default().with_search_n(RACE_INIT_N))
                 .expect("t_darc");
 
         let mut rng_m = StdRng::seed_from_u64(8901);

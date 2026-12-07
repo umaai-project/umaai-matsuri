@@ -8,18 +8,23 @@ use matsuri_core::MatsuriConfig;
 use matsuri_core::data::MatsuriData;
 use matsuri_core::testing::data_dir;
 
-/// 载入仓内剧本资产（含完整校验）
+/// 载入仓内剧本资产（含完整校验与表规模断言）
 #[test]
 fn load_repo_data() -> Result<()> {
     let data = MatsuriData::load(data_dir())?;
     assert_eq!(data.scenario_id, 15);
-    println!(
-        "资产载入成功：演目 {} / 教诲 {} / 発表会 buff {} / 一次性奖励 {}",
-        data.acts.len(),
-        data.advices.len(),
-        data.check_points.len(),
-        data.check_point_rewards.len()
-    );
+    assert_eq!(data.acts.len(), 5);
+    assert_eq!(data.training.normal.len(), 5);
+    assert_eq!(data.training.keiko.junior.len(), 5);
+    assert_eq!(data.act_effects.len(), 10);
+    assert_eq!(data.advices.len(), 10);
+    assert_eq!(data.fusion.len(), 5);
+    assert_eq!(data.check_points.len(), 7);
+    assert_eq!(data.check_point_rewards.len(), 6);
+    assert_eq!(data.career_end_rewards.len(), 2);
+    assert_eq!(data.outing.len(), 10);
+    assert_eq!(data.schedule.len(), 3);
+    assert_eq!(data.advice_windows.len(), 6);
     Ok(())
 }
 
@@ -310,7 +315,6 @@ fn engine_events_race_rewards() -> Result<()> {
             "{key} 应为随机 1 项 +{value}"
         );
     }
-    println!("引擎事件数据同步：目标赛 5/72、URA 决赛 40/60/80、非目标随机 1 项");
     Ok(())
 }
 
@@ -325,7 +329,6 @@ fn rules_s5_s6() -> Result<()> {
         (3, 5)
     );
     assert_eq!(rules.fat_recovery_prob, 15, "变胖每回合解除概率（暂定值）");
-    println!("S5/S6 规则常量：上层上限 100 / 助力支撑 3×5% / 变胖解除 15%");
     Ok(())
 }
 
@@ -411,7 +414,6 @@ fn engine_events_friend_chain() -> Result<()> {
         ),
         (4, 4)
     );
-    println!("吾妻友人链事件：10 个槽位全就位、无温泉残留、出行 5 段 + 结局数值与 memo 一致");
     Ok(())
 }
 
@@ -455,7 +457,6 @@ fn engine_events_big_eater() -> Result<()> {
         flags.ill
     );
     assert!(second[1].add_flags.is_none(), "67% 档无状态");
-    println!("大胃王：二选一 + 33% 变胖，max_time = 3");
     Ok(())
 }
 
@@ -504,13 +505,14 @@ fn scenario_events_asset() -> Result<()> {
     assert_eq!((extra.event_id, extra.choice), (400015106, 0));
     assert_eq!(extra.act_gauge_lowest, 1);
     assert!(extra.clear_debuff);
-    println!("剧本固定事件：駿大祭合宿の申し出 + 追加稽古（上下档 + 事件扩展）");
     Ok(())
 }
 
-/// 剧本配置默认层（融合预设）
+/// 剧本配置默认层（融合预设与卡组档位解析）
 #[test]
 fn load_repo_config() -> Result<()> {
+    use matsuri_core::deck_config::{DEFAULT_DECK, DeckParams};
+
     let cfg = MatsuriConfig::load(data_dir().join("matsuri_config.toml"), None)?;
     let default = MatsuriConfig::default();
     assert_eq!(cfg.pre, default.pre);
@@ -521,18 +523,24 @@ fn load_repo_config() -> Result<()> {
         default.decks.default_params(),
         "[decks.default] 必须与内置兜底一致"
     );
-    for name in ["stamina_build", "wisdom_build"] {
-        assert!(
-            cfg.decks.resolve_name(name).is_some(),
-            "默认层应带 {name} 档"
+    for (name, comp) in [
+        ("stamina_build", [1, 2, 1, 0, 1]),
+        ("wisdom_build", [1, 1, 1, 0, 2]),
+    ] {
+        let params = cfg
+            .decks
+            .resolve_name(name)
+            .expect("默认层应带耐 / 智独立档");
+        assert_eq!(
+            cfg.decks.resolve_comp(comp),
+            params,
+            "{name} 应按构成自动触发"
         );
+        assert_eq!(cfg.decks.profile_name(comp), name, "{name} 档名按构成可查");
+        assert_ne!(params, &DeckParams::default(), "{name} 不应等同 default");
     }
+    assert_eq!(cfg.decks.profile_name([2, 1, 1, 0, 1]), DEFAULT_DECK);
     assert_eq!(cfg.decks.default_params().fusion.year2.len(), 2);
     assert_eq!(cfg.decks.default_params().fusion.year3.len(), 3);
-    println!(
-        "配置载入成功：year2 {:?} / year3 {:?}",
-        cfg.decks.default_params().fusion.year2,
-        cfg.decks.default_params().fusion.year3
-    );
     Ok(())
 }

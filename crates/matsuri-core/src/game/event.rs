@@ -598,7 +598,7 @@ mod tests {
         assert!(game.is_fat(), "变胖状态应被写入");
     }
 
-    /// 变胖：回合开始按剧本概率解除（20%）
+    /// 变胖：回合开始按剧本概率解除（按配置 `fat_recovery_prob`）
     #[test]
     fn fat_recovery_roll_by_rules_probability() {
         let mut game = sample_game();
