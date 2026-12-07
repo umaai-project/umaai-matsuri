@@ -301,6 +301,7 @@
 | 2026-12-06 | **T69 实测可触发支援卡连续事件：移除 no_event_turns 的 0-based 68** | `data/constants.json` `no_event_turns` 删 68（27→26 项），mechanism / stubs 同步 | 用户 2026-12-06 实测 | 有（事件数量：T69 多一个可触发回合；基线未重录） |
 | 2026-12-07 | **D-ARC 中位数软罚默认 `mu = 0.0` 并启用零罚快路径** | `DarcConfig::default().mu` 与 `data/matsuri_config.toml` `[search.darc].mu` 由 `6.0` 调为 `0.0`，保留 `mu`/`delta_ratio`/`delta_floor` 兼容既有覆盖层；`darc::rank` 在 `mu == 0.0` 时跳过 `paired_median_loss` 分配与排序；同步 `docs/darc.md` | 现有死区参数与 `lambda_max = 0.35` 下 `mu = 6.0` 偶发过度截断右尾候选；两档 `N = 512 × 100` 局 CRN 实测与 `6.0` / `1.0` 统计持平且零分位回归 | 无（带蒸馏 Mean `-0.4 ± 2.2`、`t=-0.19`、P50 `+25.0`、P10/P95/P99 `0.0`；非蒸馏 Mean `-1.1 ± 1.1`、`t=-1.00`、全分位差 `0.0`） |
 | 2026-12-07 | **终端候选上色适配 `Race` / `Sh`（配对 SE + 淘汰禁绿 + 四色分层）** | `SearchCandidate` 新增 `paired_se: Option<f64>` 与 `eliminated: bool`；`Race` / `Sh` 无条件记录有序样本，收口 `finish_search` 结合 `sh_rounds.last()` 精确标记淘汰（含末轮同 `n` 亚军）与 CRN 配对标准误；展示层优先 `1.96 * paired_se`、已淘汰禁绿禁青、未淘汰分青（`behind < -resolution`）/ 绿 / 白 / 灰四档 | 非配对标准误将 `Race` 早停小样本劣势项误标绿，且 `other.n < chosen.n` 会漏判末轮被淘汰亚军与 2 选 1 淘汰项 | 无（纯诊断字段与终端呈现） |
+| 2026-12-07 | **事件搜索评分改以「无事件（no-op）」为 CRN 展示基准** | `SearchSummary` 新增 `display_baseline: Option<f64>`（不动 `baseline` / `expected_score`）；`search_event` 复用同批 `RolloutSeeds` 前 `min(chosen.n, 512)` 颗种子（零主 RNG 消费）并行跑跳过 `apply_event` 的 no-op rollout，反推 `chosen_mean - mean(Z_chosen - Z_noop)`；终端 `render_decision` 优先使用 `display_baseline` | 2 选 1 事件在 `Race` / `Sh` 下恒等样本数导致 `baseline` 落两项中点、显示互为相反数 `±Δ/2`；改为 no-op 基准同时直观呈现真实事件收益并保持全样本选项分差 | 无（不改搜索排序、主 RNG 流与期望分口径） |
 
 ## 2. 与旧实现 / 资料的已知分歧
 

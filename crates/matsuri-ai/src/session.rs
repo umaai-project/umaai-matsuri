@@ -1319,6 +1319,7 @@ mod tests {
             baseline_stdev: 1200.0,
             expected_score: chosen_q,
             expected_rank: String::new(),
+            display_baseline: None,
             darc: None,
         };
 
@@ -1434,6 +1435,7 @@ mod tests {
             baseline_stdev: 1200.0,
             expected_score: chosen_q,
             expected_rank: String::new(),
+            display_baseline: None,
             darc: None,
         };
 
@@ -1583,6 +1585,7 @@ mod tests {
             baseline_stdev: 1200.0,
             expected_score: score,
             expected_rank: String::new(),
+            display_baseline: None,
             darc: None,
         };
 

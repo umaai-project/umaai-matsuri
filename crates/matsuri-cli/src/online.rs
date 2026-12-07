@@ -377,7 +377,8 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
         else {
             return Ok(());
         };
-        let top_delta = chosen.score - summary.baseline;
+        let display_base = summary.display_baseline.unwrap_or(summary.baseline);
+        let top_delta = chosen.score - display_base;
         writeln!(
             stdout,
             "[回合 {} {}]{}",
@@ -403,7 +404,7 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
             if rank > DECISION_TOP_N || !seen.insert(candidate.description.clone()) {
                 continue;
             }
-            let diff = candidate.score - summary.baseline;
+            let diff = candidate.score - display_base;
             let code = candidate_color(
                 chosen.score,
                 candidate.score,
@@ -692,8 +693,8 @@ fn render_verify(report: &matsuri_ai::TrainingReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DeckProfile, SearchCandidate, TurnKind, candidate_color, deck_line, render_notes,
-        resolution,
+        DeckProfile, OnlineTurnOutput, SearchCandidate, TurnKind, candidate_color, deck_line,
+        render_decision, render_notes, resolution,
     };
 
     /// 生效档行：构成按五类卡数连写；算不出时标「无法识别」
@@ -820,6 +821,98 @@ mod tests {
             (resolution(&chosen, &non_finite) - expected_unpaired).abs() < 1e-9,
             "非有限 paired_se 回落独立标准误合成"
         );
+    }
+
+    #[test]
+    fn render_decision_uses_display_baseline_for_events() {
+        use matsuri_core::SearchSummary;
+
+        let mk_cand = |index: usize, desc: &str, score: f64| SearchCandidate {
+            index,
+            description: desc.to_string(),
+            score,
+            stdev: 1000.0,
+            n: 128,
+            five: [0.0; 5],
+            pt: 0.0,
+            official_score: score,
+            official_stdev: 1000.0,
+            career_failed_rate: 0.0,
+            paired_se: Some(20.0),
+            eliminated: false,
+        };
+        let mk_output =
+            |chosen_score: f64, other_score: f64, baseline: f64, display_baseline: Option<f64>| {
+                let game = matsuri_core::testing::sample_game();
+                let view = game.view();
+                let record = umaai::DecisionRecord {
+                    kind: "event".to_string(),
+                    action_index: 0,
+                    action_desc: "选项1".to_string(),
+                    candidates: Vec::new(),
+                    luck: None,
+                    extra: None,
+                };
+                let summary = SearchSummary {
+                    candidates: vec![
+                        mk_cand(0, "选项1", chosen_score),
+                        mk_cand(1, "选项2", other_score),
+                    ],
+                    chosen: 0,
+                    hand_index: 0,
+                    chosen_unbiased_official_score: None,
+                    baseline,
+                    baseline_stdev: 1000.0,
+                    expected_score: chosen_score,
+                    expected_rank: "LG9".to_string(),
+                    display_baseline,
+                    darc: None,
+                };
+                OnlineTurnOutput {
+                    turn: 15,
+                    epoch: 1,
+                    scenario: "matsuri".to_string(),
+                    frame_digest: 1,
+                    story_id: None,
+                    story_options: Vec::new(),
+                    kind: TurnKind::Decision,
+                    record: Some(record),
+                    skip_reason: None,
+                    notes: Vec::new(),
+                    view,
+                    search_backed: true,
+                    verify: None,
+                    game,
+                    actions: Vec::new(),
+                    candidate_scores: Vec::new(),
+                    summary: Some(summary),
+                    luck_p90: None,
+                }
+            };
+
+        // 正收益事件：以 display_baseline (no-op) 为 0 锚点，首选与次选均呈正值且保持真实分差 200
+        let pos = mk_output(80_300.0, 80_100.0, 80_200.0, Some(80_000.0));
+        let mut out = Vec::new();
+        render_decision(&mut out, &pos, false).expect("render pos");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("首选：选项1 +300"), "正收益首选: {text}");
+        assert!(text.contains("#2: 选项2 +100"), "正收益次选: {text}");
+
+        // 纯负面事件：首选与次选均呈负值且保持真实分差 200
+        let neg = mk_output(79_900.0, 79_700.0, 79_800.0, Some(80_000.0));
+        let mut out = Vec::new();
+        render_decision(&mut out, &neg, false).expect("render neg");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("首选：选项1 -100"), "负收益首选: {text}");
+        assert!(text.contains("#2: 选项2 -300"), "负收益次选: {text}");
+
+        // 无 display_baseline 时回落 summary.baseline
+        let fallback = mk_output(80_300.0, 80_100.0, 80_200.0, None);
+        let mut out = Vec::new();
+        render_decision(&mut out, &fallback, false).expect("render fallback");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("首选：选项1 +100"), "回落基线首选: {text}");
+        assert!(text.contains("#2: 选项2 -100"), "回落基线次选: {text}");
     }
 
     #[test]

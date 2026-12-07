@@ -45,6 +45,8 @@ const ADVICE_FINE_MAX: usize = 10;
 const ADVICE_ELIMINATE_Z: f64 = 1.0;
 /// 事件搜索最多支持的候选数（dummy token 容量：5 个 Train + 5 个 ActTrain）
 const EVENT_MAX_CHOICES: usize = 10;
+/// 事件无事件（no-op）CRN 基准的最大 rollout 样本数上限
+const EVENT_NOOP_MAX_N: usize = 512;
 /// D-ARC 安全门控向前检查発表会 / 本番检查点的回合视界
 const DARC_GATE_HORIZON: i32 = 6;
 /// D-ARC 自选比赛义务区间临近保护的剩余回合宽容度（`left <= need + slack`）
@@ -146,6 +148,7 @@ struct ChoiceMeta {
     hand_index: usize,
     unbiased_official_score: Option<f64>,
     darc: Option<DarcTrace>,
+    display_baseline: Option<f64>,
     extra_candidate: Option<SearchCandidate>,
 }
 
@@ -692,6 +695,8 @@ pub struct SearchSummary {
     pub expected_rank: String,
     /// D-ARC 阶段 1 分布排序诊断摘要（`[search.darc].enabled = false` 或 Event 面时为 `None`）
     pub darc: Option<DarcTrace>,
+    /// 展示层专用分差基线（事件搜索时为无事件 no-op CRN 推算基准；其余决策面为 `None`，回落 `baseline`）
+    pub display_baseline: Option<f64>,
 }
 
 /// 一次搜索的 rollout 健康度（在线告警 / eval 样本可信度）
@@ -782,6 +787,8 @@ impl MatsuriSearchTrainer {
                 if darc_enabled {
                     search.radical_factor_max = 0.0;
                     search.use_ucb = false;
+                    search.record_ordered_rollouts = true;
+                } else if config.search.event {
                     search.record_ordered_rollouts = true;
                 }
             }
@@ -1124,6 +1131,77 @@ impl MatsuriSearchTrainer {
         })
     }
 
+    /// 无事件（no-op）单次 rollout：跳过当前事件的 `apply_event`，推进剩余队列与后续舞台至终局
+    fn run_event_noop_rollout(&self, game: &MatsuriGame, seed: u64) -> Result<f64> {
+        let mut sim = game.fork_for_rollout(seed);
+        if !sim.has_pending_event() {
+            bail!("事件搜索缺少事件队列游标");
+        }
+        let mut streams = sim.base.take_rule_streams()?;
+        sim.event_cursor += 1;
+        let mut sim_rng = StdRng::seed_from_u64(seed);
+        while sim.has_pending_event() {
+            let next = sim
+                .take_event_at_cursor()
+                .ok_or_else(|| anyhow::anyhow!("事件队列游标越界"))?;
+            sim.run_event(&next, &self.fallback, &mut sim_rng, &mut streams.event)?;
+            sim.event_cursor += 1;
+        }
+        sim.reset_event_queue();
+        sim.base.put_rule_streams(streams);
+        sim.finish_root_stage(&event_token(0), &self.fallback, &mut sim_rng)?;
+        while sim.next() {
+            sim.run_stage(&self.fallback, &mut sim_rng)?;
+        }
+        sim.on_simulation_end(&self.fallback, &mut sim_rng)?;
+        sim.search_score(self.pt_favor_rate)
+    }
+
+    /// 计算事件搜索的无事件（no-op）CRN 展示基线
+    ///
+    /// 使用与选项搜索完全相同的 `RolloutSeeds::from_root(root_seed)` 前 `n_noop` 颗种子（零主 RNG 消费），
+    /// 在双方均有限的配对槽位上计算首选相对无事件的低方差净收益 `delta_chosen`，
+    /// 返回 `chosen_mean - delta_chosen` 供展示层渲染。
+    fn compute_event_noop_baseline(
+        &self,
+        game: &MatsuriGame,
+        root_seed: u64,
+        chosen_scores: &[Option<f64>],
+        chosen_mean: f64,
+    ) -> Option<f64> {
+        if !chosen_mean.is_finite() || chosen_scores.is_empty() {
+            return None;
+        }
+        let n_noop = chosen_scores.len().min(EVENT_NOOP_MAX_N);
+        let seeds = RolloutSeeds::from_root(root_seed);
+        let _diag_guard = DiagGuard::suppress();
+        let noop_scores: Vec<Option<f64>> = (0..n_noop)
+            .into_par_iter()
+            .map(|k| {
+                self.run_event_noop_rollout(game, seeds.seed_at(k))
+                    .ok()
+                    .filter(|v| v.is_finite())
+            })
+            .collect();
+        let mut pair_count = 0usize;
+        let mut delta_sum = 0.0;
+        for (chosen_v, noop_v) in chosen_scores[..n_noop].iter().zip(noop_scores.iter()) {
+            if let (Some(c), Some(n)) = (*chosen_v, *noop_v)
+                && c.is_finite()
+                && n.is_finite()
+            {
+                delta_sum += c - n;
+                pair_count += 1;
+            }
+        }
+        if pair_count == 0 {
+            return None;
+        }
+        let delta_chosen = delta_sum / pair_count as f64;
+        let baseline = chosen_mean - delta_chosen;
+        baseline.is_finite().then_some(baseline)
+    }
+
     /// 对单个事件选项执行独立无偏重估，返回官方评分均值
     fn eval_event_unbiased(
         &self,
@@ -1383,6 +1461,7 @@ impl MatsuriSearchTrainer {
             expected_score,
             expected_rank,
             darc: meta.darc,
+            display_baseline: meta.display_baseline,
         }
     }
 
@@ -1892,6 +1971,7 @@ impl MatsuriSearchTrainer {
                 hand_index,
                 unbiased_official_score: unbiased,
                 darc: darc_decision.trace,
+                display_baseline: None,
                 extra_candidate: None,
             },
         );
@@ -1983,6 +2063,7 @@ impl MatsuriSearchTrainer {
                 hand_index,
                 unbiased_official_score: unbiased,
                 darc: darc_decision.trace,
+                display_baseline: None,
                 extra_candidate: None,
             },
         );
@@ -2212,6 +2293,7 @@ impl MatsuriSearchTrainer {
                 hand_index,
                 unbiased_official_score: unbiased,
                 darc: darc_decision.trace,
+                display_baseline: None,
                 extra_candidate: extra_hand_candidate,
             },
         );
@@ -2283,6 +2365,10 @@ impl MatsuriSearchTrainer {
             );
         }
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
+        let display_baseline = out.ordered_rollouts.as_ref().and_then(|ordered| {
+            let chosen_scores = ordered.per_candidate.get(picked)?;
+            self.compute_event_noop_baseline(game, ordered.root_seed, chosen_scores, mean)
+        });
         self.finish_search(
             game,
             &out,
@@ -2293,6 +2379,7 @@ impl MatsuriSearchTrainer {
                 hand_index,
                 unbiased_official_score: unbiased,
                 darc: None,
+                display_baseline,
                 extra_candidate: None,
             },
         );
@@ -4198,10 +4285,12 @@ mod tests {
                     hand_index: 0,
                     unbiased_official_score: None,
                     darc: None,
+                    display_baseline: None,
                     extra_candidate: None,
                 },
             );
             let summary = trainer.last_search().expect("race summary");
+            assert!(summary.display_baseline.is_none());
             assert_eq!(summary.chosen, 0);
             assert_eq!(summary.candidates[0].n, RACE_INIT_N as u32);
             assert_eq!(summary.candidates[1].n, RACE_INIT_N as u32);
@@ -4244,6 +4333,7 @@ mod tests {
                 .select_action(&game, &actions, &mut rng)
                 .expect("sh select");
             let summary = trainer.last_search().expect("sh summary");
+            assert!(summary.display_baseline.is_none());
             assert_eq!(summary.chosen, chosen);
             let eliminated_count = summary.candidates.iter().filter(|c| c.eliminated).count();
             let survivor_count = summary.candidates.iter().filter(|c| !c.eliminated).count();
@@ -4265,6 +4355,129 @@ mod tests {
                         .expect("darc={darc_enabled}: SH 应无条件记录有序样本并填充 paired_se");
                     assert!(se.is_finite() && se >= 0.0);
                 }
+            }
+        }
+    }
+
+    /// 事件搜索（2 选 1 / 3 选 1，含 Race 与关闭 D-ARC 的 Ucb）填充 `display_baseline` 且不改主 RNG / 选优结果
+    #[test]
+    fn event_noop_display_baseline_preserves_choice_and_rng() {
+        let mut event_game = crate::testing::sample_game();
+        event_game.turn = 10;
+        event_game.stage = Stage::Begin;
+        event_game.plan = event_game.derive_plan();
+        event_game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+
+        let event_two = EventData {
+            id: 999_101,
+            name: "测试二选事件".to_string(),
+            choices: vec![
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        status_pt: [25, 0, 0, 0, 0, 15],
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        vital: 20,
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+            ],
+            ..EventData::default()
+        };
+        let event_three = EventData {
+            id: 999_102,
+            name: "测试三选事件".to_string(),
+            choices: vec![
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        status_pt: [25, 0, 0, 0, 0, 15],
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        vital: 20,
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+                vec![EventChoice {
+                    value: umaai_core::gamedata::ActionValue {
+                        status_pt: [0, 0, 20, 0, 0, 10],
+                        ..umaai_core::gamedata::ActionValue::default()
+                    },
+                    ..EventChoice::default()
+                }],
+            ],
+            ..EventData::default()
+        };
+
+        for (scheme, darc_enabled) in [
+            (SearchSchemeKind::Race, true),
+            (SearchSchemeKind::Ucb, false),
+        ] {
+            let mut cfg = MatsuriConfig::default();
+            cfg.search.scheme = scheme;
+            cfg.search.search_n = 8;
+            cfg.search.darc.enabled = darc_enabled;
+            let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(8))
+                .expect("event trainer")
+                .with_unbiased_eval_n(0);
+
+            for (seed, event) in [(9101u64, &event_two), (9102u64, &event_three)] {
+                let mut g = event_game.clone();
+                g.set_pending_events(vec![event.clone()]);
+                let mut rng = StdRng::seed_from_u64(seed);
+                let mut probe = StdRng::seed_from_u64(seed);
+                let chosen = trainer
+                    .select_event_choice(&g, event, &event.choices, &mut rng)
+                    .expect("event search");
+                probe.next_u64();
+                assert_eq!(
+                    rng.next_u64(),
+                    probe.next_u64(),
+                    "事件 no-op 基准不得额外消费主 RNG"
+                );
+                let summary = trainer.last_search().expect("event summary");
+                assert_eq!(summary.chosen, chosen);
+                let disp_base = summary
+                    .display_baseline
+                    .expect("事件搜索应填充 display_baseline");
+                assert!(disp_base.is_finite());
+                assert!(
+                    (summary.baseline - weighted_baseline(&summary.candidates)).abs() < 1e-9,
+                    "summary.baseline 原口径必须保持不变"
+                );
+                let chosen_cand = summary
+                    .candidates
+                    .iter()
+                    .find(|c| c.index == chosen)
+                    .expect("chosen cand");
+                for cand in &summary.candidates {
+                    let rendered_diff = (cand.score - disp_base) - (chosen_cand.score - disp_base);
+                    let true_diff = cand.score - chosen_cand.score;
+                    assert!(
+                        (rendered_diff - true_diff).abs() < 1e-9,
+                        "展示基线平移必须严格保持全样本选项分差"
+                    );
+                }
+                // 与手工以同一 root_seed 计算的 no-op 基准逐位一致
+                let ordered = trainer.last_ordered().expect("event ordered rollouts");
+                let recomputed = trainer
+                    .compute_event_noop_baseline(
+                        &g,
+                        ordered.root_seed,
+                        &ordered.per_candidate[chosen],
+                        chosen_cand.score,
+                    )
+                    .expect("recomputed noop baseline");
+                assert_eq!(disp_base.to_bits(), recomputed.to_bits());
             }
         }
     }
