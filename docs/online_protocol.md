@@ -55,8 +55,9 @@
 
 - **JSON `scenario_extra`**（`crates/matsuri-ai/src/output.rs`）：保留 `expected_score` / `expected_stdev` / `expected_rank`，并在启用零漂移追踪时追加：
   - `pure_luck_total` / `pure_luck_delta`：累计与本步零漂移运气（官方评分口径）；
-  - `skill_gain_total`：累计策略相对手写基线的技术增益；
+  - `skill_gain_total`：累计策略相对手写基线的操作净分（技术增益）；
+  - `regret_total`：以 AI 实际推荐项（`chosen`）为 0 偏离锚点的累计玩家偏离扣分（非负，官方评分口径）；
   - `luck_z`：已实现运气标准化 Z 值；
   - `p90_prob` / `p90_z`：P90 / 目标分可达概率与标准化差距；
-  - `quit_status`：三态结构（`ok` / `warn` 含 `streak` / `quit` 含 `reason`）。
-- **`game{id}_ai-decision.json`（`schema: 3`）**（`crates/matsuri-cli/src/ai_trace.rs`）：`luck[]` 每项记录 `turn`、`total` / `delta`（与旧 schema 2 兼容）及 `pure_luck_total`、`pure_luck_delta`、`skill_gain_total`、`p90_prob`；`review report`（`crates/matsuri-tools/src/review/report.rs`）向下兼容读取 schema 2 与 schema 3。
+  - `quit_status`：三态字符串（`"ok"` / `"warn"` / `"quit"`）。
+- **`game{id}_ai-decision.json`（`schema: 3`）**（`crates/matsuri-cli/src/ai_trace.rs`）：`luck[]` 每项记录 `turn`、`total` / `delta`（与旧 schema 2 兼容）及 `pure_luck_total`、`pure_luck_delta`、`skill_gain_total`、`regret_total`（回落旧路径时为 `null`）、`p90_prob`；`review report`（`crates/matsuri-tools/src/review/report.rs`）向下兼容读取 schema 2 与 schema 3。

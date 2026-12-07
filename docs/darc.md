@@ -40,7 +40,7 @@
 3. **相对容差 $\delta(t)$**：当剩余不确定度 $\sigma_{\text{rem}}(t)$ 为有限正数时取 $\delta(t) = c_\delta \cdot \sigma_{\text{rem}}(t)$，否则回落绝对保底容差 $\delta_{\text{floor}}$。
 4. **连续缩放软罚与综合目标分**：
    $$J_a = (1 - \lambda)\overline{Z}_a + \lambda \operatorname{UCVaR}_\alpha(Z_a) - \mu \cdot \frac{\lambda}{\lambda_{\max}} \cdot \max\!\bigl(0,\; \text{median\_loss}_a - \delta(t)\bigr)$$
-   软罚随 $\lambda / \lambda_{\max}$ 连续趋零（无阶跃悬崖），且**绝不硬过滤**任何候选（低中位数但右尾极优的候选仍可在付罚后胜出）。
+   软罚随 $\lambda / \lambda_{\max}$ 连续趋零（无阶跃悬崖），且**绝不硬过滤**任何候选（低中位数但右尾极优的候选仍可在付罚后胜出）。当 $\mu = 0$（生产默认）时直接走零罚快路径，跳过 `paired_median_loss` 分配与排序（`median_loss = 0.0, penalty = 0.0`）。
 5. **平局决断**：按 `objective` 降序；`total_cmp` 严格相等时优先保留 `index == engine_pick`，其次取较小下标 `index`。
 
 ### 2.3 安全门控 `Gate`
@@ -67,8 +67,13 @@
 | `lambda_eps` | `0.02` | $[0, 1)$ | 硬死区预算下界（$\lambda_{\text{raw}} < \lambda_\varepsilon \Rightarrow \lambda = 0$） |
 | `delta_ratio` | `0.15` | $\ge 0$ | 相对中位数容差系数 $c_\delta$ |
 | `delta_floor` | `150.0` | $\ge 0$ | 无 $\sigma_{\text{rem}}(t)$ 时的保底容差 $\delta_{\text{floor}}$ |
-| `mu` | `6.0` | $\ge 0$ | 连续中位数护栏软罚系数 |
+| `mu` | `0.0` | $\ge 0$ | 连续中位数护栏软罚系数（默认 `0.0` 走零罚快路径；保留 `mu`/`delta_ratio`/`delta_floor` 供覆盖层按需启用） |
 | `min_turn` | `12` | `0..=77` | 早盘保护回合数（$t < \text{min\_turn} \Rightarrow \lambda = 0$，与 `[p90].guard_turn` 同口径） |
+
+> **默认 `mu = 0.0` 实测依据（`N = 512 × 100` 局同种子 CRN，`scheme = "race" + darc`）**：
+> - 带蒸馏档（`distilled.toml`）：`mu = 0.0` 相对 `mu = 6.0` Mean `-0.4 ± 2.2`（`t = -0.19`，1W/98T/1L），P10/P95/P99 差均为 `0.0`，P50 `+25.0`；`mu = 1.0` 亦统计持平（Mean `-1.7 ± 1.7`，`t = -1.00`）。
+> - 非蒸馏档（`--no-distilled`）：`mu = 0.0` 与 `mu = 1.0` 100/100 局完全一致，相对 `mu = 6.0` Mean `-1.1 ± 1.1`（`t = -1.00`，0W/99T/1L），P10/P50/P90/P95/P99 差全为 `0.0`。
+> - 现有死区参数下中位数软罚几乎不改变决策；默认设 `mu = 0.0` 零分位回归且触发零罚快路径，同时保留 `mu` / `delta_ratio` / `delta_floor` 字段兼容覆盖层按需启用。
 
 ---
 

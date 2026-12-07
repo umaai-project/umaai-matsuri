@@ -1294,6 +1294,8 @@ mod tests {
                     official_score: chosen_q,
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
+                    paired_se: None,
+                    eliminated: false,
                 },
                 matsuri_core::SearchCandidate {
                     index: 1,
@@ -1306,6 +1308,8 @@ mod tests {
                     official_score: hand_q,
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
+                    paired_se: None,
+                    eliminated: false,
                 },
             ],
             chosen: 0,
@@ -1315,6 +1319,7 @@ mod tests {
             baseline_stdev: 1200.0,
             expected_score: chosen_q,
             expected_rank: String::new(),
+            display_baseline: None,
             darc: None,
         };
 
@@ -1405,6 +1410,8 @@ mod tests {
                     official_score: chosen_q,
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
+                    paired_se: None,
+                    eliminated: false,
                 },
                 matsuri_core::SearchCandidate {
                     index: 1,
@@ -1417,6 +1424,8 @@ mod tests {
                     official_score: alt_q,
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
+                    paired_se: None,
+                    eliminated: false,
                 },
             ],
             chosen: 0,
@@ -1426,6 +1435,7 @@ mod tests {
             baseline_stdev: 1200.0,
             expected_score: chosen_q,
             expected_rank: String::new(),
+            display_baseline: None,
             darc: None,
         };
 
@@ -1550,6 +1560,8 @@ mod tests {
                     official_score: score,
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
+                    paired_se: None,
+                    eliminated: false,
                 },
                 matsuri_core::SearchCandidate {
                     index: 1,
@@ -1562,6 +1574,8 @@ mod tests {
                     official_score: score + 100.0,
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
+                    paired_se: None,
+                    eliminated: false,
                 },
             ],
             chosen,
@@ -1571,6 +1585,7 @@ mod tests {
             baseline_stdev: 1200.0,
             expected_score: score,
             expected_rank: String::new(),
+            display_baseline: None,
             darc: None,
         };
 

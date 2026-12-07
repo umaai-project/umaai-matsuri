@@ -93,7 +93,7 @@ pub struct SearchScopeConfig {
     /// 只作用于搜索排序与搜索侧期望分换算；手写训练员（剪枝 / fallback / rollout 教师）
     /// 仍读 [decks.<档>].trainer.pt_favor_rate。用于「评分档手写 + 刷 PT 档搜索」并行取参。
     pub pt_favor_rate: Option<f64>,
-    /// D-ARC 阶段 1 分布风险控制配置（默认关闭，走引擎原生快路径）
+    /// D-ARC 阶段 1 分布风险控制配置（默认开启；关闭时走引擎原生快路径）
     #[serde(default)]
     pub darc: DarcConfig,
 }

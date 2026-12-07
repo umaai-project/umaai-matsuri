@@ -14,7 +14,7 @@ use crate::MAX_TURN;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DarcConfig {
-    /// 是否启用 D-ARC 分布排序（默认 `false`：走引擎原生快路径）
+    /// 是否启用 D-ARC 分布排序（默认 `true`；关闭时走引擎原生快路径）
     pub enabled: bool,
     /// 右尾条件期望分位带宽 $\alpha \in (0, 1]$（默认 `0.15`）
     pub alpha: f64,
@@ -32,7 +32,7 @@ pub struct DarcConfig {
     pub delta_ratio: f64,
     /// 无法取得 $\sigma_{\text{rem}}(t)$ 时的绝对保底容差 $\delta_{\text{floor}} \ge 0$（默认 `150.0`）
     pub delta_floor: f64,
-    /// 中位数护栏软罚系数 $\mu \ge 0$（默认 `6.0`）
+    /// 中位数护栏软罚系数 $\mu \ge 0$（默认 `0.0`：走零罚快路径；覆盖层可按需设正值启用）
     pub mu: f64,
     /// 早盘保护回合数，`turn < min_turn` 时强制压零 $\lambda$，与 `[p90].guard_turn` 同口径（默认 `12`）
     pub min_turn: i32,
@@ -51,7 +51,7 @@ impl Default for DarcConfig {
             lambda_eps: 0.02,
             delta_ratio: 0.15,
             delta_floor: 150.0,
-            mu: 6.0,
+            mu: 0.0,
             min_turn: 12,
         }
     }
@@ -337,12 +337,12 @@ pub fn rank(
         .map(|(index, samples)| {
             let mean = means[index];
             let ucvar = ucvar_alpha(samples, cfg.alpha, mean);
-            let median_loss = if index == engine_pick {
-                0.0
+            let (median_loss, penalty) = if index == engine_pick || cfg.mu == 0.0 {
+                (0.0, 0.0)
             } else {
-                paired_median_loss(base_row, &rows[index])
+                let loss = paired_median_loss(base_row, &rows[index]);
+                (loss, cfg.mu * penalty_scale * (loss - delta).max(0.0))
             };
-            let penalty = cfg.mu * penalty_scale * (median_loss - delta).max(0.0);
             let objective = (1.0 - lambda) * mean + lambda * ucvar - penalty;
             Pick {
                 index,
@@ -636,5 +636,43 @@ mod tests {
             ..DarcConfig::default()
         };
         assert!(over.validate().is_err(), "min_turn = MAX_TURN + 1 应被拒绝");
+    }
+
+    #[test]
+    fn mu_zero_fast_path_skips_penalty() {
+        let cfg = DarcConfig {
+            enabled: true,
+            z_cut: -10.0,
+            lambda_eps: 0.0,
+            delta_ratio: 0.0,
+            delta_floor: 10.0,
+            mu: 0.0,
+            ..DarcConfig::default()
+        };
+        let safe = Gate::default();
+        // 备选全样本低于基准 60（远超 delta = 10），mu == 0.0 时应走零罚快路径
+        let rows = vec![
+            vec![Some(100.0); 8],
+            vec![
+                Some(40.0),
+                Some(40.0),
+                Some(40.0),
+                Some(40.0),
+                Some(40.0),
+                Some(40.0),
+                Some(40.0),
+                Some(400.0),
+            ],
+        ];
+        let picks = rank(&rows, 0, &cfg, Some(2.0), None, safe).expect("mu=0 应正常排序");
+        let cand = picks.iter().find(|p| p.index == 1).expect("候选 1 存在");
+        assert!(cand.lambda > 0.0, "应处于正风险预算区间");
+        assert_eq!(cand.median_loss, 0.0, "mu=0 快路径应跳过中位数损失计算");
+        assert_eq!(cand.penalty, 0.0, "mu=0 快路径软罚必须严格为 0.0");
+        let expected_obj = (1.0 - cand.lambda) * cand.mean + cand.lambda * cand.ucvar;
+        assert!(
+            (cand.objective - expected_obj).abs() < 1e-12,
+            "mu=0 目标分应精确等于 (1-λ)*mean + λ*ucvar"
+        );
     }
 }

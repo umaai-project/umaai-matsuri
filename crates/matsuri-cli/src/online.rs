@@ -377,7 +377,8 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
         else {
             return Ok(());
         };
-        let top_delta = chosen.score - summary.baseline;
+        let display_base = summary.display_baseline.unwrap_or(summary.baseline);
+        let top_delta = chosen.score - display_base;
         writeln!(
             stdout,
             "[回合 {} {}]{}",
@@ -403,9 +404,13 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
             if rank > DECISION_TOP_N || !seen.insert(candidate.description.clone()) {
                 continue;
             }
-            let diff = candidate.score - summary.baseline;
-            let code =
-                candidate_color(chosen.score, candidate.score, resolution(chosen, candidate));
+            let diff = candidate.score - display_base;
+            let code = candidate_color(
+                chosen.score,
+                candidate.score,
+                resolution(chosen, candidate),
+                candidate.eliminated,
+            );
             let line = format!(
                 "#{}: {} {diff:+.0} ({})",
                 rank,
@@ -550,7 +555,7 @@ fn render_luck_p90(
         .unwrap_or_default();
     writeln!(
         stdout,
-        "[回合 {} 运气]纯运气：{} (Z={:+.2}), 本轮: {}, 技巧: {:+}, {}{}{}",
+        "[回合 {} 运气]纯运气：{} (Z={:+.2}), 本轮: {}, 操作: {:+}, {}{}{}",
         turn,
         paint(&format!("{total:+}"), Some(total_code), color),
         snap.luck_z,
@@ -563,8 +568,13 @@ fn render_luck_p90(
     Ok(())
 }
 
-/// 两候选差的 95% 分辨率（单候选标准误合成）
+/// 两候选差的 95% 分辨率（优先使用 CRN 配对标准误，无配对数据时回落独立标准误合成）
 fn resolution(chosen: &SearchCandidate, other: &SearchCandidate) -> f64 {
+    if let Some(paired_se) = other.paired_se
+        && paired_se.is_finite()
+    {
+        return 1.96 * paired_se;
+    }
     let se = |candidate: &SearchCandidate| {
         if candidate.n <= 1 {
             0.0
@@ -572,21 +582,30 @@ fn resolution(chosen: &SearchCandidate, other: &SearchCandidate) -> f64 {
             candidate.stdev / f64::from(candidate.n).sqrt()
         }
     };
-    let se_chosen = se(chosen);
-    let se_other = se(other);
-    1.96 * (se_chosen * se_chosen + se_other * se_other).sqrt()
+    1.96 * se(chosen).hypot(se(other))
 }
 
-/// 候选颜色：绿（分辨率内）/ 白（落后 <500）/ 灰（落后 ≥500）
-fn candidate_color(chosen_score: f64, candidate_score: f64, resolution: f64) -> &'static str {
+/// 候选颜色：
+/// - 未淘汰且均值显著高于首选（`behind < -resolution`，D-ARC 翻选稳健备选）：青色 (`36`)
+/// - 未淘汰且在配对 95% 分辨率内（`|behind| <= resolution`）：绿色 (`32`)
+/// - 其余落后 <500（含已淘汰）：白色 (`37`)
+/// - 其余落后 >=500（含已淘汰）：灰色 (`90`)
+fn candidate_color(
+    chosen_score: f64,
+    candidate_score: f64,
+    resolution: f64,
+    eliminated: bool,
+) -> &'static str {
     let behind = chosen_score - candidate_score;
-    if behind.abs() <= resolution {
-        "32"
-    } else if behind < 500.0 {
-        "37"
-    } else {
-        "90"
+    if !eliminated {
+        if behind < -resolution {
+            return "36";
+        }
+        if behind.abs() <= resolution {
+            return "32";
+        }
     }
+    if behind < 500.0 { "37" } else { "90" }
 }
 
 /// 相对首选的终局五维 / PT 差
@@ -673,7 +692,10 @@ fn render_verify(report: &matsuri_ai::TrainingReport) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeckProfile, TurnKind, candidate_color, deck_line, render_notes};
+    use super::{
+        DeckProfile, OnlineTurnOutput, SearchCandidate, TurnKind, candidate_color, deck_line,
+        render_decision, render_notes, resolution,
+    };
 
     /// 生效档行：构成按五类卡数连写；算不出时标「无法识别」
     #[test]
@@ -713,11 +735,184 @@ mod tests {
     }
 
     #[test]
-    fn candidate_color_has_three_tiers() {
-        assert_eq!(candidate_color(1000.0, 950.0, 60.0), "32", "分辨率内绿色");
-        assert_eq!(candidate_color(1000.0, 700.0, 50.0), "37", "落后 <500 白色");
-        assert_eq!(candidate_color(1000.0, 400.0, 50.0), "90", "落后 ≥500 灰色");
-        assert_eq!(candidate_color(1000.0, 500.0, 50.0), "90", "边界 500 归灰");
+    fn candidate_color_four_tiers_and_eliminated_guard() {
+        // 未淘汰四色分支
+        assert_eq!(
+            candidate_color(1000.0, 1100.0, 60.0, false),
+            "36",
+            "未淘汰且均值显著高于首选应标青"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 1050.0, 60.0, false),
+            "32",
+            "未淘汰且高出但在分辨率内应标绿"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 950.0, 60.0, false),
+            "32",
+            "未淘汰且落后但在分辨率内应标绿"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 700.0, 50.0, false),
+            "37",
+            "落后 <500 白色"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 400.0, 50.0, false),
+            "90",
+            "落后 >=500 灰色"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 500.0, 50.0, false),
+            "90",
+            "边界 500 归灰"
+        );
+
+        // 已淘汰禁绿禁青：即使落在分辨率内或均值更高也只走白/灰
+        assert_eq!(
+            candidate_color(1000.0, 960.0, 60.0, true),
+            "37",
+            "已淘汰落在分辨率内必须禁绿归白"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 1100.0, 60.0, true),
+            "37",
+            "已淘汰均值更高亦不得标青"
+        );
+        assert_eq!(
+            candidate_color(1000.0, 450.0, 60.0, true),
+            "90",
+            "已淘汰且落后 >=500 归灰"
+        );
+    }
+
+    #[test]
+    fn resolution_prefers_paired_se_and_falls_back_to_unpaired() {
+        let mk = |stdev: f64, n: u32, paired_se: Option<f64>| SearchCandidate {
+            index: 0,
+            description: "x".to_string(),
+            score: 80_000.0,
+            stdev,
+            n,
+            five: [0.0; 5],
+            pt: 0.0,
+            official_score: 80_000.0,
+            official_stdev: stdev,
+            career_failed_rate: 0.0,
+            paired_se,
+            eliminated: false,
+        };
+        let chosen = mk(1600.0, 64, None);
+        let paired = mk(1600.0, 64, Some(25.0));
+        assert!(
+            (resolution(&chosen, &paired) - 1.96 * 25.0).abs() < 1e-9,
+            "有有限 paired_se 时优先使用 1.96 * paired_se"
+        );
+
+        let unpaired = mk(1600.0, 64, None);
+        let expected_unpaired = 1.96 * 200.0_f64.hypot(200.0);
+        assert!(
+            (resolution(&chosen, &unpaired) - expected_unpaired).abs() < 1e-9,
+            "无 paired_se 时回落独立标准误合成"
+        );
+
+        let non_finite = mk(1600.0, 64, Some(f64::NAN));
+        assert!(
+            (resolution(&chosen, &non_finite) - expected_unpaired).abs() < 1e-9,
+            "非有限 paired_se 回落独立标准误合成"
+        );
+    }
+
+    #[test]
+    fn render_decision_uses_display_baseline_for_events() {
+        use matsuri_core::SearchSummary;
+
+        let mk_cand = |index: usize, desc: &str, score: f64| SearchCandidate {
+            index,
+            description: desc.to_string(),
+            score,
+            stdev: 1000.0,
+            n: 128,
+            five: [0.0; 5],
+            pt: 0.0,
+            official_score: score,
+            official_stdev: 1000.0,
+            career_failed_rate: 0.0,
+            paired_se: Some(20.0),
+            eliminated: false,
+        };
+        let mk_output =
+            |chosen_score: f64, other_score: f64, baseline: f64, display_baseline: Option<f64>| {
+                let game = matsuri_core::testing::sample_game();
+                let view = game.view();
+                let record = umaai::DecisionRecord {
+                    kind: "event".to_string(),
+                    action_index: 0,
+                    action_desc: "选项1".to_string(),
+                    candidates: Vec::new(),
+                    luck: None,
+                    extra: None,
+                };
+                let summary = SearchSummary {
+                    candidates: vec![
+                        mk_cand(0, "选项1", chosen_score),
+                        mk_cand(1, "选项2", other_score),
+                    ],
+                    chosen: 0,
+                    hand_index: 0,
+                    chosen_unbiased_official_score: None,
+                    baseline,
+                    baseline_stdev: 1000.0,
+                    expected_score: chosen_score,
+                    expected_rank: "LG9".to_string(),
+                    display_baseline,
+                    darc: None,
+                };
+                OnlineTurnOutput {
+                    turn: 15,
+                    epoch: 1,
+                    scenario: "matsuri".to_string(),
+                    frame_digest: 1,
+                    story_id: None,
+                    story_options: Vec::new(),
+                    kind: TurnKind::Decision,
+                    record: Some(record),
+                    skip_reason: None,
+                    notes: Vec::new(),
+                    view,
+                    search_backed: true,
+                    verify: None,
+                    game,
+                    actions: Vec::new(),
+                    candidate_scores: Vec::new(),
+                    summary: Some(summary),
+                    luck_p90: None,
+                }
+            };
+
+        // 正收益事件：以 display_baseline (no-op) 为 0 锚点，首选与次选均呈正值且保持真实分差 200
+        let pos = mk_output(80_300.0, 80_100.0, 80_200.0, Some(80_000.0));
+        let mut out = Vec::new();
+        render_decision(&mut out, &pos, false).expect("render pos");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("首选：选项1 +300"), "正收益首选: {text}");
+        assert!(text.contains("#2: 选项2 +100"), "正收益次选: {text}");
+
+        // 纯负面事件：首选与次选均呈负值且保持真实分差 200
+        let neg = mk_output(79_900.0, 79_700.0, 79_800.0, Some(80_000.0));
+        let mut out = Vec::new();
+        render_decision(&mut out, &neg, false).expect("render neg");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("首选：选项1 -100"), "负收益首选: {text}");
+        assert!(text.contains("#2: 选项2 -300"), "负收益次选: {text}");
+
+        // 无 display_baseline 时回落 summary.baseline
+        let fallback = mk_output(80_300.0, 80_100.0, 80_200.0, None);
+        let mut out = Vec::new();
+        render_decision(&mut out, &fallback, false).expect("render fallback");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("首选：选项1 +100"), "回落基线首选: {text}");
+        assert!(text.contains("#2: 选项2 -100"), "回落基线次选: {text}");
     }
 
     #[test]
@@ -728,7 +923,7 @@ mod tests {
             total_luck: 350.0,
             delta_skill: Some(60.0),
             total_skill: 480.0,
-            total_regret: 0.0,
+            total_regret: 120.0,
             luck_z: 0.65,
             p90_prob: 0.234,
             p90_z: 0.73,
@@ -748,7 +943,11 @@ mod tests {
         .expect("ok");
         let text = String::from_utf8(out).expect("utf8");
         assert!(text.contains("纯运气：+350 (Z=+0.65)"));
-        assert!(text.contains("技巧: +480"));
+        assert!(
+            text.contains("操作: +480"),
+            "操作行直接展示 total_skill，不得二次减 regret: {text}"
+        );
+        assert!(!text.contains("技巧:"));
         assert!(text.contains("P90 23.4%"));
         assert!(!text.contains("[预警") && !text.contains("[建议退出"));
 

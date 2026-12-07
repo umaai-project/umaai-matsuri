@@ -72,7 +72,7 @@ z_cut = 0.20
 lambda_eps = 0.02
 delta_ratio = 0.15
 delta_floor = 150.0
-mu = 6.0
+mu = 0.0
 min_turn = 12
 
 # 零漂移运气追踪与 P90 早期重开策略（置于本文件以保留引擎 ai_config.toml 的严格未知键校验）
