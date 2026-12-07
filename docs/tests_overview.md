@@ -2,14 +2,14 @@
 
 > **前期验证以对话核对为主**：机制以 [`mechanism.md`](mechanism.md) 与 [`stubs.md`](stubs.md) 为准，不用测试代替机制确认。
 > **环境与基准约定**：测试路径统一经 `matsuri_core::testing` 取仓根；**测试基准马娘 = 105902（目白多伯）**，106301 / 106302 仅作「铁心」专项验证（不作普适基线）。
-> **CI 门禁**：`cargo clippy --workspace --all-targets --offline -- -D warnings`（仅 Windows 侧运行）、`cargo fmt --all --check` 与 `deslop-please`。
-> **deslop 扫描**：按仓根 `.deslop.toml` 手工运行（只扫 Rust，`scripts/`、`benchmark/` 抑制；详见 [`../.deslop.toml`](../.deslop.toml)），暂未进 CI。
+> **CI 门禁**：`cargo fmt`（仓内 6 crate `--check`）、`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --release` 与 `deslop-please --allow .deslop-please.allow`（当前 `continue-on-error: true`；详见 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）。
+> **Python 工具链单测**：`python -m unittest scripts/test_verify_tools.py`（覆盖 `search_check` / `merge_verify` / `merge_luck` / `colab_verify` / `fit_distilled` 5 个活跃验证工具，离线可跑）。
 
 ## 1. 分 crate 测试布局
 
 | crate | 测试位置 | 定位与职责 |
 |---|---|---|
-| `matsuri-core` | 内联单测 + `tests/{data,mechanics,diag,search,restore,diag_advice_choice}.rs` | L1 单元、L2 仓内资产/配置、全流程机制集成、诊断静默、搜索与还原层守门 |
+| `matsuri-core` | 内联单测 + `tests/{data,mechanics,diag,search,restore}.rs` | L1 单元、L2 仓内资产/配置、全流程机制集成、诊断静默、搜索与还原层守门 |
 | `matsuri-sim` | `src/baseline.rs` 内联单测 | 基线 JSON 自检与合并标准误 × 相对容差判定（复跑入口在 `bench baseline`） |
 | `matsuri-cli` | 内联单测 + `tests/{manual,explain,search}_smoke.rs` | 面板呈现纯函数 + 手动/解释/搜索三档冒烟 |
 | `matsuri-ai` | 内联单测 | 帧解析（`charaEffects` / `storyId`）、按帧卡组选档、路由边界、回放顺序；原 `tests/{replay,advice_boundary,w2,layers,diag_advice_shift,diag_npc_roster}.rs` 只读仓外真机散帧，2026-11-16 删除 |
@@ -33,17 +33,15 @@
 - **还原层（`core/tests/restore.rs`）**：帧 → 局面 round-trip，守卫 T0/T1 重建、`charaId = 0` 容错、越界项丢弃、`charaEffects` 142 病种映射、本地 `storyId` 事件优先覆盖、帧越过自选比赛区间末未达标仍正常推进。
 - **诊断 / 搜索 / 冒烟**：
   - `core/tests/diag.rs`：`DiagGuard::suppress()` 静默不改变同种子终局。
-  - `core/tests/search.rs`：小预算（`search_n=1`）全流程可复现、全关搜索退化手写档、`fork_for_rollout` 跳过 `event_log`。
+  - `core/tests/search.rs`：小预算（`search_n=1`）全流程可复现、全关搜索退化手写档、`fork_for_rollout` 跳过 `event_log`、128 种子搜索根动作与常规训练随机流对齐。
   - `cli/tests/{manual,explain,search}_smoke.rs`：验证非 TTY 面板关键块、候选打分表（≥80 处）与 `[搜索]` 摘要输出；`cardtest` 同参数两次 diff 为空。
 
-随机流专项的配对场景、实测反例和仓根复跑命令见[评审复核 §8](review_status_2026-11-23.md#8-随机流第一步离线-release-配对实验)。其中锁位 seed sweep 和局包 7084 在线回放需显式运行，不由默认测试覆盖。
+### 本地高收益 `bench` 门禁（不进 CI，发版或核心改动后手动跑）
 
-### 手动 / 专项测试（`#[ignore]`，不进 CI）
-
-- **教诲微基准**：`cargo test --release -p matsuri-core microbench_participant_advice -- --ignored`
-- **搜索 N=1024 复现**：`cargo test --release -p matsuri-core search_1024_full_game_is_reproducible -- --ignored`
-- **教诲分配实测**：`cargo test --release -p matsuri-core --test diag_advice_choice -- --ignored`（默认 10 局 × N=2048，可设 `MATSURI_ADVICE_GAMES` / `MATSURI_ADVICE_N`；基线结论见 [`benchmark/_local/advice_choice/RESULT.md`](../benchmark/_local/advice_choice/RESULT.md)）
-- **启动器联网冒烟**：设 `MATSURI_SMOKE_INSTALL` 指向真实安装目录后跑 `cargo test -p matsuri-launcher smoke_live_inspect -- --ignored`
+- **快速综合门禁**：`./target/release/bench gate`（默认 64 局手写 CRN 蒸馏正向收益 + 32 局切状态单调性 `qiezhe > xiaoqie > none` + 默认 `Race + D-ARC` 固定根确定性与零 rollout 失败）
+- **热路径堆分配红线**：`./target/release/bench allocs --turn 32 --max-per-stage 5.0`
+- **D-ARC 死区零偏离与零漂移门禁**：`./target/release/bench luck --games 20 --search-n 256 --assert-darc-deadzone --gate`
+- **教诲热链微基准**：`./target/release/bench micro --turn 32`（含 `advice_select_x*`）
 
 ## 3. 基线与复跑
 

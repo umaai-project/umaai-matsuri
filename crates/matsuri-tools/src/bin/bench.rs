@@ -3,13 +3,16 @@
 //! 用法（仓根执行，先 cargo build --release --offline -p matsuri-tools）：
 //! - bench game --games 20 --seed 61444 --search-n 0  整局耗时 + 终局 CSV（手写档；缺省走配置 search_n=8192）
 //! - 手写档默认带 `distilled.toml` 蒸馏；`--no-distilled` 回到纯手写，`--distilled-policy <json>` 覆盖权重
-//! - bench luck --games 20 --seed 73200 --search-n 2048  MCTS 自博弈逐决策 expected_score，
-//!   输出每局首末回合估分差与 `luck_turn_bonus` 补偿斜率
-//! - bench micro --turn 32 --iters 2000            决策链分段 ns/op
+//! - bench luck --games 20 --seed 73200 --search-n 2048 [--assert-darc-deadzone] [--gate]
+//!   MCTS 自博弈逐决策 expected_score，输出零漂移与 D-ARC 死区门禁
+//! - bench micro --turn 32 --iters 2000            决策链分段 ns/op（含教诲分配热链）
 //! - bench root --turn 32 --search-n 512 --repeat 3 固定根搜索耗时 + 探针计数
 //! - bench stages --turn 32                        单次 rollout 按阶段机拆分
 //! - bench parts --turn 32 --iters 2000            Distribute / 事件管线单点 ns/op
 //! - bench flat --turn 32 --rollouts 2048 --threads 24  平铺线程池 rollout（并行上限对照）
+//! - bench allocs --turn 32 [--max-per-stage N] [--max-trainer-allocs N]  堆分配计数与红线门禁
+//! - bench baseline [--name X] [--trainer ...]     复跑基线门禁（漂移非零退出）
+//! - bench gate [--games 64] [--seed 30000000] [--search-n 128]  高收益快门禁（蒸馏正向 / 切单调 / Race+D-ARC 确定性）
 //! - bench prof <子命令> [原参数] --freq 997 --out SVG  pprof 火焰图 + 自耗时 TopN（需 `--features profile`）
 //! - bench ... --matsuri-config <完整配置>  测卡 / 扫参专用：显式载入完整
 //!   `matsuri_config.toml`（含 `[decks.*]` 变体），不读仓内默认层；玩家 CLI 不暴露该入口
@@ -433,6 +436,24 @@ fn parse_i32(args: &[String], name: &str, default: i32) -> Result<i32> {
     }
 }
 
+fn parse_f64_opt(args: &[String], name: &str) -> Result<Option<f64>> {
+    match parse_arg(args, name) {
+        Some(raw) => Ok(Some(
+            raw.parse().with_context(|| format!("{name} 非法: {raw}"))?,
+        )),
+        None => Ok(None),
+    }
+}
+
+fn parse_u64_opt(args: &[String], name: &str) -> Result<Option<u64>> {
+    match parse_arg(args, name) {
+        Some(raw) => Ok(Some(
+            raw.parse().with_context(|| format!("{name} 非法: {raw}"))?,
+        )),
+        None => Ok(None),
+    }
+}
+
 fn main() -> Result<()> {
     // 诊断开关关闭：diag! 连 format_args 都不执行
     umaai_core::diag::set_enabled(false);
@@ -457,10 +478,11 @@ fn main() -> Result<()> {
         "parts" => cmd_parts(&env, &args),
         "allocs" => cmd_allocs(&env, &args),
         "baseline" => cmd_baseline(&env, &args),
+        "gate" => cmd_gate(&env, &args),
         #[cfg(feature = "profile")]
         "prof" => prof::cmd_prof(&env, &args),
         other => bail!(
-            "未知子命令: {other}（可选 game / luck / micro / root / trace / stages / parts / flat / allocs）"
+            "未知子命令: {other}（可选 game / luck / distill / micro / root / trace / stages / parts / flat / allocs / baseline / gate）"
         ),
     }
 }
@@ -1501,6 +1523,11 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
     let mut final_lucks = Vec::with_capacity(games);
     let mut game_luck_slopes = Vec::with_capacity(games);
     let mut pure_luck_by_turn: BTreeMap<i32, Vec<f64>> = BTreeMap::new();
+    let assert_darc_deadzone = args.iter().any(|arg| arg == "--assert-darc-deadzone");
+    let gate = args.iter().any(|arg| arg == "--gate");
+    let mut deadzone_decisions = 0usize;
+    let mut deadzone_flips = 0usize;
+    let mut advice_decisions = 0usize;
 
     for index in 0..games {
         if time_limit_secs > 0 && started.elapsed().as_secs_f64() >= time_limit_secs as f64 {
@@ -1566,8 +1593,18 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
             final_row.p90_prob,
             final_row.quit_status
         )?;
-        for (turn, label) in trainer.advice_rows() {
+        let advice_rows = trainer.advice_rows();
+        advice_decisions += advice_rows.len();
+        for (turn, label) in advice_rows {
             writeln!(out, "A,{seed},{turn},{label}")?;
+        }
+        for row in &rows {
+            if row.luck_z <= config.search.darc.z_cut {
+                deadzone_decisions += 1;
+                if row.darc_flipped {
+                    deadzone_flips += 1;
+                }
+            }
         }
         for row in &train_rows {
             pure_luck_by_turn
@@ -1634,6 +1671,7 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
     report("delta", &deltas)?;
     report("b_gap", &slopes)?;
     report("b_regression", &regs)?;
+    let mut zero_drift_ok = true;
     if let Some(zd) = summarize_zero_drift(&final_lucks, &game_luck_slopes, &pure_luck_by_turn) {
         let ci_contains_zero =
             (zd.slope_mean - zd.slope_ci95) <= 0.0 && (zd.slope_mean + zd.slope_ci95) >= 0.0;
@@ -1642,6 +1680,7 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
         } else {
             "WARN"
         };
+        zero_drift_ok = verdict == "PASS";
         writeln!(
             out,
             "# zero_drift_gate: games={} final_L={:+.1} se={:.1} t={:+.2} slope={:+.3} ci95=±{:.3} max_abs_mean={:.1} max_abs_z={:.2} worst_turn=T{} verdict={verdict}",
@@ -1656,7 +1695,23 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
             zd.worst_turn
         )?;
     }
+    let dz_verdict = if deadzone_flips == 0 { "PASS" } else { "FAIL" };
+    writeln!(out, "# advice_decisions: count={advice_decisions}")?;
+    writeln!(
+        out,
+        "# darc_deadzone: decisions={deadzone_decisions} flips={deadzone_flips} z_cut={:.2} verdict={dz_verdict}",
+        config.search.darc.z_cut
+    )?;
     out.flush()?;
+    if (assert_darc_deadzone || gate) && deadzone_flips > 0 {
+        bail!(
+            "D-ARC 死区门禁失败: luck_z <= {:.2} 出现 {deadzone_flips}/{deadzone_decisions} 次翻转",
+            config.search.darc.z_cut
+        );
+    }
+    if gate && !zero_drift_ok {
+        bail!("zero_drift_gate 未通过（verdict=WARN）");
+    }
     Ok(())
 }
 
@@ -1761,7 +1816,90 @@ fn cmd_micro(env: &Env, args: &[String]) -> Result<()> {
         black_box(black_box(&game).list_actions().ok());
     });
     println!("list_actions           {list_ns:10.1}");
+    if let Some((adv_game, adv_actions)) = capture_advice_root(env, &config, seed, 23)? {
+        let adv_iters = (iters / 10).clamp(20, 200);
+        let adv_ns = bench(adv_iters, || {
+            black_box(
+                trainer
+                    .select_action(black_box(&adv_game), black_box(&adv_actions), &mut rng)
+                    .ok(),
+            );
+        });
+        println!(
+            "advice_select_x{:<3}     {adv_ns:10.1}  per_cand={:.1}  (T{})",
+            adv_actions.len(),
+            adv_ns / adv_actions.len() as f64,
+            adv_game.turn()
+        );
+    }
     Ok(())
+}
+
+/// 捕获首个 `turn >= min_turn` 的教诲分配决策点（通过公开 `Trainer` 契约，不泄漏内部方法）
+fn capture_advice_root(
+    env: &Env,
+    config: &MatsuriConfig,
+    seed: u64,
+    min_turn: i32,
+) -> Result<Option<(MatsuriGame, Vec<Action>)>> {
+    struct AdviceCapture {
+        inner: MatsuriTrainer,
+        min_turn: i32,
+        slot: Mutex<Option<(MatsuriGame, Vec<Action>)>>,
+    }
+    impl Trainer<MatsuriGame> for AdviceCapture {
+        fn select_action(
+            &self,
+            game: &MatsuriGame,
+            actions: &[Action],
+            rng: &mut StdRng,
+        ) -> Result<usize> {
+            if game.turn() >= self.min_turn
+                && actions
+                    .iter()
+                    .any(|action| matches!(action, Action::AssignAdvice(_)))
+                && let Ok(mut slot) = self.slot.lock()
+                && slot.is_none()
+            {
+                *slot = Some((game.clone(), actions.to_vec()));
+            }
+            self.inner.select_action(game, actions, rng)
+        }
+        fn select_choice(
+            &self,
+            game: &MatsuriGame,
+            choices: &[Vec<EventChoice>],
+            rng: &mut StdRng,
+        ) -> Result<usize> {
+            self.inner.select_choice(game, choices, rng)
+        }
+        fn select_event_choice(
+            &self,
+            game: &MatsuriGame,
+            event: &EventData,
+            choices: &[Vec<EventChoice>],
+            rng: &mut StdRng,
+        ) -> Result<usize> {
+            self.inner.select_event_choice(game, event, choices, rng)
+        }
+    }
+    let capture = AdviceCapture {
+        inner: MatsuriTrainer::new(config.clone()),
+        min_turn,
+        slot: Mutex::new(None),
+    };
+    let mut game = env.build(config)?;
+    game.record_events = false;
+    game.set_rule_master(seed);
+    let mut rng = StdRng::seed_from_u64(seed);
+    game.run_stage(&capture, &mut rng)?;
+    while game.next() {
+        game.run_stage(&capture, &mut rng)?;
+        if capture.slot.lock().ok().is_some_and(|slot| slot.is_some()) {
+            break;
+        }
+    }
+    Ok(capture.slot.lock().ok().and_then(|mut slot| slot.take()))
 }
 
 /// 只累计决策耗时的包装训练员（原子累加，不逐条记录，热路径开销最小）
@@ -1936,6 +2074,8 @@ fn cmd_allocs(env: &Env, args: &[String]) -> Result<()> {
     let turn = parse_i32(args, "--turn", 32)?;
     let seed = parse_usize(args, "--seed", 61444)? as u64;
     let action_index = parse_usize(args, "--action", 0)?;
+    let max_per_stage = parse_f64_opt(args, "--max-per-stage")?;
+    let max_trainer_allocs = parse_u64_opt(args, "--max-trainer-allocs")?;
     let config = env.config.clone();
     let (game, actions) = capture_root(env, &config, seed, turn)?;
     let action = actions.get(action_index).context("动作下标越界")?;
@@ -1984,23 +2124,149 @@ fn cmd_allocs(env: &Env, args: &[String]) -> Result<()> {
     );
     let counts = ALLOC_COUNT.load(Ordering::Relaxed);
     let bytes = ALLOC_BYTES.load(Ordering::Relaxed);
+    let per_stage = counts as f64 / turns.max(1) as f64;
     println!(
-        "# turn={turn} stages={turns} elapsed_us={:.1} allocs={counts} bytes={bytes} per_stage_allocs={:.1}",
-        elapsed.as_secs_f64() * 1e6,
-        counts as f64 / turns.max(1) as f64
+        "# turn={turn} stages={turns} elapsed_us={:.1} allocs={counts} bytes={bytes} per_stage_allocs={per_stage:.1}",
+        elapsed.as_secs_f64() * 1e6
     );
     println!(
         "# avg_alloc_bytes={:.1} total_kib={:.1}",
         bytes as f64 / counts.max(1) as f64,
         bytes as f64 / 1024.0
     );
+    let trainer_action = trainer.action.load(Ordering::Relaxed);
+    let trainer_event = trainer.event.load(Ordering::Relaxed);
     println!(
-        "# trainer_allocs action={} n={} event={} n={}",
-        trainer.action.load(Ordering::Relaxed),
+        "# trainer_allocs action={trainer_action} n={} event={trainer_event} n={}",
         trainer.action_n.load(Ordering::Relaxed),
-        trainer.event.load(Ordering::Relaxed),
         trainer.event_n.load(Ordering::Relaxed)
     );
+    if let Some(limit) = max_per_stage {
+        anyhow::ensure!(
+            per_stage <= limit,
+            "allocs 门禁失败: per_stage_allocs={per_stage:.2} > 上限 {limit:.2}"
+        );
+    }
+    if let Some(limit) = max_trainer_allocs {
+        let total_trainer = trainer_action + trainer_event;
+        anyhow::ensure!(
+            total_trainer <= limit,
+            "allocs 门禁失败: trainer_allocs={total_trainer} > 上限 {limit}"
+        );
+    }
+    Ok(())
+}
+
+/// 高收益快门禁：`bench gate [--games 64] [--seed 30000000] [--search-n 128]`
+///
+/// 校验 3 项确定性/单调性不变量（任一失败非零退出）：
+/// 1. 蒸馏正向收益：CRN 配对断言 `distilled > plain`（95% CI 下界 > 0）；
+/// 2. 切状态单调性：CRN 配对断言 `qiezhe > xiaoqie > none`（95% CI 下界 > 0）；
+/// 3. 生产搜索确定性：默认 `Race + D-ARC` 固定根同种子两跑零 rollout 失败且逐位一致。
+fn cmd_gate(env: &Env, args: &[String]) -> Result<()> {
+    let games = parse_usize(args, "--games", 64)?;
+    let seed0 = parse_usize(args, "--seed", 30_000_000)? as u64;
+    let search_n = parse_usize(args, "--search-n", 128)?;
+    anyhow::ensure!(games >= 16, "--games 至少 16（当前 {games}）");
+    anyhow::ensure!(search_n > 0, "--search-n 必须大于 0");
+
+    let run_hand = |cfg: &MatsuriConfig, n: usize| -> Result<Vec<f64>> {
+        let tpl = env.build(cfg)?;
+        let trainer = MatsuriTrainer::new(cfg.clone());
+        (0..n)
+            .map(|i| {
+                play_from_template(&tpl, seed0 + i as u64, &trainer).map(|out| f64::from(out.score))
+            })
+            .collect()
+    };
+
+    // 1. 蒸馏正向收益（CRN 配对）
+    let cfg_distilled = env.config.clone();
+    anyhow::ensure!(
+        cfg_distilled.distilled.is_some(),
+        "当前配置未载入蒸馏权重，无法验证蒸馏正向收益"
+    );
+    let mut cfg_plain = cfg_distilled.clone();
+    cfg_plain.distilled = None;
+    let plain_scores = run_hand(&cfg_plain, games)?;
+    let distilled_scores = run_hand(&cfg_distilled, games)?;
+    let lift = umaai_core::stats::paired(&plain_scores, &distilled_scores)?;
+    println!(
+        "[gate] distilled_lift: n={} delta={:+.1} ci95=±{:.1} t={:+.2} W/L/T={}/{}/{}",
+        lift.n, lift.mean, lift.ci95, lift.t, lift.wins, lift.losses, lift.ties
+    );
+    anyhow::ensure!(
+        lift.mean - lift.ci95 > 0.0,
+        "蒸馏正向收益门禁失败: delta={:+.1} ci95=±{:.1}",
+        lift.mean,
+        lift.ci95
+    );
+
+    // 2. 切状态单调性：none < xiaoqie < qiezhe（CRN 配对）
+    let qie_games = (games / 2).max(16);
+    let mut cfg_none = env.config.clone();
+    cfg_none.pre.qie = Qie::None;
+    let mut cfg_xiao = env.config.clone();
+    cfg_xiao.pre.qie = Qie::Xiaoqie;
+    let mut cfg_qie = env.config.clone();
+    cfg_qie.pre.qie = Qie::Qiezhe;
+    let s_none = run_hand(&cfg_none, qie_games)?;
+    let s_xiao = run_hand(&cfg_xiao, qie_games)?;
+    let s_qie = run_hand(&cfg_qie, qie_games)?;
+    let d_xn = umaai_core::stats::paired(&s_none, &s_xiao)?;
+    let d_qx = umaai_core::stats::paired(&s_xiao, &s_qie)?;
+    println!(
+        "[gate] qie_xiao_vs_none: n={} delta={:+.1} ci95=±{:.1} t={:+.2} W/L/T={}/{}/{}",
+        d_xn.n, d_xn.mean, d_xn.ci95, d_xn.t, d_xn.wins, d_xn.losses, d_xn.ties
+    );
+    println!(
+        "[gate] qie_qiezhe_vs_xiao: n={} delta={:+.1} ci95=±{:.1} t={:+.2} W/L/T={}/{}/{}",
+        d_qx.n, d_qx.mean, d_qx.ci95, d_qx.t, d_qx.wins, d_qx.losses, d_qx.ties
+    );
+    anyhow::ensure!(
+        d_xn.mean - d_xn.ci95 > 0.0,
+        "小切单调性门禁失败: xiaoqie-none={:+.1} ±{:.1}",
+        d_xn.mean,
+        d_xn.ci95
+    );
+    anyhow::ensure!(
+        d_qx.mean - d_qx.ci95 > 0.0,
+        "切者单调性门禁失败: qiezhe-xiaoqie={:+.1} ±{:.1}",
+        d_qx.mean,
+        d_qx.ci95
+    );
+
+    // 3. 生产搜索 Race + D-ARC 固定根确定性与零 rollout 失败
+    let mut search_cfg = env.config.clone();
+    search_cfg.search.scheme = SearchSchemeKind::Race;
+    search_cfg.search.darc.enabled = true;
+    search_cfg.search.search_n = search_n;
+    let (root_game, actions) = capture_root(env, &search_cfg, seed0, 32)?;
+    let eng_search = env.engine.search.clone().with_search_n(search_n);
+    let t1 = MatsuriSearchTrainer::new(search_cfg.clone(), eng_search.clone())?;
+    let t2 = MatsuriSearchTrainer::new(search_cfg, eng_search)?;
+    let mut rng1 = StdRng::seed_from_u64(seed0);
+    let mut rng2 = StdRng::seed_from_u64(seed0);
+    let c1 = t1.select_action(&root_game, &actions, &mut rng1)?;
+    let c2 = t2.select_action(&root_game, &actions, &mut rng2)?;
+    let h1 = t1.last_health().context("缺少首次搜索健康统计")?;
+    let h2 = t2.last_health().context("缺少复跑搜索健康统计")?;
+    println!(
+        "[gate] race_darc_determinism: turn=32 search_n={search_n} chosen={c1} planned={} failed={}",
+        h1.planned, h1.failed
+    );
+    anyhow::ensure!(
+        h1.failed == 0 && h2.failed == 0,
+        "Race+D-ARC 搜索出现 rollout 失败: run1={} run2={}",
+        h1.failed,
+        h2.failed
+    );
+    anyhow::ensure!(c1 == c2, "Race+D-ARC 同种子决策不一致: {c1} != {c2}");
+    anyhow::ensure!(
+        t1.last_search() == t2.last_search(),
+        "Race+D-ARC 同种子搜索摘要不一致"
+    );
+    println!("# gate: ALL PASS");
     Ok(())
 }
 
