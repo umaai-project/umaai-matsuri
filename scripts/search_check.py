@@ -57,16 +57,20 @@ BENCH_GAME_VALUE_FLAGS = frozenset({
     "--matsuri-config",
     "--deck-profile",
     "--uma",
+    "--cards",
     "--qie",
     "--shield",
     "--games",
     "--seed",
     "--warmup",
     "--search-n",
+    "--scheme",
     "--distilled-policy",
 })
 BENCH_GAME_BOOL_FLAGS = frozenset({
     "--no-distilled",
+    "--darc",
+    "--no-darc",
 })
 
 
