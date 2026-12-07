@@ -146,6 +146,10 @@ impl OnlineTurnOutput {
                             json!(snap.total_skill.round() as i64),
                         );
                         map.insert(
+                            "regret_total".to_string(),
+                            json!(snap.total_regret.round() as i64),
+                        );
+                        map.insert(
                             "luck_z".to_string(),
                             json!((snap.luck_z * 1000.0).round() / 1000.0),
                         );
@@ -404,7 +408,7 @@ mod tests {
             total_luck: -450.6,
             delta_skill: Some(80.0),
             total_skill: 620.2,
-            total_regret: 0.0,
+            total_regret: 120.4,
             luck_z: -0.8754,
             p90_prob: 0.04213,
             p90_z: 1.7265,
@@ -439,6 +443,7 @@ mod tests {
         assert_eq!(extra["pure_luck_total"], -451);
         assert_eq!(extra["pure_luck_delta"], -120);
         assert_eq!(extra["skill_gain_total"], 620);
+        assert_eq!(extra["regret_total"], 120);
         assert_eq!(extra["luck_z"], -0.875);
         assert_eq!(extra["p90_prob"], 0.0421);
         assert_eq!(extra["p90_z"], 1.727);

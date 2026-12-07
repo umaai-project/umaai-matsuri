@@ -555,7 +555,7 @@ fn render_luck_p90(
         .unwrap_or_default();
     writeln!(
         stdout,
-        "[回合 {} 运气]纯运气：{} (Z={:+.2}), 本轮: {}, 技巧: {:+}, {}{}{}",
+        "[回合 {} 运气]纯运气：{} (Z={:+.2}), 本轮: {}, 操作: {:+}, {}{}{}",
         turn,
         paint(&format!("{total:+}"), Some(total_code), color),
         snap.luck_z,
@@ -923,7 +923,7 @@ mod tests {
             total_luck: 350.0,
             delta_skill: Some(60.0),
             total_skill: 480.0,
-            total_regret: 0.0,
+            total_regret: 120.0,
             luck_z: 0.65,
             p90_prob: 0.234,
             p90_z: 0.73,
@@ -943,7 +943,11 @@ mod tests {
         .expect("ok");
         let text = String::from_utf8(out).expect("utf8");
         assert!(text.contains("纯运气：+350 (Z=+0.65)"));
-        assert!(text.contains("技巧: +480"));
+        assert!(
+            text.contains("操作: +480"),
+            "操作行直接展示 total_skill，不得二次减 regret: {text}"
+        );
+        assert!(!text.contains("技巧:"));
         assert!(text.contains("P90 23.4%"));
         assert!(!text.contains("[预警") && !text.contains("[建议退出"));
 

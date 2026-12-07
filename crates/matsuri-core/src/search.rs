@@ -1024,7 +1024,7 @@ impl MatsuriSearchTrainer {
         };
         let actual = ActualChoiceInput {
             hand_official_score: decision.hand_official,
-            best_official_score: decision.best_official,
+            best_official_score: chosen_official,
             actual_official_score: chosen_official,
             unbiased_actual_official_score: unbiased_official,
         };
@@ -4480,5 +4480,59 @@ mod tests {
                 assert_eq!(disp_base.to_bits(), recomputed.to_bits());
             }
         }
+    }
+
+    /// 离线 `commit_offline_darc_luck` 在 D-ARC 翻选时 `total_regret == 0.0`（消除幽灵遗憾）
+    #[test]
+    fn offline_darc_flip_produces_zero_regret() {
+        let mut game = crate::testing::sample_game();
+        game.turn = 14;
+        game.stage = Stage::Train;
+        game.plan = game.derive_plan();
+
+        let mut cfg = MatsuriConfig::default();
+        cfg.search.search_n = 8;
+        cfg.search.darc.enabled = true;
+        let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(8))
+            .expect("trainer")
+            .with_unbiased_eval_n(0);
+
+        let actions = vec![Action::Train(0), Action::Train(1)];
+        let mut action_results = vec![ActionResult::new(), ActionResult::new()];
+        action_results[0].add(85_000.0);
+        action_results[1].add(84_500.0);
+        let mut terminal_results = vec![MatsuriTerminalStats::default(); 2];
+        terminal_results[0].official_score.add(85_000.0);
+        terminal_results[1].official_score.add(84_500.0);
+        let out = SearchOutput::with_terminals_and_best(
+            actions,
+            action_results,
+            terminal_results,
+            0.0,
+            1,
+        )
+        .expect("synthetic search output");
+
+        // 模拟 D-ARC 翻选：均值最优 85_000，D-ARC 选了候选 1（官方均分 84_500）
+        let decision = DarcDecision {
+            picked: 1,
+            trace: None,
+            hand_official: 84_000.0,
+            best_official: 85_000.0,
+            is_external: false,
+        };
+        trainer.commit_offline_darc_luck(&game, DecisionSurface::Train, &out, &decision, None);
+
+        let snap = trainer
+            .offline_luck
+            .lock()
+            .expect("offline_luck lock")
+            .tracker
+            .snapshot()
+            .expect("应产出快照");
+        assert_eq!(
+            snap.total_regret, 0.0,
+            "离线自博弈严格执行 AI 推荐（含 D-ARC 翻选），total_regret 必须为 0.0"
+        );
     }
 }
