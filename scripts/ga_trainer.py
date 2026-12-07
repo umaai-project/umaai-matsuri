@@ -86,6 +86,8 @@ KNOBS: list[Knob] = [
     Knob("", "pt_favor_rate", None, 1.0, 3.0),
     Knob("", "self_race", None, 0, 1, "bool"),
     Knob("", "friend_outing_early", None, 0, 1, "bool"),
+    Knob("", "friend_outing_idle_scale", None, 0.0, 4.0),
+    Knob("", "friend_outing_idle_vital", None, 0, 90, "int"),
     Knob("", "rest_vital", None, 20, 90, "int"),
     Knob("", "checkpoint_margin", None, 0, 20, "int"),
     Knob("", "act_level_target", None, 0, 10, "int"),
@@ -121,6 +123,11 @@ KNOBS: list[Knob] = [
 ]
 N_KNOBS = len(KNOBS)
 DIM = N_KNOBS + len(BASES) * (1 + len(WINDOWS))
+# 新增旋钮的缺省回退值（读取历史断点 JSON 时避免 KeyError）
+KNOB_DEFAULTS: dict[str, float] = {
+    "friend_outing_idle_scale": 1.0,
+    "friend_outing_idle_vital": 55.0,
+}
 
 
 @dataclass
@@ -138,8 +145,13 @@ class Point:
 
     @staticmethod
     def from_json(data: dict) -> "Point":
-        """`to_json` 的逆。"""
-        return Point([float(data["knobs"][k.label]) for k in KNOBS], list(data["fusion"]),
+        """`to_json` 的逆（缺失新增键时回退默认值，兼容历史断点 JSON）。"""
+        raw = data["knobs"]
+        knobs = [
+            float(raw[k.label] if k.label in raw else KNOB_DEFAULTS[k.label])
+            for k in KNOBS
+        ]
+        return Point(knobs, list(data["fusion"]),
                      {w: list(r) for w, r in data["advice"].items()})
 
 

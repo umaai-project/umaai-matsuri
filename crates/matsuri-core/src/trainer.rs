@@ -21,6 +21,9 @@ use crate::diag;
 use crate::game::{Action, MatsuriGame};
 use crate::value::Model;
 
+/// 友人出行可执行的最后回合上界（开区间；与 `BaseGame::can_friend_outing` 的 `turn < 72` 同口径）
+const FRIEND_OUTING_END_TURN: i32 = 72;
+
 /// 单条蒸馏 v2 候选特征（供 `bench distill` 离线采样与 `DistilledPolicy::V2` 在线打分共用）
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DistillCandidateFeatures {
@@ -160,13 +163,8 @@ impl MatsuriTrainer {
         {
             return false;
         }
-        if actions.contains(&Action::FriendOuting) {
-            let remaining_uses = game.friend.out_used.iter().filter(|used| !**used).count();
-            let remaining_turns = (game.max_turn() - game.turn()).max(0) as usize;
-            let usable_turns = (remaining_turns as f64 * 0.82) as usize;
-            if remaining_uses > 0 && remaining_uses >= usable_turns {
-                return false;
-            }
+        if actions.contains(&Action::FriendOuting) && Self::friend_outing_deadline(game).is_some() {
+            return false;
         }
         if game.uma().vital < 32
             && !game.plan.camp_train(game.forced_rest)
@@ -221,6 +219,20 @@ impl MatsuriTrainer {
             Action::Clinic => 14,
             Action::AssignAdvice(_) => return None,
         })
+    }
+
+    /// 守门 ③：是否已触及友人外出截止线（剩余段数 ≥ 估算可用非赛回合数）
+    ///
+    /// 返回 `Some((remaining_uses, usable_turns))` 表示必须强制友人出行。
+    fn friend_outing_deadline(game: &MatsuriGame) -> Option<(usize, usize)> {
+        let remaining_uses = game.friend.out_used.iter().filter(|used| !**used).count();
+        if remaining_uses == 0 {
+            return None;
+        }
+        let remaining_turns = (FRIEND_OUTING_END_TURN - game.turn()).max(0) as usize;
+        // 比赛/强制回合不可出行，按 82% 估算可用回合
+        let usable_turns = (remaining_turns as f64 * 0.82) as usize;
+        (remaining_uses >= usable_turns).then_some((remaining_uses, usable_turns))
     }
 
     /// 是否需要优先治病（变胖只影响训练速度、每回合 15% 自解，不占动作；不擅长 / 具名病才治）
@@ -394,28 +406,23 @@ impl MatsuriTrainer {
         if let Some(index) = actions
             .iter()
             .position(|action| *action == Action::FriendOuting)
+            && let Some((remaining_uses, usable_turns)) = Self::friend_outing_deadline(game)
         {
-            let remaining_uses = game.friend.out_used.iter().filter(|used| !**used).count();
-            let remaining_turns = (game.max_turn() - game.turn()).max(0) as usize;
-            // 比赛回合不可出行，估算可用回合（排除约 18% 比赛/强制回合）
-            let usable_turns = (remaining_turns as f64 * 0.82) as usize;
-            if remaining_uses > 0 && remaining_uses >= usable_turns {
-                diag!(
-                    "【决策】T{} 守门·友人外出截止（剩{}次/可用{}回合）",
-                    game.turn(),
-                    remaining_uses,
-                    usable_turns
-                );
-                return Ok((
-                    index,
-                    reason(
-                        explain,
-                        format_args!(
-                            "守门·友人外出截止（剩{remaining_uses}次/可用{usable_turns}回合）"
-                        ),
+            diag!(
+                "【决策】T{} 守门·友人外出截止（剩{}次/可用{}回合）",
+                game.turn(),
+                remaining_uses,
+                usable_turns
+            );
+            return Ok((
+                index,
+                reason(
+                    explain,
+                    format_args!(
+                        "守门·友人外出截止（剩{remaining_uses}次/可用{usable_turns}回合）"
                     ),
-                ));
-            }
+                ),
+            ));
         }
 
         // 守门 ④：体力危险线（vital < 32 且非合宿 → 强制休息）
@@ -868,5 +875,55 @@ mod tests {
             .expect("Train(0)");
         assert_eq!(late.state[3], 0.0);
         assert_eq!(late.board[9], 0.0);
+    }
+
+    /// 守门 ③：按 T72（非 max_turn=77）计算友人外出截止线，T68/T69 临界准确触发
+    #[test]
+    fn friend_outing_deadline_uses_turn_72_cutoff() {
+        let mut game = crate::testing::sample_game_with_uma(100101);
+        game.uma_mut().vital = 90;
+        game.uma_mut().motivation = 5;
+        let trainer = MatsuriTrainer::new(MatsuriConfig::default());
+        let actions = vec![Action::Train(0), Action::FriendOuting, Action::Rest];
+
+        // T68 剩 4 段：72 - 68 = 4 → usable = 3，4 >= 3 触发（旧逻辑 77 - 68 = 9 → usable = 7 会漏放）
+        game.turn = 68;
+        game.plan = game.derive_plan();
+        game.friend.out_used = vec![true, false, false, false, false];
+        assert_eq!(MatsuriTrainer::friend_outing_deadline(&game), Some((4, 3)));
+        assert!(
+            !trainer.is_ordinary_decision(&game, &actions),
+            "T68 剩 4 段应被守门 ③ 拦截"
+        );
+        let explain = trainer.explain_action(&game, &actions).expect("解释决策");
+        assert_eq!(actions[explain.chosen], Action::FriendOuting);
+        assert!(
+            explain.reason.contains("守门·友人外出截止"),
+            "原因应命中守门 ③: {}",
+            explain.reason
+        );
+
+        // T69 剩 3 段：72 - 69 = 3 → usable = 2，3 >= 2 触发（旧逻辑 77 - 69 = 8 → usable = 6 会漏放）
+        game.turn = 69;
+        game.plan = game.derive_plan();
+        game.friend.out_used = vec![true, true, false, false, false];
+        assert_eq!(MatsuriTrainer::friend_outing_deadline(&game), Some((3, 2)));
+        assert!(
+            !trainer.is_ordinary_decision(&game, &actions),
+            "T69 剩 3 段应被守门 ③ 拦截"
+        );
+        let explain = trainer.explain_action(&game, &actions).expect("解释决策");
+        assert_eq!(actions[explain.chosen], Action::FriendOuting);
+        assert!(
+            explain.reason.contains("守门·友人外出截止"),
+            "原因应命中守门 ③: {}",
+            explain.reason
+        );
+
+        // T60 剩 2 段：72 - 60 = 12 → usable = 9，不触发
+        game.turn = 60;
+        game.plan = game.derive_plan();
+        game.friend.out_used = vec![true, true, true, false, false];
+        assert_eq!(MatsuriTrainer::friend_outing_deadline(&game), None);
     }
 }

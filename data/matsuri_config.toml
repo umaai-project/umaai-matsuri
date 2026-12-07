@@ -133,7 +133,11 @@ act_level_target = 2
 # 是否打自选比赛（false = 只在目标赛出手）
 self_race = false
 # 友人外出是否尽早用完（攻略策略；false = 按收益打分）
-friend_outing_early = true
+friend_outing_early = false
+# 友人出行满体满心情闲置惩罚倍率（0.0 = 关闭；1.0 = 与休息/普通出行同档基线）
+friend_outing_idle_scale = 1.0
+# 友人出行满体惩罚阈值（0 = 按本段实际回体动态溢出门槛 [50, 70]；1..=100 = 固定体力门槛）
+friend_outing_idle_vital = 55
 # 自选比赛（freeRaces 义务区间）补足紧迫度软加分（0 = 关；硬保底不受此开关影响）
 free_race_urgency = 1.764718
 # 允许自选比赛的最低适性（1=G … 8=S；默认 4 = D，低于 D 的组合不能参赛）
@@ -220,7 +224,9 @@ rest_vital = 63
 checkpoint_margin = 4
 act_level_target = 1
 self_race = false
-friend_outing_early = true
+friend_outing_early = false
+friend_outing_idle_scale = 1.0
+friend_outing_idle_vital = 55
 free_race_urgency = 1.716725
 # 允许自选比赛的最低适性（1=G … 8=S；默认 4 = D，低于 D 的组合不能参赛）
 min_race_aptitude = 4
@@ -298,7 +304,9 @@ rest_vital = 84
 checkpoint_margin = 4
 act_level_target = 3
 self_race = false
-friend_outing_early = true
+friend_outing_early = false
+friend_outing_idle_scale = 1.0
+friend_outing_idle_vital = 55
 free_race_urgency = 2.719982
 # 允许自选比赛的最低适性（1=G … 8=S；默认 4 = D，低于 D 的组合不能参赛）
 min_race_aptitude = 4

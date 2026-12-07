@@ -46,6 +46,11 @@ const FORCED_RACE_BASE: f64 = 500.0;
 const HIGH_VITAL_IDLE_PENALTY: f64 = 200.0;
 /// 满体力阈值
 const HIGH_VITAL_THRESHOLD: i32 = 70;
+/// 友人出行满体惩罚的动态溢出门槛下限 / 上限
+const FRIEND_OUTING_IDLE_MIN: i32 = 50;
+const FRIEND_OUTING_IDLE_MAX: i32 = 70;
+/// 友人出行满体惩罚检查点豁免视界（与 D-ARC 一致：未来 6 回合内未达标检查点豁免惩罚）
+const FRIEND_OUTING_CHECKPOINT_HORIZON: i32 = 6;
 /// 演目 Lv 上限（有 SSR 吾妻时可到 10）
 const ACT_LEVEL_CAP: i32 = 10;
 /// 第三年合宿结束后的稽古兑现窗口末回合（本番后空窗期结束、URA 前）
@@ -814,7 +819,7 @@ impl<'a> Model<'a> {
         value
     }
 
-    /// 友人出行估值（段事件期望 + 最低演目 Lv+1 + 槽 +1；攻略「尽早用完」加分）
+    /// 友人出行估值（段事件最优期望 + 最低演目 Lv+1 + 槽 +1 − 满体满心情闲置惩罚）
     fn friend_outing_value(&self) -> f64 {
         if self.game.friend_outing_add_level().is_none() {
             return f64::NEG_INFINITY;
@@ -829,21 +834,60 @@ impl<'a> Model<'a> {
             .unwrap_or(1);
         // 段键是固定 1–5 的字面量：直接借用查表，避免 `step.to_string()` 与整条事件深拷贝
         const STEP_KEYS: [&str; 5] = ["1", "2", "3", "4", "5"];
-        let expected = Data::get()
-            .ok()
-            .and_then(|data| {
-                STEP_KEYS
-                    .get(step.saturating_sub(1))
-                    .and_then(|key| data.events.friend_events.get(*key))
-            })
-            .map(|event| {
+        let event = Data::get().ok().and_then(|data| {
+            STEP_KEYS
+                .get(step.saturating_sub(1))
+                .and_then(|key| data.events.friend_events.get(*key))
+        });
+        let expected = event.map_or(50.0, |event| {
+            if event.choices.is_empty() {
+                0.0
+            } else {
                 event
                     .choices
-                    .first()
-                    .map_or(0.0, |group| self.event_choice_value(event.id, 0, group))
-            })
-            .unwrap_or(50.0);
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, group)| self.event_choice_value(event.id, idx, group))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            }
+        });
         let mut value = expected + self.resource_value(&Action::FriendOuting);
+        if self.cfg.friend_outing_idle_scale > 0.0
+            && self.game.uma().motivation >= 5
+            && !self
+                .game
+                .is_checkpoint_tight(FRIEND_OUTING_CHECKPOINT_HORIZON)
+        {
+            let uma = self.game.uma();
+            let threshold = if self.cfg.friend_outing_idle_vital > 0 {
+                self.cfg.friend_outing_idle_vital
+            } else {
+                let actual_recovery = event.map_or(0, |event| {
+                    let base_vital = event
+                        .choices
+                        .iter()
+                        .flat_map(|group| group.iter())
+                        .map(|row| row.value.vital.max(0))
+                        .max()
+                        .unwrap_or(0);
+                    let vital_bonus = self.game.friend.vital_bonus;
+                    if base_vital > 0
+                        && vital_bonus != 0
+                        && self.game.base.friend_event_ids.contains(&event.id)
+                    {
+                        base_vital * (100 + vital_bonus) / 100
+                    } else {
+                        base_vital
+                    }
+                });
+                let max_vital = uma.max_vital.max(1);
+                (max_vital - actual_recovery).clamp(FRIEND_OUTING_IDLE_MIN, FRIEND_OUTING_IDLE_MAX)
+            };
+            if uma.vital >= threshold {
+                value -=
+                    self.cfg.friend_outing_idle_scale * self.idle_penalty_at(uma.vital, threshold);
+            }
+        }
         if self.cfg.friend_outing_early {
             value += FRIEND_OUTING_EARLY_BONUS;
         }
@@ -1008,13 +1052,18 @@ impl<'a> Model<'a> {
         vital_curve_raw(vital) * self.weights.vital * self.ctx.vital_scale
     }
 
-    /// 满体力闲置惩罚（休息 / 普通出行；`vital_idle` 让它随超出量线性放大）
-    fn idle_penalty(&self, vital: i32) -> f64 {
-        if vital < HIGH_VITAL_THRESHOLD {
+    /// 满体力闲置惩罚（通用门槛；`vital_idle` 让它随超出量线性放大）
+    fn idle_penalty_at(&self, vital: i32, threshold: i32) -> f64 {
+        if vital < threshold {
             return 0.0;
         }
-        let over = f64::from(vital - HIGH_VITAL_THRESHOLD);
+        let over = f64::from(vital - threshold);
         HIGH_VITAL_IDLE_PENALTY * (1.0 + self.cfg.dynamic.vital_idle * over / 30.0)
+    }
+
+    /// 满体力闲置惩罚（休息 / 普通出行；`vital_idle` 让它随超出量线性放大）
+    fn idle_penalty(&self, vital: i32) -> f64 {
+        self.idle_penalty_at(vital, HIGH_VITAL_THRESHOLD)
     }
 
     /// 体力增量价值（按上限夹取）
@@ -1710,5 +1759,161 @@ mod tests {
         game.plan.camp_zone = false;
         let model = Model::new(&game, &cfg).expect("模型");
         assert!(model.ctx.endgame, "第三年合宿结束时起进入末段窗口");
+    }
+
+    /// 友人出行满体满心情闲置惩罚：满体绝好调扣分；低体 / 掉心情 / 检查点紧迫豁免；scale=0 关闭；固定门槛 55 精确生效
+    #[test]
+    fn friend_outing_idle_penalty_applies_and_exempts() {
+        let mut game = sample_game();
+        game.turn = 10;
+        game.plan = game.derive_plan();
+        game.uma_mut().vital = 90;
+        game.uma_mut().motivation = 5;
+        assert!(
+            !game.is_checkpoint_tight(FRIEND_OUTING_CHECKPOINT_HORIZON),
+            "T10 不应处于检查点紧迫窗口"
+        );
+
+        let cfg_on = TrainerConfig {
+            friend_outing_early: false,
+            friend_outing_idle_scale: 1.0,
+            friend_outing_idle_vital: 0,
+            ..TrainerConfig::default()
+        };
+
+        let mut cfg_off = cfg_on.clone();
+        cfg_off.friend_outing_idle_scale = 0.0;
+
+        let penalized = Model::new(&game, &cfg_on)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        let unpenalized = Model::new(&game, &cfg_off)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        assert!(
+            penalized < unpenalized - 100.0,
+            "满体绝好调非检查点紧迫时应扣分: {penalized} vs {unpenalized}"
+        );
+
+        // 低体豁免
+        game.uma_mut().vital = 30;
+        let low_on = Model::new(&game, &cfg_on)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        let low_off = Model::new(&game, &cfg_off)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        assert_eq!(low_on, low_off, "低体应豁免满体惩罚");
+
+        // 掉心情（motivation <= 4）豁免
+        game.uma_mut().vital = 90;
+        game.uma_mut().motivation = 4;
+        let mood_on = Model::new(&game, &cfg_on)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        let mood_off = Model::new(&game, &cfg_off)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        assert_eq!(mood_on, mood_off, "干劲 <= 4 应豁免满体惩罚");
+
+        // 检查点紧迫（is_checkpoint_tight(6)）豁免：T18 距 T23 检查点 5 回合且演目未达标
+        game.turn = 18;
+        game.plan = game.derive_plan();
+        game.acts.level = [1; 5];
+        game.uma_mut().vital = 90;
+        game.uma_mut().motivation = 5;
+        assert!(
+            game.is_checkpoint_tight(FRIEND_OUTING_CHECKPOINT_HORIZON),
+            "T18 Lv1 应命中检查点紧迫"
+        );
+        let tight_on = Model::new(&game, &cfg_on)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        let tight_off = Model::new(&game, &cfg_off)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        assert_eq!(tight_on, tight_off, "检查点紧迫时应豁免满体惩罚");
+
+        // 默认固定门槛 55 精确生效：54 不扣，55 扣分
+        game.turn = 10;
+        game.plan = game.derive_plan();
+        let cfg_fixed = TrainerConfig::default();
+        assert_eq!(cfg_fixed.friend_outing_idle_vital, 55);
+        game.uma_mut().vital = 54;
+        let at_54 = Model::new(&game, &cfg_fixed)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        let at_54_off = Model::new(&game, &cfg_off)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        assert_eq!(at_54, at_54_off, "固定门槛 55 下 vital=54 不应扣分");
+
+        game.uma_mut().vital = 55;
+        let at_55 = Model::new(&game, &cfg_fixed)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        let at_55_off = Model::new(&game, &cfg_off)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        assert!(
+            (at_55_off - at_55 - HIGH_VITAL_IDLE_PENALTY).abs() < 1e-6,
+            "固定门槛 55 下 vital=55 应精确扣除基础闲置惩罚: diff={}",
+            at_55_off - at_55
+        );
+    }
+
+    /// 第 3 段（809052013）高体时能看到选项 2 收益，同时仍按选项 1 回体施加满体惩罚
+    #[test]
+    fn friend_outing_step3_sees_choice2_and_keeps_idle_penalty() {
+        let mut game = sample_game();
+        game.turn = 10;
+        game.plan = game.derive_plan();
+        game.friend.out_used = vec![true, true, false, false, false];
+        game.uma_mut().vital = game.uma().max_vital;
+        game.uma_mut().motivation = 5;
+
+        let event = Data::get()
+            .expect("数据已初始化")
+            .events
+            .friend_events
+            .get("3")
+            .expect("友人第 3 段事件");
+        assert!(event.choices.len() >= 2, "友人第 3 段应有双选项");
+
+        let cfg_off = TrainerConfig {
+            friend_outing_early: false,
+            friend_outing_idle_scale: 0.0,
+            friend_outing_idle_vital: 0,
+            ..TrainerConfig::default()
+        };
+
+        let model_off = Model::new(&game, &cfg_off).expect("模型");
+        let c0 = model_off.event_choice_value(event.id, 0, &event.choices[0]);
+        let c1 = model_off.event_choice_value(event.id, 1, &event.choices[1]);
+        assert!(
+            c1 > c0,
+            "满体时第 3 段选项 2（三维/PT）期望应高于选项 1（回体）: c0={c0}, c1={c1}"
+        );
+        let val_off = model_off.action_value(&Action::FriendOuting);
+        let expected_off = c1 + model_off.resource_value(&Action::FriendOuting);
+        assert!(
+            (val_off - expected_off).abs() < 1e-6,
+            "friend_outing_value 应取全选项最优期望: val={val_off}, expected={expected_off}"
+        );
+
+        // 动态门槛下仍按选项 1 的大回体（base_vital=50）计算溢出门槛（clamp 到 50），vital=55 仍受惩罚
+        game.uma_mut().vital = 55;
+        let mut cfg_on = cfg_off.clone();
+        cfg_on.friend_outing_idle_scale = 1.0;
+        let val_on = Model::new(&game, &cfg_on)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        let val_off_55 = Model::new(&game, &cfg_off)
+            .expect("模型")
+            .action_value(&Action::FriendOuting);
+        assert!(
+            val_on < val_off_55 - 100.0,
+            "第 3 段 vital=55 应按选项 1 回体门槛受满体惩罚: on={val_on}, off={val_off_55}"
+        );
     }
 }
