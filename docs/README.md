@@ -18,7 +18,6 @@
 | [`wave4_plan.md`](wave4_plan.md) | Wave 4（4A–4D）离线冲榜执行路线、Q1–Q12 拍板决策、模块边界与里程碑门禁 | 推进 Wave 4 分期开发、核对模块边界/验收门禁或更新阶段状态时 |
 | [`todo.md`](todo.md) | 跨阶段收拢的真实未完成功能待办清单 | 认领待办或规划下一轮开发时 |
 | [`review_status_2026-11-23.md`](review_status_2026-11-23.md) | 基于当前 HEAD 的旧评审逐条复核：已修复、仍存在、待验证与优先级 | 复核 review 目录旧结论或决定修复优先级时 |
-| [`handoff.md`](handoff.md) | 长会话交接：当前目标、已完成、未决项与下一步 | 上下文过长需交接给下一位 Agent 时 |
 | [`intake.md`](intake.md) | `master.mdb` 数据表字典与资产溯源映射 | 核对数据表结构或重导出资产时 |
 | [`hint_formula.md`](hint_formula.md) | hint → 技能分折算的两类候选公式与 2026-11-20 验证结论（未落地） | 评估或修改 hint 折算 / 技能分口径时 |
 | [`stubs.md`](stubs.md) | 数值占位（`STUB` / `TBD`）与待真机核对项登记 | 新增、排查或替换占位参数时 |
