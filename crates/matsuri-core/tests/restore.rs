@@ -15,7 +15,6 @@ use matsuri_core::{MatsuriConfig, MatsuriGame, MatsuriTrainer, PersonOrigin, Sta
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use umaai::BasePersonStatus;
-use umaai_core::Data;
 use umaai_core::gamedata::{ActionValue, EventData};
 use umasim::game::Game;
 use umasim::game::Person;
@@ -785,155 +784,68 @@ fn restore_maps_check_point_results() -> Result<()> {
     Ok(())
 }
 
-/// 帧 `charaEffects`（全量状态数组）→ 只挑 142 表病种精确还原
-///
-/// 协议布尔只能落 `UNKNOWN`，变胖只有这条才认得出来；输入里的非病 ID 不应污染病位。
+/// 帧 `charaEffects`（全量状态数组）→ 按 142 表精确还原病种、过滤 buff 并按需覆写 `UNKNOWN`
 #[test]
-fn restore_chara_effects_by_kind() -> Result<()> {
+fn restore_chara_effects_table() -> Result<()> {
+    use umaai_core::Ill;
+
     let mut game = sample_game_with_uma(UMA_ID);
     drive_to_train(&mut game, TARGET_TURN)?;
 
     let data = Arc::clone(&game.data);
     let festa = game.export_festa();
     let persons = frame_persons(&game);
-    let mut base = game.base.clone();
-    base.distribution = protocol_distribution(&game);
-    // 旧插件 / 粗粒度落点：`isIll: true` → `UNKNOWN`
-    base.uma.flags.ill = umaai_core::Ill::UNKNOWN;
-    let effects = [1, 3];
-    let restored = MatsuriGame::restore(
-        RestoreInput {
-            base,
-            festa: &festa,
-            stage: Stage::Train,
-            frame_persons: &persons,
-            prev_train_levels: None,
-            noncard_friendship: None,
-            chara_effects: &effects,
-            story_id: None,
-        },
-        data,
-        MatsuriConfig::default(),
-    )?;
-    assert!(
-        restored.uma().flags.ill.contains(umaai_core::Ill::NIGHT),
-        "1 = 熬夜（夜ふかし気味）"
-    );
-    assert!(
-        restored.uma().flags.ill.contains(umaai_core::Ill::SKIN),
-        "3 = 皮肤粗糙（肌あれ）"
-    );
-    assert!(
-        !restored.uma().flags.ill.contains(umaai_core::Ill::UNKNOWN),
-        "精确病种应覆盖粗粒度标记"
-    );
-    assert!(
-        !restored.uma().flags.ill.contains(umaai_core::Ill::FAT),
-        "1 不是变胖（142 表：4 = 变胖）"
-    );
-    Ok(())
-}
+    let dist = protocol_distribution(&game);
 
-/// 142 表口径：协议 id `4` 才是变胖（不是 `1`）——按 `Ill` 位序推会错位
-#[test]
-fn restore_fat_comes_from_effect_4() -> Result<()> {
-    let mut game = sample_game_with_uma(UMA_ID);
-    drive_to_train(&mut game, TARGET_TURN)?;
+    let cases: &[(&str, &[i32], Ill, u8)] = &[
+        (
+            "1=熬夜, 3=皮肤粗糙 覆盖 UNKNOWN",
+            &[1, 3],
+            Ill::UNKNOWN,
+            Ill::NIGHT.bits() | Ill::SKIN.bits(),
+        ),
+        ("4=变胖（不是 1/摸鱼）", &[4], Ill::NONE, Ill::FAT.bits()),
+        (
+            "混合 buff 只挑 142 表 1–6",
+            &[25, 47, 4],
+            Ill::UNKNOWN,
+            Ill::FAT.bits(),
+        ),
+        ("空数组且无病保持 NONE", &[], Ill::NONE, Ill::NONE.bits()),
+        (
+            "空数组沿用旧插件粗粒度 UNKNOWN",
+            &[],
+            Ill::UNKNOWN,
+            Ill::UNKNOWN.bits(),
+        ),
+        (
+            "非空仅 buff 清除粗粒度 UNKNOWN",
+            &[25, 47],
+            Ill::UNKNOWN,
+            Ill::NONE.bits(),
+        ),
+    ];
 
-    let data = Arc::clone(&game.data);
-    let festa = game.export_festa();
-    let persons = frame_persons(&game);
-    let mut base = game.base.clone();
-    base.distribution = protocol_distribution(&game);
-    let effects = [4];
-    let restored = MatsuriGame::restore(
-        RestoreInput {
-            base,
-            festa: &festa,
-            stage: Stage::Train,
-            frame_persons: &persons,
-            prev_train_levels: None,
-            noncard_friendship: None,
-            chara_effects: &effects,
-            story_id: None,
-        },
-        data,
-        MatsuriConfig::default(),
-    )?;
-    assert!(
-        restored.uma().flags.ill.contains(umaai_core::Ill::FAT),
-        "4 = 变胖（太り気味）"
-    );
-    assert!(
-        !restored.uma().flags.ill.contains(umaai_core::Ill::LAZY),
-        "4 不应被当成摸鱼"
-    );
-    Ok(())
-}
-
-/// 用全量状态数组还原一局：底座病位可先塞粗粒度 `UNKNOWN`，检验是否被正确覆盖
-fn restore_with_effects(effects: &[i32], initial_ill: umaai_core::Ill) -> Result<MatsuriGame> {
-    let mut game = sample_game_with_uma(UMA_ID);
-    drive_to_train(&mut game, TARGET_TURN)?;
-
-    let data = Arc::clone(&game.data);
-    let festa = game.export_festa();
-    let persons = frame_persons(&game);
-    let mut base = game.base.clone();
-    base.distribution = protocol_distribution(&game);
-    base.uma.flags.ill = initial_ill;
-    MatsuriGame::restore(
-        RestoreInput {
-            base,
-            festa: &festa,
-            stage: Stage::Train,
-            frame_persons: &persons,
-            prev_train_levels: None,
-            noncard_friendship: None,
-            chara_effects: effects,
-            story_id: None,
-        },
-        data,
-        MatsuriConfig::default(),
-    )
-}
-
-/// `charaEffects = [25, 47, 4]`：两个 buff 不污染病位，只还原出变胖
-#[test]
-fn restore_chara_effects_ignores_non_illness_ids() -> Result<()> {
-    let restored = restore_with_effects(&[25, 47, 4], umaai_core::Ill::UNKNOWN)?;
-    assert_eq!(
-        restored.uma().flags.ill.bits(),
-        umaai_core::Ill::FAT.bits(),
-        "全量数组里含 buff 时仍只按 142 表挑 1–6"
-    );
-    Ok(())
-}
-
-/// `charaEffects = []`：无状态且 `isIll=false` → `NONE`；旧插件缺字段 → 回退 `UNKNOWN`
-#[test]
-fn restore_empty_chara_effects() -> Result<()> {
-    let none = restore_with_effects(&[], umaai_core::Ill::NONE)?;
-    assert_eq!(none.uma().flags.ill.bits(), umaai_core::Ill::NONE.bits());
-
-    let fallback = restore_with_effects(&[], umaai_core::Ill::UNKNOWN)?;
-    assert_eq!(
-        fallback.uma().flags.ill.bits(),
-        umaai_core::Ill::UNKNOWN.bits(),
-        "空数组沿用引擎粗粒度 isIll"
-    );
-    Ok(())
-}
-
-/// `charaEffects = [25, 47]` 且无病：非空但无病也要覆盖掉粗粒度 `UNKNOWN`
-#[test]
-fn restore_buffs_only_clears_unknown() -> Result<()> {
-    let restored = restore_with_effects(&[25, 47], umaai_core::Ill::UNKNOWN)?;
-    assert_eq!(
-        restored.uma().flags.ill.bits(),
-        umaai_core::Ill::NONE.bits(),
-        "只有 buff 的回合不应回退成 UNKNOWN / 误判生病"
-    );
+    for (label, effects, initial_ill, expected_bits) in cases {
+        let mut base = game.base.clone();
+        base.distribution = dist.clone();
+        base.uma.flags.ill = *initial_ill;
+        let restored = MatsuriGame::restore(
+            RestoreInput {
+                base,
+                festa: &festa,
+                stage: Stage::Train,
+                frame_persons: &persons,
+                prev_train_levels: None,
+                noncard_friendship: None,
+                chara_effects: effects,
+                story_id: None,
+            },
+            Arc::clone(&data),
+            MatsuriConfig::default(),
+        )?;
+        assert_eq!(restored.uma().flags.ill.bits(), *expected_bits, "{label}");
+    }
     Ok(())
 }
 
@@ -1075,10 +987,4 @@ fn restore_prefers_local_event_over_frame_story() -> Result<()> {
         "数值按本仓（体力 −5）"
     );
     Ok(())
-}
-
-/// 真实数据初始化（`Data::init` 幂等，与其它测试共享）
-#[test]
-fn data_root_is_ready() {
-    Data::init(matsuri_core::testing::data_dir()).expect("引擎静态数据初始化");
 }

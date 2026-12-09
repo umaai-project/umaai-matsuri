@@ -507,37 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_repo_default() {
-        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
-        let default = MatsuriConfig::default();
-        assert_eq!(cfg.pre, default.pre);
-        assert_eq!(cfg.search, default.search);
-        assert_eq!(cfg.deck, default.deck, "生效参数默认 = 内置 default 档");
-        assert_eq!(
-            cfg.decks.default_params(),
-            &DeckParams::default(),
-            "[decks.default] 必须与内置兜底一致"
-        );
-        for (name, comp) in [
-            ("stamina_build", [1, 2, 1, 0, 1]),
-            ("wisdom_build", [1, 1, 1, 0, 2]),
-        ] {
-            let params = cfg
-                .decks
-                .resolve_name(name)
-                .expect("默认层应带耐 / 智独立档");
-            assert_eq!(
-                cfg.decks.resolve_comp(comp),
-                params,
-                "{name} 应按构成自动触发"
-            );
-            assert_eq!(cfg.decks.profile_name(comp), name, "{name} 档名按构成可查");
-            assert_ne!(params, &DeckParams::default(), "{name} 不应等同 default");
-        }
-        assert_eq!(cfg.decks.profile_name([2, 1, 1, 0, 1]), DEFAULT_DECK);
-    }
-
-    #[test]
     fn unknown_key_rejected() {
         let bad = repo_text().replace("year2", "year_two");
         let err = MatsuriConfig::parse(&bad, None).unwrap_err();

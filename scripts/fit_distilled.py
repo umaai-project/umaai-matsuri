@@ -289,7 +289,12 @@ def fit_and_validate(
                 "oof_mean_regret": oof_regret / oof_n,
                 "oof_mean_kl": oof_kl / oof_n,
             })
-        best_cv = min(cv_results, key=lambda r: (-r["oof_top1_match"], r["oof_mean_regret"]))
+        base_kl = base_metrics["mean_kl"]
+        kl_ok = [r for r in cv_results if r["oof_mean_kl"] <= base_kl]
+        if kl_ok:
+            best_cv = min(kl_ok, key=lambda r: (-r["oof_top1_match"], r["oof_mean_regret"]))
+        else:
+            best_cv = min(cv_results, key=lambda r: (r["oof_mean_kl"], r["oof_mean_regret"]))
         best_l2 = float(best_cv["l2"])
     else:
         best_l2 = 1e-4

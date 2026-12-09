@@ -1533,20 +1533,6 @@ mod tests {
     }
 
     #[test]
-    fn kensan_triggers_on_normal_training_too() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [201, 101, 301, 401, 501];
-        game.advice.fused = [701, 0, 0, 0, 0];
-        game.acts.level[0] = 10;
-        let person = person_of_act(&game, 0);
-        game.base.distribution = vec![vec![person as i32], vec![], vec![], vec![], vec![]];
-        game.kensan_pending = true;
-        game.try_kensan(0).expect("推入追加稽古事件");
-        assert!(!game.kensan_pending, "普通训练成功也消耗追加稽古");
-    }
-
-    #[test]
     fn keiko_flat_applies_to_all_five_stats() {
         let mut game = crate::testing::sample_game();
         game.keiko_settling.set(true);

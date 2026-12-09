@@ -1097,145 +1097,37 @@ mod tests {
         }
     }
 
-    /// 7084 局原始帧（未改字段）；显式 --ignored 运行，缺少局包时报出文件名。
-    ///
-    /// 守三件事：①同一帧在新会话里逐位一致；②同回合的事件 / 训练 / 教诲三个决策面
-    /// 各自派生**不同**的决策流与 rollout 种子；③换回合确实换流。
-    /// 旧口径（只按回合派生）一并打印作对照，不参与断言——它是修复前的行为。
+    /// 在线决策流派生契约：同帧幂等、同回合事件/训练/教诲三面隔离、跨回合隔离、不同事件隔离
     #[test]
-    #[ignore = "requires original game7084 frames; set MATSURI_RNG_FRAME_DIR to the capture directory"]
-    fn online_decision_rng_probe() -> Result<()> {
-        use matsuri_core::testing::repo_root;
-        use rand::RngCore;
-        use std::path::PathBuf;
-        use std::sync::Mutex;
-        use umaai_core::rng::{StreamTag, derive_seed};
-        use umasim::search::{FlatSearch, FlatSearchGame};
+    fn online_decision_seed_isolates_surfaces_and_turns() -> Result<()> {
+        let mut game = matsuri_core::testing::sample_game();
+        game.turn = 47;
+        let make_event = |id: u32| umaai_core::gamedata::EventData {
+            id,
+            player_select: true,
+            choices: vec![vec![Default::default()], vec![Default::default()]],
+            ..Default::default()
+        };
+        game.base.unresolved_events = vec![make_event(900_001)];
 
-        let root = data_dir();
-        ensure_data(&root)?;
-        let mut cfg = umaai::Config::load_from_data_root(&root, None)?;
-        cfg.sim.seed = 61444;
-        cfg.search.use_ucb = false;
-        let mut mc = MatsuriConfig::load(root.join("matsuri_config.toml"), None)?;
-        mc.search.search_n = 4;
-        let data = Arc::new(MatsuriData::load(&root)?);
-        let new_session =
-            || OnlineSession::new(&cfg, data.clone(), mc.clone(), TrainerKind::Search, false);
-        let dir = std::env::var_os("MATSURI_RNG_FRAME_DIR")
-            .map_or_else(|| repo_root().join("../Backup/game7084"), PathBuf::from);
-        let cases = [
-            ("47", 47, Route::Event),
-            ("47_2", 47, Route::Train),
-            ("47_4", 47, Route::Advice(4)),
-            ("48_2", 48, Route::Train),
-        ];
-        let (mut live, mut restart) = (new_session()?, new_session()?);
-        let mut seeds = Vec::new();
-        let mut samples = Vec::new();
-        for (suffix, turn, route) in cases {
-            let name = format!("game7084_turn{suffix}.json");
-            let file = dir.join(&name);
-            let text = std::fs::read_to_string(&file)
-                .with_context(|| format!("缺少 7084 局真实帧: {}", file.display()))?;
-            let frame = ParsedFrame::parse(&text)?;
-            let out = live.handle_frame(&text)?;
-            assert_eq!(
-                (out.epoch, out.turn, out.kind),
-                (7084, turn, TurnKind::Decision),
-                "{name}: {:?}",
-                out.skip_reason
-            );
-            assert_eq!(online::route(&out.game, &frame), route);
-            let summary = out.summary.as_ref().expect("必须实际搜索，不得回退手写");
-            assert!(out.search_backed && summary.candidates.len() >= 2);
-            assert!(summary.candidates.iter().all(|c| c.n == 4));
+        let master = 61_444;
+        let ev1 = online::decision_seed(master, &game, Route::Event)?;
+        let ev1_repeat = online::decision_seed(master, &game, Route::Event)?;
+        let train_t47 = online::decision_seed(master, &game, Route::Train)?;
+        let advice_t47 = online::decision_seed(master, &game, Route::Advice(4))?;
 
-            // ① 同一帧在新会话里必须给出同一份结果
-            let rerun = restart.handle_frame(&text)?;
-            assert_eq!(out.summary, rerun.summary, "{name}: 同帧重放摘要不一致");
-            assert_eq!(out.json_payload(), rerun.json_payload());
-            assert_eq!(restart.handle_frame(&text)?.kind, TurnKind::Skipped);
+        game.base.unresolved_events = vec![make_event(900_002)];
+        let ev2 = online::decision_seed(master, &game, Route::Event)?;
 
-            // ② 种子只由 (master, 回合, 决策面) 决定
-            let seed = online::decision_seed(live.master, &out.game, route)?;
-            assert_eq!(
-                seed,
-                online::decision_seed(restart.master, &rerun.game, route)?,
-                "{name}: 同帧必须派生同一条决策流"
-            );
-            let mut rng = StdRng::seed_from_u64(seed);
-            let words = [rng.next_u64(), rng.next_u64()];
+        game.turn = 48;
+        let train_t48 = online::decision_seed(master, &game, Route::Train)?;
 
-            // 独立观察内核：占位动作只用于读取回调实收的 seed，不用占位分数证明决策效果。
-            let mut game = out.game.clone();
-            match route {
-                Route::Event => {
-                    game.stage = online::event_stage(&game, &frame);
-                    let pending = online::pending_event(&game).unwrap().clone();
-                    game.set_pending_events(vec![pending]);
-                }
-                Route::Advice(_) => game.stage = online::advice_stage(&game),
-                Route::Train => (),
-                Route::Skip(_) => unreachable!(),
-            }
-            let drawn = Mutex::new(Vec::new());
-            let kernel = FlatSearch::new(cfg.search.clone().with_search_n(4)).with_parallel(false);
-            kernel.search_with(
-                &game,
-                &[Action::Rest],
-                &mut StdRng::seed_from_u64(seed),
-                |_, _, sample| {
-                    drawn.lock().unwrap().push(sample);
-                    Ok(0.0)
-                },
-            )?;
-            let drawn = drawn.into_inner().unwrap();
-            assert_eq!(drawn.len(), 4);
-
-            // 修复前的口径只吃 (master, 回合)：三个面会得到同一条流。仅打印对照。
-            let legacy = derive_seed(live.master, &[turn as u64, StreamTag::Probe.tag()]);
-            if route == Route::Train && turn == 47 {
-                let TrainerChoice::Search(trainer) = &live.trainer else {
-                    unreachable!()
-                };
-                let mut legacy_rng = StdRng::seed_from_u64(legacy);
-                let legacy_choice = trainer.select_action(&game, &out.actions, &mut legacy_rng)?;
-                println!("fixed {name} legacy_stream chosen=#{legacy_choice}");
-            }
-            let chosen = summary
-                .candidates
-                .iter()
-                .find(|c| c.index == summary.chosen)
-                .unwrap();
-            println!(
-                "{name} {route:?} key={} seed={seed:#018x} legacy={legacy:#018x} words={words:?} rollout={drawn:?} chosen=#{} {} score={}",
-                game.crn_stage_key(),
-                chosen.index,
-                chosen.description,
-                chosen.score
-            );
-            seeds.push(seed);
-            samples.push(drawn);
-        }
-        // ② 同回合三面互不相同，且不与 T48 相同
-        assert_ne!(seeds[0], seeds[1], "事件面与训练面不得共用决策流");
-        assert_ne!(seeds[0], seeds[2], "事件面与教诲面不得共用决策流");
-        assert_ne!(seeds[1], seeds[2], "训练面与教诲面不得共用决策流");
-        assert_ne!(seeds[1], seeds[3], "不同回合不得共用决策流");
-        assert_ne!(
-            samples[0], samples[1],
-            "事件面与训练面的 rollout 种子不得相同"
-        );
-        assert_ne!(
-            samples[0], samples[2],
-            "事件面与教诲面的 rollout 种子不得相同"
-        );
-        assert_ne!(
-            samples[1], samples[2],
-            "训练面与教诲面的 rollout 种子不得相同"
-        );
-        assert_ne!(samples[1], samples[3], "不同回合的 rollout 种子不得相同");
+        assert_eq!(ev1, ev1_repeat, "同帧同路由必须派生同一决策流");
+        assert_ne!(ev1, train_t47, "事件面与训练面不得共用决策流");
+        assert_ne!(ev1, advice_t47, "事件面与教诲面不得共用决策流");
+        assert_ne!(train_t47, advice_t47, "训练面与教诲面不得共用决策流");
+        assert_ne!(ev1, ev2, "不同事件 id 不得共用决策流");
+        assert_ne!(train_t47, train_t48, "不同回合不得共用决策流");
         Ok(())
     }
 

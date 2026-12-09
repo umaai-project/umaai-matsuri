@@ -322,8 +322,26 @@ class TestColabVerifyDryRun(unittest.TestCase):
 
     def test_generate_diff_patch_preserves_lf_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            git = lambda *args: subprocess.run(
+                ["git", *args],
+                cwd=repo,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            git("init")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            sample = repo / "sample.txt"
+            sample.write_bytes(b"line1\nline2\n")
+            git("add", "sample.txt")
+            git("commit", "-m", "init")
+            base_sha = git("rev-parse", "HEAD").stdout.strip()
+            sample.write_bytes(b"line1\r\nline2_changed\r\n")
             out_patch = Path(tmp) / "local.patch"
-            patch = colab_verify.generate_diff_patch("eae2cc6", out_patch, cwd=ROOT)
+            patch = colab_verify.generate_diff_patch(base_sha, out_patch, cwd=repo)
             self.assertIsNotNone(patch)
             assert patch is not None
             raw = patch.read_bytes()
@@ -521,6 +539,8 @@ class TestSearchCheck(unittest.TestCase):
             args = search_check.parse_args([
                 "--out", str(out_dir),
                 "--check", f"speed={ROOT / 'benchmark' / 'decks' / 'speed_build.csv'},",
+                "--current-args", "--scheme race --darc",
+                "--candidate-args", "--scheme ucb --no-darc",
                 "--current-ai-config", str(cur_ai),
                 "--candidate-ai-config", str(cand_ai),
             ])

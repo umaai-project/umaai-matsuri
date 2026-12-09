@@ -189,6 +189,12 @@ pub struct TrainerConfig {
     pub self_race: bool,
     /// 友人外出是否尽早用完（攻略策略；false = 按收益打分）
     pub friend_outing_early: bool,
+    /// 友人出行满体满心情闲置惩罚倍率（`0.0` = 关闭；`1.0` = 与休息/普通出行同档基线）
+    #[serde(default = "default_friend_outing_idle_scale")]
+    pub friend_outing_idle_scale: f64,
+    /// 友人出行满体惩罚阈值（`0` = 按本段实际回体动态溢出门槛 `(max_vital - actual_recovery).clamp(50, 70)`；`1..=100` = 固定体力门槛）
+    #[serde(default = "default_friend_outing_idle_vital")]
+    pub friend_outing_idle_vital: i32,
     /// 自选比赛（freeRaces 义务区间）补足紧迫度的软加分权重
     ///
     /// 区间内少打 1 场即育成失败（引擎通用规则）；`0` = 关闭软加分，
@@ -305,6 +311,16 @@ fn default_free_race_urgency() -> f64 {
     1.0
 }
 
+/// `friend_outing_idle_scale` 的缺省值（未写该键时按 1.0，开启同档基线闲置惩罚）
+fn default_friend_outing_idle_scale() -> f64 {
+    1.0
+}
+
+/// `friend_outing_idle_vital` 的缺省值（未写该键时按 55，启用固定体力门槛）
+fn default_friend_outing_idle_vital() -> i32 {
+    55
+}
+
 /// 属性 / 资源 / 事件的折算权重（单位 = 评分点）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -363,7 +379,9 @@ impl Default for TrainerConfig {
             checkpoint_margin: 4,
             act_level_target: 2,
             self_race: false,
-            friend_outing_early: true,
+            friend_outing_early: false,
+            friend_outing_idle_scale: 1.0,
+            friend_outing_idle_vital: 55,
             free_race_urgency: 1.764718,
             min_race_aptitude: 4,
             status_weights: [0.994888, 0.542242, 0.407084, 0.156003, 0.860951],
@@ -850,6 +868,17 @@ fn validate_trainer(trainer: &TrainerConfig) -> Result<()> {
         "trainer.act_level_target 应在 0–10"
     );
     ensure!(
+        trainer.friend_outing_idle_scale.is_finite()
+            && (0.0..=4.0).contains(&trainer.friend_outing_idle_scale),
+        "trainer.friend_outing_idle_scale 应在 0–4（实际 {}）",
+        trainer.friend_outing_idle_scale
+    );
+    ensure!(
+        (0..=100).contains(&trainer.friend_outing_idle_vital),
+        "trainer.friend_outing_idle_vital 应在 0–100（实际 {}）",
+        trainer.friend_outing_idle_vital
+    );
+    ensure!(
         trainer.free_race_urgency.is_finite() && (0.0..=10.0).contains(&trainer.free_race_urgency),
         "trainer.free_race_urgency 应在 0–10"
     );
@@ -1100,5 +1129,43 @@ mod tests {
         entry.insert("trainer".to_string(), toml::Value::Table(trainer));
         table.insert("stamina_build".to_string(), toml::Value::Table(entry));
         assert!(parse(&table).is_err(), "未知训练员字段应报错");
+    }
+
+    #[test]
+    fn legacy_trainer_omitting_friend_outing_idle_fields_uses_defaults() {
+        let mut table = base_table();
+        let trainer = table
+            .get_mut(DEFAULT_DECK)
+            .and_then(toml::Value::as_table_mut)
+            .and_then(|entry| entry.get_mut("trainer"))
+            .and_then(toml::Value::as_table_mut)
+            .expect("default.trainer");
+        trainer.remove("friend_outing_idle_scale");
+        trainer.remove("friend_outing_idle_vital");
+
+        let parsed = parse(&table).expect("省略两新字段的旧 TOML 应可正常加载");
+        let defaults = parsed.default_params();
+        assert_eq!(defaults.trainer.friend_outing_idle_scale, 1.0);
+        assert_eq!(defaults.trainer.friend_outing_idle_vital, 55);
+    }
+
+    #[test]
+    fn friend_outing_idle_bounds_rejected() {
+        for bad_scale in [-0.1, 4.1, f64::NAN, f64::INFINITY] {
+            let mut params = DeckParams::default();
+            params.trainer.friend_outing_idle_scale = bad_scale;
+            assert!(
+                params.validate().is_err(),
+                "越界 friend_outing_idle_scale={bad_scale} 应被拒绝"
+            );
+        }
+        for bad_vital in [-1, 101] {
+            let mut params = DeckParams::default();
+            params.trainer.friend_outing_idle_vital = bad_vital;
+            assert!(
+                params.validate().is_err(),
+                "越界 friend_outing_idle_vital={bad_vital} 应被拒绝"
+            );
+        }
     }
 }

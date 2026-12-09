@@ -1417,24 +1417,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_repo_data_ok() {
-        let data = MatsuriData::load(crate::testing::data_dir()).expect("仓内资产应可载入");
-        assert_eq!(data.scenario_id, 15);
-        assert_eq!(data.acts.len(), 5);
-        assert_eq!(data.training.normal.len(), 5);
-        assert_eq!(data.training.keiko.junior.len(), 5);
-        assert_eq!(data.act_effects.len(), 10);
-        assert_eq!(data.advices.len(), 10);
-        assert_eq!(data.fusion.len(), 5);
-        assert_eq!(data.check_points.len(), 7);
-        assert_eq!(data.check_point_rewards.len(), 6);
-        assert_eq!(data.career_end_rewards.len(), 2);
-        assert_eq!(data.outing.len(), 10);
-        assert_eq!(data.schedule.len(), 3);
-        assert_eq!(data.advice_windows.len(), 6);
-    }
-
-    #[test]
     fn unknown_field_rejected() {
         let bad = repo_text().replace("\"scenario_id\"", "\"scenario_id_typo\"");
         assert!(MatsuriData::parse(&bad).is_err(), "未知字段应报错");

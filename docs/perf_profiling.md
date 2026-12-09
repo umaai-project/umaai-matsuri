@@ -10,15 +10,16 @@
 | 子命令 | 用途 | 输出 |
 |---|---|---|
 | `bench game --games N --seed S [--search-n M] [--scheme ucb\|sh\|race] [--darc\|--no-darc] [--no-distilled]` | 整局耗时 + 终局 CSV（缺省读配置：`scheme=race`、`darc=true`、`search_n=8192`） | `seed,score,pt,turn,elapsed_us` + 均值行 + 分决策面（Train/Advice/Event）rollout 统计 |
-| `bench luck --games N --seed S [--search-n M] [--per-turn]` | 估分随回合漂移与 `luck_turn_bonus` 斜率（`search_n > 0`）；`--per-turn` 追加逐回合明细行 | 逐局首/末回合估分、`b`、`reg_slope`、终局；`--per-turn` 另出 `T,seed,turn,expected,stdev,candidates` |
-| `bench micro --turn T --iters N` | 固定回合决策链热循环分段 | 各段 ns/op（克隆 / 训练预览 / 资源预览 / 整决策 / 搜索分） |
+| `bench luck --games N --seed S [--search-n M] [--per-turn] [--assert-darc-deadzone] [--gate]` | 估分零漂移与 D-ARC 死区零偏离检查（`search_n > 0`）；`--per-turn` 追加逐回合明细行 | 逐局首/末回合估分、`zero_drift_gate`、`darc_deadzone`（`--assert-darc-deadzone` / `--gate` 不达标非零退出） |
+| `bench micro --turn T --iters N` | 固定回合决策链热循环分段 | 各段 ns/op（克隆 / 训练预览 / 资源预览 / 整决策 / 搜索分 / 教诲分配热链） |
 | `bench trace --turn T` | rollout 内逐决策点耗时 | `turn,actions,us,advice` |
 | `bench root --turn T --search-n M --repeat R` | 固定根搜索（含 `rollout_noop` 空训练员拆解） | 每轮耗时、planned / failed、ns/rollout、best |
 | `bench stages --turn T [--action I]` | 单次 rollout 按阶段机拆分 | 各阶段 us / 占比 / 调用次数 + 训练员决策耗时 |
 | `bench parts --turn T --iters N` | 分布 / 事件生成 / 列动作单点 | ns/op |
 | `bench flat --turn T --rollouts N --threads M` | `std::thread` 平铺并行 rollout（并行上限对照） | 总耗时、ns/rollout、校验和 |
-| `bench allocs --turn T [--action I]` | 单次 rollout 分配计数（内置计数分配器） | 阶段分配数 / 字节 / 训练员分配数 |
+| `bench allocs --turn T [--action I] [--max-per-stage N] [--max-trainer-allocs N]` | 单次 rollout 分配计数与红线门禁（内置计数分配器） | 阶段分配数 / 字节 / 训练员分配数（超上限非零退出） |
 | `bench baseline [--name X] [--trainer ...] [--games N]` | 复跑 [`benchmark/baselines/`](../benchmark/baselines/README.md) 门禁数据 | 偏差与标准误校验（漂移时非零退出） |
+| `bench gate [--games 64] [--seed 30000000] [--search-n 128]` | 高收益快门禁（蒸馏正向收益 / 切单调性 / `Race + D-ARC` 固定根确定性与零失败） | 逐项统计摘要（任一不达标非零退出） |
 | `bench prof <子命令> [原参数] [--freq HZ] [--out SVG]` | `pprof` 采样包裹（需 `--features profile`） | SVG 火焰图 + 自耗时 TopN（同名 `.txt`） |
 
 ## 2. 测量口径与复现

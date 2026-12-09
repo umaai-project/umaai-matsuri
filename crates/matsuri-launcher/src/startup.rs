@@ -559,21 +559,4 @@ mod tests {
         assert!(matches!(state, ChannelState::Pending { .. }), "{state:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
-
-    /// 联网冒烟：指向真实安装目录（`MATSURI_SMOKE_INSTALL`），打印头部一行与逐频道结论
-    #[test]
-    #[ignore = "联网冒烟：需 MATSURI_SMOKE_INSTALL 指向真实安装目录与可用网络"]
-    fn smoke_live_inspect() {
-        let install =
-            std::path::PathBuf::from(std::env::var("MATSURI_SMOKE_INSTALL").expect("需要安装目录"));
-        let paths = crate::Paths {
-            core_exe: install.join("bin").join(crate::platform_exe("matsuri")),
-            ura_exe: install.join(crate::platform_exe(crate::BLACKBOARD_EXE)),
-            install_dir: install,
-            game_root: None,
-        };
-        let status = inspect(&paths);
-        println!("{status:?}");
-        println!("更新  {}", status.summary(&Paint::new(false)));
-    }
 }

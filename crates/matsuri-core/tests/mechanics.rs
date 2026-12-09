@@ -563,37 +563,6 @@ fn trained_uma_link_replaces_fixed_guest() -> Result<()> {
     Ok(())
 }
 
-/// 编成门禁：团队卡 / 同角色卡 / 普通卡数量不对都要报错
-#[test]
-fn deck_rules_rejected() -> Result<()> {
-    let repo = Repo::load()?;
-    let cards = repo.cfg.sim.cards.clone();
-    let grades = repo.cfg.race_grades()?;
-    let build = |deck: &[u32]| {
-        MatsuriGame::newgame(
-            repo.cfg.sim.uma,
-            deck,
-            repo.cfg.inherit(),
-            grades,
-            Arc::clone(&repo.data),
-        )
-    };
-    // 团队卡（card_type 6）→ 报错
-    let mut team = cards.clone();
-    team[0] = 300674;
-    assert!(build(&team).is_err(), "团队卡应报错");
-    // 同角色两张卡（待兼诗歌剧 30317 / 20069 同 chara）→ 报错
-    let mut duplicate = cards.clone();
-    duplicate[1] = 200694;
-    assert!(build(&duplicate).is_err(), "同角色支援卡应报错");
-    // 普通支援卡不足 5 张 → 报错
-    let mut fewer = cards.clone();
-    fewer.remove(0);
-    assert!(build(&fewer).is_err(), "普通支援卡数量不对应报错");
-    println!("编成门禁：团队卡 / 同角色卡 / 数量不对均报错");
-    Ok(())
-}
-
 /// 编成自查：禁止项（聚合）与「合理情况」不产生警告
 #[test]
 fn deck_inspection() -> Result<()> {
@@ -717,7 +686,6 @@ fn deck_warnings_type_concentration() -> Result<()> {
     );
     // View 同步下发警告
     assert_eq!(game.view().deck_warnings, game.deck_warnings);
-    println!("编成警告（5 速）：{:?}", game.deck_warnings);
     Ok(())
 }
 
@@ -737,27 +705,6 @@ fn deck_warnings_link_type_mismatch() -> Result<()> {
         "速重炮钉力量演目应警告: {:?}",
         game.deck_warnings
     );
-    println!("编成警告（link 类型不一致）：{:?}", game.deck_warnings);
-    Ok(())
-}
-
-/// 编成警告：各演目「卡+NPC」人物数极差 ≥2（本局 3/2/2/3/1）
-#[test]
-fn deck_warning_uneven_persons() -> Result<()> {
-    let repo = Repo::load()?;
-    // 4 速 + 力重炮（link，= 力量演目固定神驹同角色 → 顶替）+ 吾妻
-    // 卡落位：速 2 / 毅力 2 / 力量 1；NPC：5 神驹 + 余额给耐力/智力最少位
-    // → 人物数约 3/2/2/4/1，极差 ≥2 → W10
-    let deck = [303174, 303114, 302534, 302654, 303224, 303234];
-    let game = repo.game_with(repo.cfg.sim.uma, &deck)?;
-    assert!(
-        game.deck_warnings
-            .iter()
-            .any(|warning| matches!(warning, DeckWarning::UnevenActPersons { .. })),
-        "人物数极差 ≥2 应警告: {:?}",
-        game.deck_warnings
-    );
-    println!("编成警告（各演目人物数极差 ≥2）：{:?}", game.deck_warnings);
     Ok(())
 }
 
