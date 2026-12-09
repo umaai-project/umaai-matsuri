@@ -1486,14 +1486,6 @@ fn outing_actions() -> Result<()> {
     drive_to_turn(&mut game, 20)?;
     // 干劲压到 1：三种普通出行事件都必然带来增量（否则 KTV 档只加干劲会被上限吃掉）
     game.uma_mut().motivation = 1;
-    let before = Stats::of(&game);
-    finish_turn(
-        &mut game,
-        &ScriptedTrainer {
-            action: Action::NormalOuting,
-            choice: 0,
-        },
-    )?;
     let outing_ids: Vec<u32> = ["normal_outing_1", "normal_outing_2", "normal_outing_3"]
         .iter()
         .map(|key| {
@@ -1504,11 +1496,21 @@ fn outing_actions() -> Result<()> {
                 .id
         })
         .collect();
-    let hits = outing_ids
-        .iter()
-        .filter(|id| event_count(&game, **id) > 0)
-        .count();
-    assert_eq!(hits, 1, "普通出行应恰好结算 1 个通用出行事件");
+    let outing_before: u32 = outing_ids.iter().map(|id| event_count(&game, *id)).sum();
+    let before = Stats::of(&game);
+    finish_turn(
+        &mut game,
+        &ScriptedTrainer {
+            action: Action::NormalOuting,
+            choice: 0,
+        },
+    )?;
+    let outing_after: u32 = outing_ids.iter().map(|id| event_count(&game, *id)).sum();
+    assert_eq!(
+        outing_after - outing_before,
+        1,
+        "普通出行应恰好结算 1 个通用出行事件"
+    );
     assert_ne!(Stats::of(&game), before, "普通出行应带来数值变化");
 
     // 友人出行：手动解锁（真实解锁事件的「上 / 下」选择留事件链单测），连续 5 段

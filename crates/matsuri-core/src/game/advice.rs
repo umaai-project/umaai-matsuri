@@ -338,6 +338,125 @@ impl std::fmt::Display for AdviceAssignment {
     }
 }
 
+/// 单步融合配对（基础教诲 → 転成目标；纯值 `Copy`，供嵌入 [`super::Action::ChooseFusion`]）
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FusionStep {
+    /// 被消耗的基础教诲 id（101–501）
+    pub base: i32,
+    /// 生成的転成教诲 id（601–1001）
+    pub target: i32,
+}
+
+/// 单融合窗口的完整融合方案（T23 含 2 步、T47 含 3 步；纯栈 `Copy`，0 堆分配）
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FusionPlan {
+    /// 融合配对数组（前 `len` 项有效）
+    pub pairs: [FusionStep; 3],
+    /// 有效配对数（0–3）
+    pub len: u8,
+}
+
+impl FusionPlan {
+    /// 从配对切片构造融合方案（超过 3 项截断，调用方应保证长度 ≤ 3）
+    #[must_use]
+    pub fn from_steps(steps: &[FusionStep]) -> Self {
+        let mut pairs = [FusionStep::default(); 3];
+        let len = steps.len().min(3);
+        pairs[..len].copy_from_slice(&steps[..len]);
+        Self {
+            pairs,
+            len: len as u8,
+        }
+    }
+
+    /// 从配置层的 `FusionPair` 切片构造融合方案
+    #[must_use]
+    pub fn from_pairs(steps: &[FusionPair]) -> Self {
+        let mut pairs = [FusionStep::default(); 3];
+        let len = steps.len().min(3);
+        for (dst, src) in pairs[..len].iter_mut().zip(steps.iter().take(len)) {
+            *dst = FusionStep {
+                base: src.base,
+                target: src.target,
+            };
+        }
+        Self {
+            pairs,
+            len: len as u8,
+        }
+    }
+
+    /// 有效融合配对切片
+    #[must_use]
+    pub fn as_slice(&self) -> &[FusionStep] {
+        &self.pairs[..usize::from(self.len).min(3)]
+    }
+
+    /// 可读中文描述：`牵绊→特化 擅长率→研习`
+    #[must_use]
+    pub fn describe(&self) -> String {
+        self.as_slice()
+            .iter()
+            .map(|step| {
+                format!(
+                    "{}→{}",
+                    advice_display_name(step.base),
+                    advice_display_name(step.target)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+impl std::fmt::Display for FusionPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (idx, step) in self.as_slice().iter().enumerate() {
+            if idx > 0 {
+                write!(f, "+")?;
+            }
+            write!(f, "{}→{}", step.base, step.target)?;
+        }
+        Ok(())
+    }
+}
+
+/// 递归枚举从 `bases` 中为 `targets` 选定有序无重复配对的全部单射（$P(|B|, |T|)$）
+fn enumerate_fusion_injections(
+    bases: &[i32],
+    targets: &[i32],
+    used: &mut [bool; 5],
+    cur: &mut [FusionStep; 3],
+    depth: usize,
+    out: &mut Vec<FusionPlan>,
+) {
+    if depth == targets.len() {
+        out.push(FusionPlan {
+            pairs: *cur,
+            len: depth as u8,
+        });
+        return;
+    }
+    let target = targets[depth];
+    for (i, &base) in bases.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        cur[depth] = FusionStep { base, target };
+        enumerate_fusion_injections(bases, targets, used, cur, depth + 1, out);
+        used[i] = false;
+    }
+}
+
+/// 融合窗口推算结果（只读中间结构，供 `apply_window_fusion` 与 `preset_fusion_plan` 共用）
+#[derive(Default)]
+struct ResolvedWindowFusion {
+    preset: Vec<FusionPair>,
+    applied: Vec<FusionPair>,
+    substituted: Vec<(i32, i32, i32)>,
+}
+
 /// 一次融合窗口的落地结果（在线以帧内 fused 为准时的对账信息）
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FusionOutcome {
@@ -570,43 +689,34 @@ impl MatsuriGame {
         Ok(())
     }
 
-    /// 融合窗口落地：以帧内 fused 为准，只补当前档预设里尚未生效的目标
-    ///
-    /// 在线实机由玩家自选配对：帧内已经融合的槽位既不回滚也不改写；本窗口剩下的目标
-    /// 仍按当前档预设的目标顺序落位（实机与预设一致时与 apply_fusion_pairs 等价，
-    /// 离线路径零差异）。预设 base 若已被实机抢先融合掉，则由配置里下一个仍未融合的
-    /// 基础教诲承接，保证 801 等目标仍然出现（401+801 硬约束与槽效果都依赖它）。
-    pub fn apply_window_fusion(&mut self, window: usize) -> Result<FusionOutcome> {
-        // 预设与其 base 优先顺序（year2 → year3 即 5 个基础教诲的完整次序）
-        let (preset, order) = {
-            let fusion = &self.config.deck.fusion;
-            let preset = if window == 2 {
-                fusion.year2.clone()
-            } else if window == 4 {
-                fusion.year3.clone()
-            } else {
-                return Ok(FusionOutcome::default());
-            };
-            let order: Vec<i32> = fusion
-                .year2
-                .iter()
-                .chain(fusion.year3.iter())
-                .map(|pair| pair.base)
-                .collect();
-            (preset, order)
+    /// 按预设与顶替次序推算指定窗口的待落地配对（纯只读；供 `apply_window_fusion` 与 `preset_fusion_plan` 共用）
+    fn resolve_window_fusion(&self, window: usize) -> Result<ResolvedWindowFusion> {
+        let fusion = &self.config.deck.fusion;
+        let preset = if window == 2 {
+            fusion.year2.clone()
+        } else if window == 4 {
+            fusion.year3.clone()
+        } else {
+            return Ok(ResolvedWindowFusion::default());
         };
+        let order: Vec<i32> = fusion
+            .year2
+            .iter()
+            .chain(fusion.year3.iter())
+            .map(|pair| pair.base)
+            .collect();
         let pending: Vec<FusionPair> = preset
             .iter()
             .copied()
             .filter(|pair| !self.advice.fused.contains(&pair.target))
             .collect();
         if pending.is_empty() {
-            return Ok(FusionOutcome {
-                effective: self.window_fusion_pairs(&preset),
-                ..FusionOutcome::default()
+            return Ok(ResolvedWindowFusion {
+                preset,
+                applied: Vec::new(),
+                substituted: Vec::new(),
             });
         }
-        // 第一轮：预设 base 仍未被实机融合时原样保留
         let mut used: Vec<i32> = Vec::new();
         let mut chosen: Vec<Option<i32>> = vec![None; pending.len()];
         for (index, pair) in pending.iter().enumerate() {
@@ -615,7 +725,6 @@ impl MatsuriGame {
                 used.push(pair.base);
             }
         }
-        // 第二轮：被抢先融合的 base 由配置顺序里下一个未融合槽位顶替
         let mut substituted = Vec::new();
         for (index, pair) in pending.iter().enumerate() {
             if chosen[index].is_some() {
@@ -650,15 +759,118 @@ impl MatsuriGame {
                 });
             }
         }
-        if !substituted.is_empty() {
-            self.advice.fusion_substituted = true;
-        }
-        self.apply_fusion_pairs(&applied)?;
-        Ok(FusionOutcome {
-            effective: self.window_fusion_pairs(&preset),
+        Ok(ResolvedWindowFusion {
+            preset,
             applied,
             substituted,
         })
+    }
+
+    /// 融合窗口落地：以帧内 fused 为准，只补当前档预设里尚未生效的目标
+    ///
+    /// 在线实机由玩家自选配对：帧内已经融合的槽位既不回滚也不改写；本窗口剩下的目标
+    /// 仍按当前档预设的目标顺序落位（实机与预设一致时与 apply_fusion_pairs 等价，
+    /// 离线路径零差异）。预设 base 若已被实机抢先融合掉，则由配置里下一个仍未融合的
+    /// 基础教诲承接，保证 801 等目标仍然出现（401+801 硬约束与槽效果都依赖它）。
+    pub fn apply_window_fusion(&mut self, window: usize) -> Result<FusionOutcome> {
+        let resolved = self.resolve_window_fusion(window)?;
+        if resolved.preset.is_empty() {
+            return Ok(FusionOutcome::default());
+        }
+        if resolved.applied.is_empty() {
+            return Ok(FusionOutcome {
+                effective: self.window_fusion_pairs(&resolved.preset),
+                ..FusionOutcome::default()
+            });
+        }
+        if !resolved.substituted.is_empty() {
+            self.advice.fusion_substituted = true;
+        }
+        self.apply_fusion_pairs(&resolved.applied)?;
+        Ok(FusionOutcome {
+            effective: self.window_fusion_pairs(&resolved.preset),
+            applied: resolved.applied,
+            substituted: resolved.substituted,
+        })
+    }
+
+    /// 枚举指定融合窗口（T23 窗口 2 / T47 窗口 4）的所有合法融合方案
+    ///
+    /// 尊重已融合槽位不回滚：以当前尚未融合的基础教诲（按 id 升序规范化）与本窗口尚未生效的
+    /// 目标教诲做有序无重复单射（标准离线对局中 T23 为 $P(5,2)=20$、T47 为 $P(3,3)=6$）。
+    #[must_use]
+    pub fn fusion_candidates(&self, window: usize) -> Vec<FusionPlan> {
+        if !self.advice.acquired {
+            return Vec::new();
+        }
+        let preset = if window == 2 {
+            &self.config.deck.fusion.year2
+        } else if window == 4 {
+            &self.config.deck.fusion.year3
+        } else {
+            return Vec::new();
+        };
+        let mut targets = [0i32; 3];
+        let mut target_len = 0usize;
+        for pair in preset {
+            if !self.advice.fused.contains(&pair.target) && target_len < 3 {
+                targets[target_len] = pair.target;
+                target_len += 1;
+            }
+        }
+        if target_len == 0 {
+            return Vec::new();
+        }
+        let mut bases = [0i32; 5];
+        let mut base_len = 0usize;
+        for act in 0..5 {
+            if self.advice.fused[act] == 0 && self.advice.slots[act] != 0 {
+                bases[base_len] = self.advice.slots[act];
+                base_len += 1;
+            }
+        }
+        if base_len < target_len {
+            return Vec::new();
+        }
+        bases[..base_len].sort_unstable();
+        let mut out = Vec::with_capacity(if target_len == 2 { 20 } else { 6 });
+        let mut used = [false; 5];
+        let mut cur = [FusionStep::default(); 3];
+        enumerate_fusion_injections(
+            &bases[..base_len],
+            &targets[..target_len],
+            &mut used,
+            &mut cur,
+            0,
+            &mut out,
+        );
+        out
+    }
+
+    /// 当前融合窗口对应的预设方案（含前置非预设融合后的自动顶替结果，供手写基策与 `hand_index` 匹配）
+    #[must_use]
+    pub fn preset_fusion_plan(&self, window: usize) -> Option<FusionPlan> {
+        let resolved = self.resolve_window_fusion(window).ok()?;
+        if resolved.applied.is_empty() || resolved.applied.len() > 3 {
+            return None;
+        }
+        Some(FusionPlan::from_pairs(&resolved.applied))
+    }
+
+    /// 应用一条融合方案（纯栈转换，不消耗随机流，并在结束后执行 401+801 硬约束）
+    pub fn apply_fusion_plan(&mut self, plan: &FusionPlan) -> Result<()> {
+        let steps = plan.as_slice();
+        if steps.is_empty() {
+            return Ok(());
+        }
+        let mut pairs = [FusionPair { base: 0, target: 0 }; 3];
+        for (dst, src) in pairs[..steps.len()].iter_mut().zip(steps.iter()) {
+            *dst = FusionPair {
+                base: src.base,
+                target: src.target,
+            };
+        }
+        self.apply_fusion_pairs(&pairs[..steps.len()])
     }
 
     /// 本窗口预设目标当前绑定的基础教诲（含帧内已融合的部分；供展示）
@@ -880,6 +1092,47 @@ impl MatsuriGame {
             .into_iter()
             .map(super::Action::AssignAdvice)
             .collect()
+    }
+
+    /// 诊断接口：返回全部 5! = 120 个未受 `801` 锁定折叠的分配排列，并标记是否满足 `801` 约束
+    ///
+    /// 无 `801` 槽位（T2/T11/T23/T35）时第二项恒为 `true`；有 `801` 槽位（T47/T59）时仅当
+    /// `801` 落在担当人数最多演目时为 `true`（恰好 24 项）。仅用于离线全 120 漏剪与 801 审计。
+    #[must_use]
+    pub fn advice_assignments_unconstrained(&self) -> Vec<(AdviceAssignment, bool)> {
+        let perms = all_perms_120();
+        let slot_801 = (0..5).find(|&slot| self.advice.fused[slot] == 801);
+        let target_801 = slot_801.and_then(|_| self.advice_constraint_target());
+        perms
+            .iter()
+            .map(|&perm| {
+                let respects_801 = match (slot_801, target_801) {
+                    (Some(s), Some(t)) => usize::from(perm.0[t]) == s,
+                    _ => true,
+                };
+                (perm, respects_801)
+            })
+            .collect()
+    }
+
+    /// 诊断接口：直接应用分配排列而不强制触发 `801` 槽位换位（仅用于全 120 离线对照 rollout）
+    pub fn apply_assignment_unconstrained(&mut self, assign: &AdviceAssignment) -> Result<()> {
+        let mut seen = [false; 5];
+        for source in assign.slots() {
+            if source >= 5 {
+                bail!("分配方案槽位越界: {source}（应为 0–4）");
+            }
+            if std::mem::replace(&mut seen[source], true) {
+                bail!("分配方案槽位重复: {source}");
+            }
+        }
+        let slots = self.advice.slots;
+        let fused = self.advice.fused;
+        for (act, source) in assign.slots().into_iter().enumerate() {
+            self.advice.slots[act] = slots[source];
+            self.advice.fused[act] = fused[source];
+        }
+        Ok(())
     }
 
     /// 应用一个分配方案（`assign[act]` = 当前第几号教诲槽；必须是 0–4 的排列）
@@ -1353,6 +1606,61 @@ mod tests {
         assert!(
             game.advice.fused.contains(&801),
             "801 必须仍在场：401+801 硬约束依赖它"
+        );
+    }
+
+    #[test]
+    fn fusion_candidates_enumerate_t23_20_and_t47_6_and_partial() {
+        let mut game = crate::testing::sample_game();
+        game.acquire_advice();
+        // 打乱槽序以验证规范化顺序不依赖 slots 排列
+        game.advice.slots = [301, 501, 101, 401, 201];
+        let t23 = game.fusion_candidates(2);
+        assert_eq!(t23.len(), 20, "T23 应枚举 P(5,2)=20 个融合方案");
+        let unique: std::collections::HashSet<_> = t23.iter().copied().collect();
+        assert_eq!(unique.len(), 20, "T23 方案应全部互异");
+        let preset_t23 = game.preset_fusion_plan(2).expect("T23 预设方案");
+        assert!(t23.contains(&preset_t23), "T23 候选应包含预设方案");
+
+        // 选取一个非预设 T23 方案（如 301→601, 401→701）落地后，T47 仍应合法枚举 6 个方案且预设顶替在候选中
+        let alt_t23 = t23
+            .iter()
+            .copied()
+            .find(|p| *p != preset_t23)
+            .expect("非预设方案");
+        game.apply_fusion_plan(&alt_t23).expect("应用非预设 T23");
+        assert!(game.is_route_deviated(), "非预设融合应标记路线偏离");
+        let t47 = game.fusion_candidates(4);
+        assert_eq!(t47.len(), 6, "T47 应枚举 P(3,3)=6 个融合方案");
+        let preset_t47 = game.preset_fusion_plan(4).expect("T47 顶替预设方案");
+        assert!(
+            t47.contains(&preset_t47),
+            "T47 候选应包含自动顶替后的预设方案"
+        );
+        game.apply_fusion_plan(&preset_t47).expect("应用 T47 方案");
+        assert!(
+            game.advice.fused.iter().all(|&f| f != 0),
+            "T47 后全部 5 槽已融合"
+        );
+        assert!(
+            game.fusion_candidates(4).is_empty(),
+            "全部已融合后再枚举为空"
+        );
+
+        // 部分融合：仅预融 601 时，T23 仅剩 1 个目标 (701) × 4 个未融基础 = 4 候选
+        let mut partial = crate::testing::sample_game();
+        partial.acquire_advice();
+        partial.advice.fused[0] = 601;
+        let partial_cands = partial.fusion_candidates(2);
+        assert_eq!(
+            partial_cands.len(),
+            4,
+            "已融 601 时 T23 应枚举 4 个补齐方案"
+        );
+        assert!(
+            partial_cands
+                .iter()
+                .all(|p| p.as_slice().len() == 1 && p.as_slice()[0].target == 701)
         );
     }
 }

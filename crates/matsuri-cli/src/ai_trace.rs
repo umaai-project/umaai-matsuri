@@ -56,29 +56,14 @@ impl AiTrace {
             self.first_turn = Some(output.view.turn.turn);
         }
         self.last_turn = Some(output.view.turn.turn);
-        let luck_entry = if let Some(snap) = &output.luck_p90 {
-            Some(LuckTraceEntry {
-                turn: output.view.turn.turn,
-                pure_luck_total: snap.total_luck,
-                pure_luck_delta: snap.delta_luck,
-                skill_gain_total: Some(snap.total_skill),
-                regret_total: Some(snap.total_regret),
-                p90_prob: Some(snap.p90_prob),
-            })
-        } else {
-            output
-                .record
-                .as_ref()
-                .and_then(|record| record.luck.as_ref())
-                .map(|luck| LuckTraceEntry {
-                    turn: output.view.turn.turn,
-                    pure_luck_total: luck.snapshot.total_luck_score,
-                    pure_luck_delta: luck.snapshot.last_turn_delta,
-                    skill_gain_total: None,
-                    regret_total: None,
-                    p90_prob: None,
-                })
-        };
+        let luck_entry = output.luck_p90.as_ref().map(|snap| LuckTraceEntry {
+            turn: output.view.turn.turn,
+            pure_luck_total: snap.total_luck,
+            pure_luck_delta: snap.delta_luck,
+            skill_gain_total: Some(snap.total_skill),
+            regret_total: Some(snap.total_regret),
+            p90_prob: Some(snap.p90_prob),
+        });
         if let Some(entry) = luck_entry {
             // 同回合重复决策复用同一运气快照，只保留一条，避免数组里出现重复回合
             match self.luck.last_mut() {

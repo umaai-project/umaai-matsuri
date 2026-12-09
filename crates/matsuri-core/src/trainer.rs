@@ -16,6 +16,7 @@ use umaai_core::gamedata::{EventChoice, EventData};
 use umasim::game::{Game, Trainer};
 
 use crate::MAX_TURN;
+use crate::advice_head::ADVICE_FEAT_DIM;
 use crate::config::{DistilledPolicy, MatsuriConfig};
 use crate::diag;
 use crate::game::{Action, MatsuriGame};
@@ -42,6 +43,8 @@ pub struct MatsuriTrainer {
     policy: Option<Box<DistilledPolicy>>,
     /// 剧本配置（融合预设 + 训练员旋钮）
     config: MatsuriConfig,
+    /// 教诲分配时是否强制忽略静态 `route` 先验（动态转成对称 rollout 评估用）
+    ignore_route_prior: bool,
 }
 
 impl MatsuriTrainer {
@@ -51,7 +54,32 @@ impl MatsuriTrainer {
     /// 教师走同一构造，因此全链路一致。
     pub fn new(config: MatsuriConfig) -> Self {
         let policy = config.distilled.clone().map(Box::new);
-        Self { policy, config }
+        Self {
+            policy,
+            config,
+            ignore_route_prior: false,
+        }
+    }
+
+    /// 开关教诲分配中的静态 `route` 先验（动态转成对称 rollout 评估时设为 `true`）
+    #[must_use]
+    pub fn with_ignore_route_prior(mut self, ignore: bool) -> Self {
+        self.ignore_route_prior = ignore;
+        self
+    }
+
+    /// 提取当前教诲窗口 5×5 槽位对的 30 维无量纲特征（供离线宏观头采样与训练复用）
+    pub fn extract_advice_slot_features(
+        &self,
+        game: &MatsuriGame,
+    ) -> Result<[[[f32; ADVICE_FEAT_DIM]; 5]; 5]> {
+        let model = Model::new_for_advice(
+            game,
+            &self.config.deck.trainer,
+            self.config.advice_head.as_deref(),
+            self.ignore_route_prior,
+        )?;
+        Ok(model.advice_slot_features())
     }
 
     /// 在普通动作打分阶段启用指定的搜索蒸馏权重。
@@ -139,13 +167,13 @@ impl MatsuriTrainer {
         }
     }
 
-    /// 判断当前决策点是否会进入普通打分表（即 `actions.len() >= 2`、非教诲分配且未触发守门链）
+    /// 判断当前决策点是否会进入普通打分表（即 `actions.len() >= 2`、非教诲分配/融合且未触发守门链）
     #[must_use]
     pub fn is_ordinary_decision(&self, game: &MatsuriGame, actions: &[Action]) -> bool {
         if actions.len() < 2
             || actions
                 .iter()
-                .all(|action| matches!(action, Action::AssignAdvice(_)))
+                .all(|action| matches!(action, Action::AssignAdvice(_) | Action::ChooseFusion(_)))
         {
             return false;
         }
@@ -169,12 +197,13 @@ impl MatsuriTrainer {
         if game.uma().vital < 32
             && !game.plan.camp_train(game.forced_rest)
             && actions.contains(&Action::Rest)
-            && !Self::has_zero_failure_train(game).unwrap_or(false)
+            && !actions.contains(&Action::FriendOuting)
+            && !Self::has_zero_failure_train(game, actions).unwrap_or(false)
         {
             return false;
         }
-        if game.uma().motivation <= 2
-            && game.uma().vital > 50
+        if ((game.uma().motivation <= 2 && game.uma().vital > 50)
+            || (game.uma().motivation == 3 && game.uma().vital >= 70 && game.turn() < 66))
             && !game.plan.camp_train(game.forced_rest)
             && (actions.contains(&Action::FriendOuting) || actions.contains(&Action::NormalOuting))
         {
@@ -217,7 +246,7 @@ impl MatsuriTrainer {
             Action::NormalOuting => 12,
             Action::FriendOuting => 13,
             Action::Clinic => 14,
-            Action::AssignAdvice(_) => return None,
+            Action::AssignAdvice(_) | Action::ChooseFusion(_) => return None,
         })
     }
 
@@ -241,12 +270,16 @@ impl MatsuriTrainer {
         flags.bad_trainer || flags.ill.bits() & !Ill::FAT.bits() != 0
     }
 
-    /// 是否存在失败率为 0 的普通训练（901 不屈 / 剧本失败率下降 ≥100）
+    /// 是否存在失败率为 0 的合法训练或演目排练（901 不屈 / 剧本失败率下降 ≥100）
     ///
-    /// 只用于守门 ④：有 0% 失败率训练时不再无条件强制休息。失败率计算失败时保守按
+    /// 只用于守门 ④：有 0% 失败率训练 / 排练时不再无条件强制休息。失败率计算失败时保守按
     /// 「不存在」处理，维持原来的强制休息行为。
-    fn has_zero_failure_train(game: &MatsuriGame) -> Result<bool> {
-        for train in 0..5 {
+    fn has_zero_failure_train(game: &MatsuriGame, actions: &[Action]) -> Result<bool> {
+        for action in actions {
+            let train = match action {
+                Action::Train(idx) | Action::ActTrain(idx) => usize::from(*idx),
+                _ => continue,
+            };
             let advice = game.participant_advice(train);
             let buffs = game.calc_training_buff(train)?;
             let rate = game.calc_training_failure_rate_inner(&buffs, train, &advice)?;
@@ -308,7 +341,12 @@ impl MatsuriTrainer {
             .iter()
             .all(|action| matches!(action, Action::AssignAdvice(_)))
         {
-            let model = Model::new(game, &self.config.deck.trainer)?;
+            let model = Model::new_for_advice(
+                game,
+                &self.config.deck.trainer,
+                self.config.advice_head.as_deref(),
+                self.ignore_route_prior,
+            )?;
             // 单遍取最大：与「全量排序取首项」等价（并列取最小下标；方案分不含 NaN）
             let mut best_value = f64::NEG_INFINITY;
             let mut best = 0;
@@ -336,6 +374,32 @@ impl MatsuriTrainer {
                 best,
                 reason(explain, format_args!("教诲分配 值={best_value:.1}")),
             ));
+        }
+        // 教诲动态融合决策点：手写基策优先匹配当前卡组档预设方案（含非预设前置融合后的自动顶替），兜底 0
+        if actions
+            .iter()
+            .all(|action| matches!(action, Action::ChooseFusion(_)))
+        {
+            let preset = game
+                .plan
+                .advice_window
+                .and_then(|window| game.preset_fusion_plan(window));
+            let chosen = preset
+                .and_then(|target| {
+                    actions.iter().position(
+                        |action| matches!(action, Action::ChooseFusion(plan) if *plan == target),
+                    )
+                })
+                .unwrap_or(0);
+            diag!(
+                "【决策】T{} 教诲融合 预设方案 {}",
+                game.turn(),
+                actions
+                    .get(chosen)
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            );
+            return Ok((chosen, reason(explain, format_args!("教诲融合·预设基线"))));
         }
 
         // 守门 ⓪：自选比赛义务补足（区间未达标 = 育成失败，优先于其它守门）
@@ -425,14 +489,15 @@ impl MatsuriTrainer {
             ));
         }
 
-        // 守门 ④：体力危险线（vital < 32 且非合宿 → 强制休息）
-        // 例外：存在 0% 失败率的训练（901 不屈 / 剧本失败率下降 ≥100）时放行打分，
-        // 否则会把「压体力 + 不屈保底连训」策略系统性排除。
+        // 守门 ④：体力危险线（vital < 32 且非合宿且无友人出行 → 强制休息）
+        // 例外：友人出行可用时或存在 0% 失败率的合法训练/排练时放行打分，
+        // 避免压死「低体友人回体 + 演目 Lv+1」与「压体力 + 不屈保底连训」策略。
         if game.uma().vital < 32
             && !game.plan.camp_train(game.forced_rest)
+            && !actions.contains(&Action::FriendOuting)
             && let Some(index) = actions.iter().position(|action| *action == Action::Rest)
         {
-            if !Self::has_zero_failure_train(game).unwrap_or(false) {
+            if !Self::has_zero_failure_train(game, actions).unwrap_or(false) {
                 diag!(
                     "【决策】T{} 守门·体力危险（{}<32）强制休息",
                     game.turn(),
@@ -453,10 +518,10 @@ impl MatsuriTrainer {
             );
         }
 
-        // 守门 ⑤：心情崩坏（干劲≤2 且体力>50 → 强制出行修心情）
+        // 守门 ⑤：心情崩坏（干劲≤2 且体力>50，或 T66 前普通干劲=3 且体力≥70 → 强制出行修心情）
         // GA 战报「摆烂病」根因 + 作者确认：祭典杯友人不给心情盾，掉心情影响大
-        if game.uma().motivation <= 2
-            && game.uma().vital > 50
+        if ((game.uma().motivation <= 2 && game.uma().vital > 50)
+            || (game.uma().motivation == 3 && game.uma().vital >= 70 && game.turn() < 66))
             && !game.plan.camp_train(game.forced_rest)
         {
             // 优先友人出行（同时修心情 + 演目 Lv）
@@ -579,11 +644,16 @@ impl MatsuriTrainer {
         game: &MatsuriGame,
         actions: &[Action],
     ) -> Result<Vec<(usize, f64)>> {
-        let model = Model::new(game, &self.config.deck.trainer)?;
         if actions
             .first()
             .is_some_and(|action| matches!(action, Action::AssignAdvice(_)))
         {
+            let model = Model::new_for_advice(
+                game,
+                &self.config.deck.trainer,
+                self.config.advice_head.as_deref(),
+                self.ignore_route_prior,
+            )?;
             return Ok(actions
                 .iter()
                 .enumerate()
@@ -593,6 +663,25 @@ impl MatsuriTrainer {
                 })
                 .collect());
         }
+        if actions
+            .first()
+            .is_some_and(|action| matches!(action, Action::ChooseFusion(_)))
+        {
+            let preset = game
+                .plan
+                .advice_window
+                .and_then(|window| game.preset_fusion_plan(window));
+            return Ok(actions
+                .iter()
+                .enumerate()
+                .map(|(index, action)| match (action, preset) {
+                    (Action::ChooseFusion(plan), Some(target)) if *plan == target => (index, 1.0),
+                    (Action::ChooseFusion(_), _) => (index, 0.0),
+                    _ => (index, f64::NAN),
+                })
+                .collect());
+        }
+        let model = Model::new(game, &self.config.deck.trainer)?;
         Ok(actions
             .iter()
             .enumerate()
@@ -742,17 +831,57 @@ mod tests {
         game.base.distribution = vec![Vec::new(); 5];
         game.base.distribution[0] = vec![person as i32];
 
+        let actions = vec![Action::Train(0), Action::Rest];
         assert!(
-            MatsuriTrainer::has_zero_failure_train(&game).expect("失败率计算"),
+            MatsuriTrainer::has_zero_failure_train(&game, &actions).expect("失败率计算"),
             "901 Lv10 应把参与训练的失败率压到 0"
         );
+        let act_actions = vec![Action::ActTrain(0), Action::Rest];
+        assert!(
+            MatsuriTrainer::has_zero_failure_train(&game, &act_actions).expect("排练失败率计算"),
+            "合法 ActTrain 的 0% 失败率同样应被识别"
+        );
+        let no_match_actions = vec![Action::Train(1), Action::Rest];
+        assert!(
+            !MatsuriTrainer::has_zero_failure_train(&game, &no_match_actions)
+                .expect("不合法槽应跳过"),
+            "不在合法动作切片里的 0% 槽不应误放行"
+        );
         let trainer = MatsuriTrainer::new(MatsuriConfig::default());
-        let actions = vec![Action::Train(0), Action::Rest];
         let explanation = trainer.explain_action(&game, &actions).expect("解释决策");
         assert!(
             !explanation.reason.contains("守门·体力危险"),
             "存在 0% 失败率训练时应放行打分表，而不是强制休息：{}",
             explanation.reason
+        );
+
+        // 守门 ④：友人出行可用时放行打分表，不再硬锁休息
+        let with_friend = vec![Action::Train(1), Action::Rest, Action::FriendOuting];
+        assert!(
+            trainer.is_ordinary_decision(&game, &with_friend),
+            "低体力且友人出行可用时应放行普通打分"
+        );
+
+        // 守门 ⑤：T66 前 M=3 且 V>=70 触发出行修心情；T66 起放行
+        let mut mood_game = crate::testing::sample_game();
+        mood_game.base.turn = 20;
+        mood_game.plan = mood_game.derive_plan();
+        mood_game.uma_mut().vital = 80;
+        mood_game.uma_mut().motivation = 3;
+        let mood_actions = vec![Action::Train(0), Action::NormalOuting, Action::Rest];
+        assert!(
+            !trainer.is_ordinary_decision(&mood_game, &mood_actions),
+            "T20 M=3 V=80 应命中守门 ⑤"
+        );
+        let mood_exp = trainer
+            .explain_action(&mood_game, &mood_actions)
+            .expect("解释心情守门");
+        assert_eq!(mood_actions[mood_exp.chosen], Action::NormalOuting);
+        mood_game.base.turn = 66;
+        mood_game.plan = mood_game.derive_plan();
+        assert!(
+            trainer.is_ordinary_decision(&mood_game, &mood_actions),
+            "T66 起 M=3 不再硬锁出行"
         );
     }
 

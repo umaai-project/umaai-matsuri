@@ -17,6 +17,10 @@ use umaai_core::gamedata::{ActionValue, EventChoice, EventData, ExtraStatus, Gam
 use umaai_core::{Data, Ill, UmaFlags};
 use umasim::game::{Game, UmaFlagsExt};
 
+use crate::advice_head::{
+    ADVICE_FEAT_DIM, AdviceActInputs, AdviceHead, AdviceSlotInputs, extract_act_features,
+    extract_effect_features, extract_slot_features,
+};
 use crate::deck_config::{AdviceWeights, TrainerConfig, ValueWeights};
 use crate::game::advice::{AdviceAssignment, AdviceSlotEffect};
 use crate::game::event::{EXTRA_TRAIN_EVENT_ID, KENSAN_EVENT_ID};
@@ -109,6 +113,7 @@ fn normal_outing_events() -> &'static [&'static EventData] {
 
 /// 教诲分配估算专用上下文（仅在教诲窗口首次调用 `build_advice_cache` 时惰性构造）
 struct AdviceCtx {
+    horizon: f64,
     train_turns: f64,
     keiko_turns: f64,
     camp_turns: f64,
@@ -116,6 +121,7 @@ struct AdviceCtx {
     cards: [f64; 5],
     avg_friend: [f64; 5],
     share: [f64; 5],
+    headroom: [f64; 5],
 }
 
 /// 估算上下文（构造时仅算普通回合必需不变量，教诲统计惰性延迟到教诲窗口）
@@ -182,6 +188,10 @@ pub(crate) struct Model<'a> {
     pt_value: f64,
     weights: &'a ValueWeights,
     advice: &'a AdviceWeights,
+    /// 可选教诲宏观排序头（`Some` 时替代手写 `slot_value` 填充 5×5 槽位价值矩阵）
+    advice_head: Option<&'a AdviceHead>,
+    /// 强制忽略静态 `route` 先验（动态转成对称 rollout 评估与诊断用）
+    ignore_route_prior: bool,
     ctx: Context,
     /// 教诲分配查表缓存（首次分配打分时惰性建立）
     advice_cache: OnceCell<AdviceCache>,
@@ -369,6 +379,8 @@ impl<'a> Model<'a> {
                 * f64::from(uma.flags.pt_score_rate_factor()),
             weights: &cfg.weights,
             advice: &cfg.advice,
+            advice_head: None,
+            ignore_route_prior: false,
             advice_cache: OnceCell::new(),
             ctx: Context {
                 senior_camp_left,
@@ -434,6 +446,8 @@ impl<'a> Model<'a> {
                 * f64::from(uma.flags.pt_score_rate_factor()),
             weights: &cfg.weights,
             advice: &cfg.advice,
+            advice_head: None,
+            ignore_route_prior: false,
             advice_cache: OnceCell::new(),
             ctx: Context {
                 senior_camp_left: 0.0,
@@ -483,8 +497,8 @@ impl<'a> Model<'a> {
             Action::NormalOuting => self.normal_outing_value(),
             Action::FriendOuting => self.friend_outing_value(),
             Action::Clinic => self.clinic_value(),
-            // 分配方案不是动作集候选；训练员在分配决策点单独择优
-            Action::AssignAdvice(_) => f64::NEG_INFINITY,
+            // 分配与融合方案不是动作集候选；训练员在对应决策点单独择优
+            Action::AssignAdvice(_) | Action::ChooseFusion(_) => f64::NEG_INFINITY,
         }
     }
 
@@ -526,6 +540,60 @@ impl<'a> Model<'a> {
         self.game.uma().flags.ill.contains(Ill::FAT)
     }
 
+    /// 附带可选教诲宏观头与 `route` 先验开关的模型构造（仅教诲决策点使用）
+    pub(crate) fn new_for_advice(
+        game: &'a MatsuriGame,
+        cfg: &'a TrainerConfig,
+        advice_head: Option<&'a AdviceHead>,
+        ignore_route_prior: bool,
+    ) -> Result<Self> {
+        let mut model = Self::new(game, cfg)?;
+        model.advice_head = advice_head;
+        model.ignore_route_prior = ignore_route_prior;
+        Ok(model)
+    }
+
+    /// 提取当前教诲窗口全部 5×5 槽位对的 30 维无量纲特征（供离线采样与宏观头推理共用）
+    pub(crate) fn advice_slot_features(&self) -> [[[f32; ADVICE_FEAT_DIM]; 5]; 5] {
+        let actx = self.build_advice_ctx();
+        let turn = self.game.turn();
+        let next_window = self
+            .game
+            .data
+            .advice_windows
+            .iter()
+            .copied()
+            .find(|&w| w > turn)
+            .unwrap_or_else(|| self.game.max_turn());
+        let ura_flag = next_window >= 72 && turn < 72;
+        let cp_need = self.ctx.checkpoint.as_ref().map_or(0, |cp| cp.required);
+        let mut out = [[[0.0f32; ADVICE_FEAT_DIM]; 5]; 5];
+        for (act, row) in out.iter_mut().enumerate() {
+            let level = self.game.acts.level[act].clamp(1, 10);
+            let gauge = self.game.acts.gauge[act];
+            let act_cp_gap = (cp_need - level).max(0);
+            for (source, cell) in row.iter_mut().enumerate() {
+                let effect = self.game.advice_effect_of(source, level as usize);
+                *cell = extract_slot_features(&AdviceSlotInputs {
+                    effect,
+                    act_level: level,
+                    act_gauge: gauge,
+                    persons: actx.persons[act],
+                    cards: actx.cards[act],
+                    avg_friend: actx.avg_friend[act],
+                    headroom: actx.headroom[act],
+                    stat_weight: self.cfg.status_weights[act],
+                    act_cp_gap,
+                    turn,
+                    horizon: actx.horizon,
+                    camp_turns: actx.camp_turns,
+                    ura_flag,
+                });
+            }
+        }
+        out
+    }
+
     /// 教诲分配方案估值（与 `apply_assignment` 的 801 硬约束同口径）
     pub(crate) fn assignment_value(&self, assign: &AdviceAssignment) -> f64 {
         if assign.0.iter().any(|slot| *slot >= 5) {
@@ -548,19 +616,35 @@ impl<'a> Model<'a> {
         total
     }
 
-    /// 惰性构造教诲分配专用统计（仅在教诲窗口执行，常规 72 回合零开销）
+    /// 惰性构造教诲分配专用统计（窗口级 horizon + 合宿/URA 排练占比 + 五维上限余量；仅在教诲窗口执行）
     fn build_advice_ctx(&self) -> AdviceCtx {
         let turn = self.game.turn();
-        let remaining = f64::from((self.game.max_turn() - turn).max(0));
+        let next_window = self
+            .game
+            .data
+            .advice_windows
+            .iter()
+            .copied()
+            .find(|&w| w > turn)
+            .unwrap_or_else(|| self.game.max_turn());
+        let horizon = f64::from((next_window - turn).max(1));
         let mut camp_turns = 0.0;
         for window in &self.game.data.camp.windows {
             let start = window.start.max(turn + 1);
-            if window.end >= start {
-                camp_turns += f64::from(window.end - start + 1);
+            let end = window.end.min(next_window);
+            if end >= start {
+                camp_turns += f64::from(end - start + 1);
             }
         }
-        let keiko_turns = camp_turns + remaining * 0.08;
-        let train_turns = (remaining - camp_turns - remaining * 0.18).max(remaining * 0.35);
+        // T59 窗口直达终局，覆盖 3 个 URA 固定排练回合（T72/74/76）
+        let ura_keiko = if next_window >= 72 && turn < 72 {
+            3.0
+        } else {
+            0.0
+        };
+        let non_special = (horizon - camp_turns - ura_keiko).max(0.0);
+        let keiko_turns = camp_turns + ura_keiko + non_special * 0.25;
+        let train_turns = (non_special * 0.72).max(horizon * 0.20);
         let mut persons = [0.0f64; 5];
         let mut cards = [0.0f64; 5];
         let mut friend_sum = [0.0f64; 5];
@@ -588,7 +672,14 @@ impl<'a> Model<'a> {
                 0.0
             }
         });
+        let uma = self.game.uma();
+        let headroom = std::array::from_fn(|act| {
+            let limit = uma.five_status_limit[act].max(1);
+            let rem = (limit - uma.five_status[act]).max(0);
+            (f64::from(rem) / 600.0).clamp(0.15, 1.0)
+        });
         AdviceCtx {
+            horizon,
             train_turns,
             keiko_turns,
             camp_turns,
@@ -596,18 +687,56 @@ impl<'a> Model<'a> {
             cards,
             avg_friend,
             share,
+            headroom,
         }
     }
 
     /// 建立教诲分配查表（槽位价值 5×5 + 801 目标演目）
     fn build_advice_cache(&self) -> AdviceCache {
-        let actx = self.build_advice_ctx();
         let mut slot = [[0.0f64; 5]; 5];
-        for (act, row) in slot.iter_mut().enumerate() {
-            let level = self.game.acts.level[act].clamp(1, 10) as usize;
-            for (source, cell) in row.iter_mut().enumerate() {
-                let effect = self.game.advice_effect_of(source, level);
-                *cell = self.slot_value(&effect, act, &actx);
+        let actx = self.build_advice_ctx();
+        if let Some(head) = self.advice_head {
+            let turn = self.game.turn();
+            let next_window = self
+                .game
+                .data
+                .advice_windows
+                .iter()
+                .copied()
+                .find(|&w| w > turn)
+                .unwrap_or_else(|| self.game.max_turn());
+            let ura_flag = next_window >= 72 && turn < 72;
+            let cp_need = self.ctx.checkpoint.as_ref().map_or(0, |cp| cp.required);
+            for (act, row) in slot.iter_mut().enumerate() {
+                let level = self.game.acts.level[act].clamp(1, 10);
+                let act_feats = extract_act_features(&AdviceActInputs {
+                    act_level: level,
+                    act_gauge: self.game.acts.gauge[act],
+                    persons: actx.persons[act],
+                    cards: actx.cards[act],
+                    avg_friend: actx.avg_friend[act],
+                    headroom: actx.headroom[act],
+                    stat_weight: self.cfg.status_weights[act],
+                    act_cp_gap: (cp_need - level).max(0),
+                    turn,
+                    horizon: actx.horizon,
+                    camp_turns: actx.camp_turns,
+                    ura_flag,
+                });
+                let act_bias = head.precompute_act_bias(&act_feats);
+                for (source, cell) in row.iter_mut().enumerate() {
+                    let effect = self.game.advice_effect_of(source, level as usize);
+                    let eff_feats = extract_effect_features(&effect);
+                    *cell = head.eval_slot_with_act_bias(&eff_feats, &act_bias);
+                }
+            }
+        } else {
+            for (act, row) in slot.iter_mut().enumerate() {
+                let level = self.game.acts.level[act].clamp(1, 10) as usize;
+                for (source, cell) in row.iter_mut().enumerate() {
+                    let effect = self.game.advice_effect_of(source, level);
+                    *cell = self.slot_value(&effect, act, &actx);
+                }
             }
         }
         let target_801 = self.game.advice_fused().contains(&801).then(|| {
@@ -624,10 +753,12 @@ impl<'a> Model<'a> {
                 })
                 .unwrap_or(0)
         });
-        // 落位先验：先验只依赖「槽内容 × 演目」，候选无关 → 一次查表；
-        // 发生融合偏离或非常规卡组回落时自动降为 0，避免过时静态路线压过实时局面估值。
+        // 落位先验：仅在未启用宏观排序头且未发生路线偏离时生效；
+        // 宏观头启用时已覆盖全 6 窗且独立于静态路线，跳过静态先验以避免压偏非预设分支。
         let mut route_hit = [[false; 5]; 5];
-        if !self.game.is_route_deviated()
+        if self.advice_head.is_none()
+            && !self.ignore_route_prior
+            && !self.game.is_route_deviated()
             && self.advice.route > 0.0
             && let Some(prior) = self
                 .game
@@ -930,13 +1061,19 @@ impl<'a> Model<'a> {
         value
     }
 
-    /// 治病估值（生病 / 不擅长时才有价值）
+    /// 治病估值（生病 / 不擅长时才有价值；纯变胖按回体 + 解胖价值 − 满体闲置折算）
     fn clinic_value(&self) -> f64 {
         let flags = &self.game.uma().flags;
         if flags.ill.is_empty() && !flags.bad_trainer {
             return 0.0;
         }
-        let mut value = CLINIC_VALUE;
+        let non_fat = flags.bad_trainer || flags.ill.bits() & !Ill::FAT.bits() != 0;
+        let mut value = if non_fat {
+            CLINIC_VALUE
+        } else {
+            let vital = self.game.uma().vital;
+            self.vital_gain(vital, 20) - self.idle_penalty(vital)
+        };
         if flags.ill.contains(Ill::FAT) {
             value += self.weights.fat;
         }
@@ -1170,7 +1307,10 @@ impl<'a> Model<'a> {
 
     /// 动作的演目资源价值（槽 / Lv / 达标急迫 / 亮起囤积惩罚；跳过 DiagGuard 原子操作与重复计算）
     fn resource_value(&self, action: &Action) -> f64 {
-        if matches!(action, Action::Clinic | Action::AssignAdvice(_)) {
+        if matches!(
+            action,
+            Action::Clinic | Action::AssignAdvice(_) | Action::ChooseFusion(_)
+        ) {
             return 0.0;
         }
         // Rest / NormalOuting 恒为三则 +other（通常为 1），直接单次选最低演目，零 ActLedger 克隆
@@ -1351,58 +1491,84 @@ impl<'a> Model<'a> {
         effective
     }
 
-    /// 单个教诲槽在指定演目上的估值
+    /// 单个教诲槽在指定演目上的估值（按演目担当人数、支援卡数、轴权重与上限余量物理折算）
     fn slot_value(&self, effect: &AdviceSlotEffect, act: usize, actx: &AdviceCtx) -> f64 {
         let train = self.act_train_est(act, actx);
         let keiko = self.act_keiko_est(act, actx);
         let friend = Self::friend_training_prob(act, actx);
         let non_friend = 1.0 - friend;
         let persons = actx.persons[act];
+        let staff = persons.max(1.0);
         let cards = actx.cards[act];
-        // 训练值类（吃「预计训练次数」）
+        let card_factor = if cards > 0.0 {
+            0.5 + 0.5 * cards.min(2.0)
+        } else {
+            0.15
+        };
+        let stat_w = self.cfg.status_weights[act].clamp(0.15, 1.5);
+        let headroom = actx.headroom[act];
+        // 训练值类（按参与担当数与轴价值叠乘；得意率与灵感率仅作用于编组支援卡）
         let mut train_value = 0.0;
-        train_value += f64::from(effect.main_gain) * 0.6 * train;
+        train_value += f64::from(effect.main_gain) * 0.6 * train * staff * stat_w * headroom;
+        train_value += f64::from(effect.non_friend_training_effect)
+            * 0.6
+            * (train + keiko)
+            * non_friend
+            * staff
+            * card_factor;
         train_value +=
-            f64::from(effect.non_friend_training_effect) * 0.6 * (train + keiko) * non_friend;
-        train_value += f64::from(effect.dual_sub_gain) * 0.3 * train;
-        train_value += f64::from(effect.deyilv) / 50.0 * 3.0 * train;
+            f64::from(effect.dual_sub_gain) * 0.35 * (train + keiko * 0.5) * staff * card_factor;
+        train_value += f64::from(effect.deyilv) / 50.0 * 3.0 * train * cards;
         train_value += f64::from(effect.hint_rate) / 80.0 * 0.5 * train * cards;
         let mut value = train_value * self.advice.train;
-        // 稽古类（吃「预计稽古次数」）
+        // 稽古类（按窗口内预计排练次数、参与人数与卡位有效度折算）
         let mut keiko_value = 0.0;
-        keiko_value += f64::from(effect.keiko_main_bonus) * 0.6 * keiko;
-        keiko_value += f64::from(effect.keiko_training_effect) * 0.6 * keiko;
-        keiko_value += f64::from(effect.keiko_vital_cost_drop) * 0.4 * keiko;
-        keiko_value += f64::from(effect.keiko_friendship) * 0.6 * keiko * friend;
-        keiko_value += f64::from(effect.keiko_hint_level) * 4.0 * keiko;
+        keiko_value += f64::from(effect.keiko_main_bonus) * 0.6 * keiko * staff * stat_w * headroom;
+        keiko_value += f64::from(effect.keiko_training_effect) * 0.6 * keiko * staff * card_factor;
+        keiko_value += f64::from(effect.keiko_vital_cost_drop) * 0.4 * keiko * staff;
+        keiko_value += f64::from(effect.keiko_friendship) * 0.6 * keiko * cards * friend;
+        keiko_value += f64::from(effect.keiko_hint_level) * 4.0 * keiko * cards;
         value += keiko_value * self.advice.keiko;
         // 羁绊 / 协力（吃卡数权重）
-        value += (f64::from(effect.relationship_gain) * 2.0 * (train + keiko)
-            + f64::from(effect.cooperate_friendship) * 0.6 * (train + keiko) * friend)
+        value += (f64::from(effect.relationship_gain) * 2.0 * (train + keiko) * card_factor
+            + f64::from(effect.cooperate_friendship) * 0.6 * (train + keiko) * cards * friend)
             * self.advice.card;
         // 分身 / 合宿额外人（吃担当数权重）
         value += (f64::from(effect.cooperate_split) * persons * 4.0
-            + f64::from(effect.camp_extra_person) * persons * actx.camp_turns * 1.5)
+            + f64::from(effect.camp_extra_person) * persons * actx.camp_turns * 2.5)
             * self.advice.npc;
-        // 研钻（追加稽古；吃演目 Lv 权重）
-        value +=
-            f64::from(effect.kensan_rate) / 100.0 * (train + keiko) * 150.0 * self.advice.level;
-        // 特化上限（601 特別稽古）：抬高该演目的训练基础上限 `status_limit` 点
-        // （满级 +25；基础上限 3200 到硬顶 3800 只剩 600 余量，属末期稀缺资源）
-        value += f64::from(effect.status_limit) * (train + keiko) * self.advice.status_limit;
-        // 助力の支え（401）：非友情训练的保底收益，是个开关量，不按数值放大
+        // 研习（701 追加排练：每回合共通掷骰一次，该演目任意担当在场即触发）
+        let kensan_hit_prob = 1.0 - 0.82_f64.powf(persons);
+        value += f64::from(effect.kensan_rate) / 100.0
+            * kensan_hit_prob
+            * actx.horizon
+            * 22.0
+            * self.advice.level;
+        // 特化上限（601 特別稽古）：仅编组卡所在演目才能触及单训上限，按卡位/轴权重/余量折算
+        let status_limit_w = if self.advice.status_limit > 0.0 {
+            self.advice.status_limit
+        } else {
+            0.25
+        };
+        value += f64::from(effect.status_limit)
+            * cards
+            * stat_w
+            * headroom
+            * (train * 0.4 + keiko * 1.2)
+            * status_limit_w;
+        // 助力支撑（401）：非友情训练与排练的保底增益
         if effect.support_assist {
-            value += (train + keiko) * non_friend * self.advice.assist;
-        }
-        // 不屈（吃达标 / 风险权重）
-        if let Some(threshold) = effect.fail_vital_threshold {
-            let vital = self.game.uma().vital;
-            let reliability = if threshold == 0 {
-                1.0
+            let assist_w = if self.advice.assist > 0.0 {
+                self.advice.assist
             } else {
-                ((f64::from(vital - threshold)) / 20.0).clamp(0.0, 1.0)
+                1.5
             };
-            value += reliability * 0.04 * (train + keiko) * 200.0 * self.advice.milestone;
+            value += (train + keiko) * non_friend * staff * card_factor * assist_w;
+        }
+        // 不屈（901）：按免失败覆盖区间与担当人数折算（高 Lv 低门槛更有价值，且不抢占主属性卡位）
+        if let Some(threshold) = effect.fail_vital_threshold {
+            let cover = (1.0 - f64::from(threshold) / 50.0).clamp(0.1, 1.0);
+            value += cover * staff * actx.horizon * 0.5;
         }
         value
     }
@@ -1914,6 +2080,27 @@ mod tests {
         assert!(
             val_on < val_off_55 - 100.0,
             "第 3 段 vital=55 应按选项 1 回体门槛受满体惩罚: on={val_on}, off={val_off_55}"
+        );
+    }
+
+    /// 纯变胖（`Ill::FAT`）保健室估值应随体力单调下降，高体时施加满体闲置惩罚
+    #[test]
+    fn clinic_value_fat_penalizes_high_vital() {
+        let mut game = sample_game();
+        game.uma_mut().flags.ill.insert(Ill::FAT);
+        let cfg = TrainerConfig::default();
+
+        game.uma_mut().vital = 30;
+        let low = Model::new(&game, &cfg)
+            .expect("模型")
+            .action_value(&Action::Clinic);
+        game.uma_mut().vital = 90;
+        let high = Model::new(&game, &cfg)
+            .expect("模型")
+            .action_value(&Action::Clinic);
+        assert!(
+            low > high + 200.0 && high < 0.0,
+            "纯变胖高体保健室应显著低于低体且为负: low={low}, high={high}"
         );
     }
 }

@@ -35,6 +35,7 @@ use umasim::game::base::BaseGame;
 use umasim::game::{CardTrainingEffect, Game, InheritInfo, SupportCard, TrainingBasicTable};
 
 pub use action::Action;
+pub use advice::{FusionPlan, FusionStep};
 pub use deck::{DeckError, DeckReport, DeckWarning};
 pub use person::{MatsuriPerson, PersonOrigin};
 pub use stage::{CampState, Stage, TurnPlan, URA_START_TURN};

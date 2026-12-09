@@ -15,6 +15,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use umaai::config::{OverlayConfig, parse_with_overlay};
 
+use crate::advice_head::{ADVICE_HEAD_FILE, AdviceHead};
 use crate::darc::DarcConfig;
 use crate::deck_config::{DeckParams, DeckTable};
 use crate::luck::P90Config;
@@ -43,6 +44,11 @@ pub struct MatsuriConfig {
     /// 不写进 `matsuri_config.toml`：加载时由 `Self::load` 从同目录读取。
     #[serde(skip)]
     pub distilled: Option<DistilledPolicy>,
+    /// 轻量教诲宏观排序头权重（独立 `advice_head.toml`；`None` = 使用手写 `slot_value`）
+    ///
+    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录按需读取。
+    #[serde(skip)]
+    pub advice_head: Option<Arc<AdviceHead>>,
     /// 按卡组的参数表（`[decks.*]`；载入时解析完成）
     ///
     /// `Arc`：`MatsuriGame` 每次 rollout 克隆只拷指针，不深拷贝整张表。
@@ -86,6 +92,10 @@ pub struct SearchScopeConfig {
     pub train: bool,
     /// 教诲分配是否走搜索（120 候选先按手写分剪枝）
     pub advice: bool,
+    /// `Race` 方案下对 120 候选教诲窗口启用两段低初始样本全量粗筛（`n_init=16 → Top-24 → Race`；默认开启）
+    pub advice_full_race: bool,
+    /// T23/T47 融合窗口是否启用离线动态转成搜索（默认关闭，保持静态 `DeckParams.fusion`）
+    pub dynamic_fusion: bool,
     /// 事件选项是否走搜索（应用当前选项后从同 stage 的下一事件继续）
     pub event: bool,
     /// 搜索内核的 PT 偏好覆盖（None = 与手写档同口径）
@@ -107,6 +117,8 @@ impl Default for SearchScopeConfig {
             threads: 0,
             train: true,
             advice: true,
+            advice_full_race: true,
+            dynamic_fusion: false,
             event: true,
             pt_favor_rate: None,
             darc: DarcConfig::default(),
@@ -385,6 +397,10 @@ impl MatsuriConfig {
             if policy.exists() {
                 config.distilled = Some(Self::read_distilled(&policy)?);
             }
+            let head = dir.join(ADVICE_HEAD_FILE);
+            if head.exists() {
+                config.advice_head = Some(Arc::new(AdviceHead::load_file(&head)?));
+            }
         }
         Ok(config)
     }
@@ -415,6 +431,10 @@ impl MatsuriConfig {
         let overlay_policy = dir.as_ref().join(DISTILLED_FILE);
         if overlay_policy.exists() {
             config.distilled = Some(Self::read_distilled(&overlay_policy)?);
+        }
+        let overlay_head = dir.as_ref().join(ADVICE_HEAD_FILE);
+        if overlay_head.exists() {
+            config.advice_head = Some(Arc::new(AdviceHead::load_file(&overlay_head)?));
         }
         Ok(config)
     }
@@ -453,6 +473,9 @@ impl MatsuriConfig {
         if let Some(policy) = &self.distilled {
             policy.validate()?;
         }
+        if let Some(head) = &self.advice_head {
+            head.validate()?;
+        }
         if let Some(rate) = self.search.pt_favor_rate {
             ensure!(
                 rate.is_finite() && rate > 0.0,
@@ -489,6 +512,7 @@ impl Default for MatsuriConfig {
             search: SearchScopeConfig::default(),
             p90: P90Config::default(),
             distilled: None,
+            advice_head: None,
             decks: Arc::new(DeckTable::default()),
             deck: Arc::new(DeckParams::default()),
         }

@@ -13,7 +13,7 @@ use umasim::game::base::BaseAction;
 use umasim::game::{ActionEnum, Game};
 
 use super::MatsuriGame;
-use super::advice::AdviceAssignment;
+use super::advice::{AdviceAssignment, FusionPlan};
 use crate::diag;
 
 /// 剧本动作
@@ -38,6 +38,10 @@ pub enum Action {
     /// 每个教诲窗口由 `stage_body` 构造 120 个候选、交给 `Trainer::select_action` 选；
     /// 应用时只做槽位重排，不消耗随机流。
     AssignAdvice(AdviceAssignment),
+    /// 教诲动态融合方案（**仅在 `[search].dynamic_fusion = true` 的 T23/T47 `End` 窗口出现**）
+    ///
+    /// 复用 `Stage::End` 阶段号，应用时就地写入融合槽位并执行硬约束，不消耗随机流。
+    ChooseFusion(FusionPlan),
 }
 
 impl Display for Action {
@@ -51,6 +55,7 @@ impl Display for Action {
             Self::FriendOuting => write!(f, "友人出行"),
             Self::Clinic => write!(f, "治病"),
             Self::AssignAdvice(assign) => write!(f, "教诲分配{assign}"),
+            Self::ChooseFusion(plan) => write!(f, "教诲融合({plan})"),
         }
     }
 }
@@ -76,6 +81,7 @@ impl Action {
                     .copied()
                     .unwrap_or("演目")
             ),
+            Self::ChooseFusion(plan) => format!("融合({})", plan.describe()),
             other => other.to_string(),
         }
     }
@@ -94,6 +100,7 @@ impl ActionEnum for Action {
             Self::FriendOuting => game.do_friend_outing(rng),
             Self::Clinic => game.do_clinic(rng),
             Self::AssignAdvice(assign) => game.apply_assignment(assign),
+            Self::ChooseFusion(plan) => game.apply_fusion_plan(plan),
         }
     }
 
@@ -105,8 +112,8 @@ impl ActionEnum for Action {
             Self::NormalOuting => Some(BaseAction::NormalOuting),
             Self::FriendOuting => Some(BaseAction::FriendOuting),
             Self::Clinic => Some(BaseAction::Clinic),
-            // 演目稽古 / 教诲分配没有等价的基础动作
-            Self::ActTrain(_) | Self::AssignAdvice(_) => None,
+            // 演目稽古 / 教诲分配 / 动态融合没有等价的基础动作
+            Self::ActTrain(_) | Self::AssignAdvice(_) | Self::ChooseFusion(_) => None,
         }
     }
 }

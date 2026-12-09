@@ -527,7 +527,7 @@ impl MatsuriGame {
                 }
                 act_gauge_add_lowest(acts, started, max, self.data.rules.act_gauge_gain.other);
             }
-            Action::Clinic | Action::AssignAdvice(_) => {}
+            Action::Clinic | Action::AssignAdvice(_) | Action::ChooseFusion(_) => {}
         }
     }
 

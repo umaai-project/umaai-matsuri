@@ -400,7 +400,6 @@ mod tests {
                 score: Some(85000.0),
                 n: 2048,
             }],
-            luck: None,
             extra: None,
         };
         let snap = LuckP90Snapshot {

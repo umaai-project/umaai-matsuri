@@ -850,7 +850,6 @@ mod tests {
                     action_index: 0,
                     action_desc: "选项1".to_string(),
                     candidates: Vec::new(),
-                    luck: None,
                     extra: None,
                 };
                 let summary = SearchSummary {

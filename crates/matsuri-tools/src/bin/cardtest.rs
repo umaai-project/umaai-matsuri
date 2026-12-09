@@ -406,7 +406,7 @@ impl Counts {
             Action::NormalOuting => self.outing += 1,
             Action::FriendOuting => self.friend += 1,
             Action::Clinic => self.clinic += 1,
-            Action::AssignAdvice(_) => self.advice += 1,
+            Action::AssignAdvice(_) | Action::ChooseFusion(_) => self.advice += 1,
         }
     }
 }
