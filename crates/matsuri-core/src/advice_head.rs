@@ -212,9 +212,7 @@ impl AdviceHead {
                 ADVICE_FEAT_DIM,
                 raw.w1[j].len()
             );
-            for i in 0..ADVICE_FEAT_DIM {
-                w1[j][i] = raw.w1[j][i];
-            }
+            w1[j].copy_from_slice(&raw.w1[j]);
             b1[j] = raw.b1[j];
             w2[j] = raw.w2[j];
         }
@@ -231,12 +229,12 @@ impl AdviceHead {
     /// 校验全部参数均为有限值（防 NaN / Inf 污染搜索与排序）
     pub fn validate(&self) -> Result<()> {
         ensure!(self.b2.is_finite(), "advice_head b2 含非有限值");
-        for j in 0..ADVICE_HIDDEN_DIM {
+        for (j, ((&b, &w2), row)) in self.b1.iter().zip(&self.w2).zip(&self.w1).enumerate() {
             ensure!(
-                self.b1[j].is_finite() && self.w2[j].is_finite(),
+                b.is_finite() && w2.is_finite(),
                 "advice_head 隐藏单元 {j} 含非有限值"
             );
-            for (i, &w) in self.w1[j].iter().enumerate() {
+            for (i, &w) in row.iter().enumerate() {
                 ensure!(w.is_finite(), "advice_head w1[{j}][{i}] 含非有限值");
             }
         }
@@ -248,14 +246,13 @@ impl AdviceHead {
     #[must_use]
     pub fn eval_slot(&self, x: &[f32; ADVICE_FEAT_DIM]) -> f64 {
         let mut out = f64::from(self.b2);
-        for j in 0..ADVICE_HIDDEN_DIM {
-            let mut acc = self.b1[j];
-            let row = &self.w1[j];
-            for i in 0..ADVICE_FEAT_DIM {
-                acc += row[i] * x[i];
+        for ((&b, &w2), row) in self.b1.iter().zip(&self.w2).zip(&self.w1) {
+            let mut acc = b;
+            for (&w, &xi) in row.iter().zip(x) {
+                acc += w * xi;
             }
             if acc > 0.0 {
-                out += f64::from(self.w2[j]) * f64::from(acc);
+                out += f64::from(w2) * f64::from(acc);
             }
         }
         out
@@ -269,13 +266,12 @@ impl AdviceHead {
         act: &[f32; ADVICE_ACT_DIM],
     ) -> [f32; ADVICE_HIDDEN_DIM] {
         let mut bias = self.b1;
-        for j in 0..ADVICE_HIDDEN_DIM {
-            let row = &self.w1[j][ADVICE_EFFECT_DIM..];
-            let mut acc = bias[j];
-            for i in 0..ADVICE_ACT_DIM {
-                acc += row[i] * act[i];
+        for (b, row) in bias.iter_mut().zip(&self.w1) {
+            let mut acc = *b;
+            for (&w, &ai) in row[ADVICE_EFFECT_DIM..].iter().zip(act) {
+                acc += w * ai;
             }
-            bias[j] = acc;
+            *b = acc;
         }
         bias
     }
@@ -289,14 +285,13 @@ impl AdviceHead {
         act_bias: &[f32; ADVICE_HIDDEN_DIM],
     ) -> f64 {
         let mut out = f64::from(self.b2);
-        for j in 0..ADVICE_HIDDEN_DIM {
-            let mut acc = act_bias[j];
-            let row = &self.w1[j];
-            for i in 0..ADVICE_EFFECT_DIM {
-                acc += row[i] * eff[i];
+        for ((&b, &w2), row) in act_bias.iter().zip(&self.w2).zip(&self.w1) {
+            let mut acc = b;
+            for (&w, &ei) in row[..ADVICE_EFFECT_DIM].iter().zip(eff) {
+                acc += w * ei;
             }
             if acc > 0.0 {
-                out += f64::from(self.w2[j]) * f64::from(acc);
+                out += f64::from(w2) * f64::from(acc);
             }
         }
         out
