@@ -227,21 +227,35 @@ impl DistilledPolicy {
         Ok(())
     }
 
+    /// 从 JSON 文本解析并校验蒸馏权重（非路径宿主用）
+    pub fn parse_json(text: &str) -> Result<Self> {
+        let policy: Self = serde_json::from_str(text).context("解析 JSON 蒸馏权重失败")?;
+        policy.validate()?;
+        Ok(policy)
+    }
+
+    /// 从 TOML 文本解析并校验蒸馏权重（非路径宿主用）
+    pub fn parse_toml(text: &str) -> Result<Self> {
+        let policy: Self = toml::from_str(text).context("解析 TOML 蒸馏权重失败")?;
+        policy.validate()?;
+        Ok(policy)
+    }
+
     /// 从 TOML 或 JSON 文件读取并校验蒸馏权重（按扩展名判断；缺省尝试 JSON 后回退 TOML）
+    ///
+    /// 只能拿到文本的宿主（Web / Android）改用 [`Self::parse_json`] / [`Self::parse_toml`]。
     pub fn load_file(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("读取蒸馏权重失败: {}", path.display()))?;
-        let policy: Self = match path.extension().and_then(|e| e.to_str()) {
-            Some("toml") => toml::from_str(&text)
-                .with_context(|| format!("解析 TOML 蒸馏权重失败: {}", path.display()))?,
-            Some("json") => serde_json::from_str(&text)
-                .with_context(|| format!("解析 JSON 蒸馏权重失败: {}", path.display()))?,
-            _ => serde_json::from_str(&text)
-                .or_else(|_| toml::from_str(&text))
-                .with_context(|| format!("解析蒸馏权重失败: {}", path.display()))?,
-        };
-        policy.validate()?;
-        Ok(policy)
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("toml") => Self::parse_toml(&text)
+                .with_context(|| format!("解析 TOML 蒸馏权重失败: {}", path.display())),
+            Some("json") => Self::parse_json(&text)
+                .with_context(|| format!("解析 JSON 蒸馏权重失败: {}", path.display())),
+            _ => Self::parse_json(&text)
+                .or_else(|_| Self::parse_toml(&text))
+                .with_context(|| format!("解析蒸馏权重失败: {}", path.display())),
+        }
     }
 }
 

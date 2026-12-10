@@ -5,7 +5,7 @@
 
 ## 0. 一句话状态
 
-引擎下沉 U0–U8a、U7b0 已提交；U8b 7/7、U8c、U9 与运气模块收口均已完成，工作树未提交；下一步整理提交。
+引擎下沉 U0–U9 与运气收口已提交（`cd9b2ad` / `2ef7707`）；本轮新增：复查残项收口（`t_quantile`、文本载入入口）、模板 `train_level` 修正、启动器下沉到 `umaai-launcher`（结构完成，参数接线未完成）；工作树未提交。
 
 ## 1. 当前状态
 
@@ -18,7 +18,7 @@
 | deslop | 引擎 48 条、剧本 14 条（引擎 CI 的 deslop job 无 allow，本地必红；剧本 CI continue-on-error） |
 | 构建 target | `temp/umaai_next_target` / `temp/matsuri_target` |
 
-## 2. 已完成（本轮 U8b，2026-12-10）
+## 2. 已完成（本轮 U8b–U9，2026-12-10，已提交）
 
 | 项 | 落点 | 说明 |
 |---|---|---|
@@ -32,6 +32,17 @@
 | 对照臂降级（U8c） | `audit-arms` feature（默认关）；`search_ucb` / `search_sh` 与 SH 辅助门控；未编入时选中即报错 | `SearchConfig::default()` 切 Race；剧本 `new()` 显式映射 scheme；CI 加 audit 与默认构建两档 |
 
 验证：引擎 `cargo test --workspace --release` 全绿（`--skip test_overlay_file_convention --skip test_manifest_version_gate` 两个环境性失败）；引擎基线 1 份判定绿；剧本 `bench baseline` 四行 delta 0.0。
+
+### 提交后新增（2026-12-10 下午，未提交）
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| `bench` 的 t 临界值 | 删自写 `t_crit_95` 查表（df=11 用错值），改调 `umaai_core::stats::t_quantile(0.975, df)`；单局退化为正态极限 | 完成 |
+| 非路径宿主载入 | `DistilledPolicy::parse_json` / `parse_toml` 公开；`MatsuriData::load` 文档指向 `parse` | 完成 |
+| 模板 `train_level` | 上限改按训练位等级行数夹取，`do_train` 去掉 `.clamp(1, 5)` | 完成（模板 workspace 测试绿） |
+| 启动器下沉 | 新建 `umaai_next/crates/umaai-launcher`（`config`/`app`/`startup`/`update`/`program`，7 crate；零模拟依赖）；`matsuri-launcher` 缩为 ~100 行 `CONFIG` 薄壳 | 结构完成、更新源已接线 |
+
+启动器接线剩余：`program.rs` 的频道名 / 包内文件表 / rel 路径 / 验签指纹 / 更新后环境变量仍读本地常量；`update.rs` 的频道 id/名称/guard/schema 门控仍硬编码；`startup.rs` 的禁用环境变量与超时仍硬编码；交互文案未进配置。当前行为与下沉前一致（常量值取自剧本）。
 
 ## 3. 未决 / 下一步
 

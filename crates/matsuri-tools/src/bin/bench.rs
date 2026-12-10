@@ -1150,28 +1150,6 @@ fn ols_slope(rows: &[LuckRow]) -> Option<f64> {
     (sxx > 0.0).then_some(sxy / sxx)
 }
 
-/// 双侧 95% Student-t 临界值近似（用于独立逐局零漂移 95% CI）
-fn t_crit_95(df: usize) -> f64 {
-    match df {
-        0 => 1.96,
-        1 => 12.706,
-        2 => 4.303,
-        3 => 3.182,
-        4 => 2.776,
-        5 => 2.571,
-        6 => 2.447,
-        7 => 2.365,
-        8 => 2.306,
-        9 => 2.262,
-        10 => 2.228,
-        11..=15 => 2.131,
-        16..=20 => 2.086,
-        21..=30 => 2.042,
-        31..=60 => 2.000,
-        _ => 1.96,
-    }
-}
-
 /// 独立逐局零漂移门禁统计：基于每局独立 `final_L` 与 `final_L / span`（避免自相关累积和 OLS 低估 SE）
 struct ZeroDriftSummary {
     games: usize,
@@ -1203,7 +1181,14 @@ fn summarize_zero_drift(
     };
     let slope_mean = umaai_core::stats::mean(game_slopes);
     let slope_se = umaai_core::stats::stdev(game_slopes) / (game_slopes.len() as f64).sqrt();
-    let slope_ci95 = t_crit_95(game_slopes.len() - 1) * slope_se;
+    // 双侧 95% Student-t：自由度按局数−1；单局无法估计斜率方差，退化为正态极限（仅展示）
+    let slope_df = game_slopes.len().saturating_sub(1);
+    let slope_t = if slope_df == 0 {
+        1.96
+    } else {
+        umaai_core::stats::t_quantile(0.975, slope_df as u32)
+    };
+    let slope_ci95 = slope_t * slope_se;
     let mut max_abs_mean = 0.0f64;
     let mut max_abs_z = 0.0f64;
     let mut worst_turn = 0i32;

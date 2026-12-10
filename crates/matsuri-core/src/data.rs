@@ -626,6 +626,9 @@ fn load_card_skills(root: &Path) -> Result<BTreeMap<u32, i32>> {
 
 impl MatsuriData {
     /// 从宿主注入的数据根载入 `scenario_matsuri.json` + 可选 `cardDB.json`（`skillCount`）
+    /// 从目录载入（读 `<root>/scenario_matsuri.json`）
+    ///
+    /// 只能拿到文本的宿主（Web / Android）改用 [`Self::parse`]。
     pub fn load(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref();
         let path = root.join(MATSURI_DATA_FILE);
