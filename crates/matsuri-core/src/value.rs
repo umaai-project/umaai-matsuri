@@ -111,6 +111,37 @@ fn normal_outing_events() -> &'static [&'static EventData] {
     })
 }
 
+/// 普通出行预期体力变化（静态事件表缓存，零运行期遍历）
+fn normal_outing_expected_vital() -> f64 {
+    static VITAL: OnceLock<f64> = OnceLock::new();
+    *VITAL.get_or_init(|| {
+        let events = normal_outing_events();
+        if events.is_empty() {
+            return 10.0;
+        }
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for event in events {
+            if let Some(group) = event.choices.first() {
+                let total_prob: f64 = group
+                    .iter()
+                    .map(|row| f64::from(row.prob.max(0)))
+                    .sum::<f64>();
+                if total_prob > 0.0 {
+                    let ev: f64 = group
+                        .iter()
+                        .map(|row| f64::from(row.value.vital) * f64::from(row.prob.max(0)))
+                        .sum::<f64>()
+                        / total_prob;
+                    sum += ev;
+                    count += 1;
+                }
+            }
+        }
+        if count > 0 { sum / count as f64 } else { 10.0 }
+    })
+}
+
 /// 教诲分配估算专用上下文（仅在教诲窗口首次调用 `build_advice_cache` 时惰性构造）
 struct AdviceCtx {
     horizon: f64,
@@ -499,6 +530,44 @@ impl<'a> Model<'a> {
             Action::Clinic => self.clinic_value(),
             // 分配与融合方案不是动作集候选；训练员在对应决策点单独择优
             Action::AssignAdvice(_) | Action::ChooseFusion(_) => f64::NEG_INFINITY,
+        }
+    }
+
+    /// 单遍同时求动作纯手写基线分与预期体力变化（v3 特征热路径用，零重复事件/查表遍历）
+    pub(crate) fn action_eval_v3(
+        &self,
+        action: &Action,
+        mut on_train: impl FnMut(&crate::TrainingPreview, usize),
+    ) -> (f64, f64) {
+        match action {
+            Action::Train(train) => {
+                let mut vital_delta = 0.0;
+                let score = self.train_value(usize::from(*train), false, action, |p, sh| {
+                    vital_delta = f64::from(p.value.vital);
+                    on_train(p, sh);
+                    0.0
+                });
+                (score, vital_delta)
+            }
+            Action::ActTrain(act) => {
+                let act = usize::from(*act);
+                let Some(row) = self.game.data.acts.get(act) else {
+                    return (f64::NEG_INFINITY, 0.0);
+                };
+                let mut vital_delta = 0.0;
+                let score = self.train_value(row.train, true, action, |p, sh| {
+                    vital_delta = f64::from(p.value.vital);
+                    on_train(p, sh);
+                    0.0
+                });
+                (score, vital_delta)
+            }
+            Action::Race => (self.race_value(), -15.0),
+            Action::Rest => self.rest_value_and_vital(),
+            Action::NormalOuting => (self.normal_outing_value(), normal_outing_expected_vital()),
+            Action::FriendOuting => self.friend_outing_value_and_vital(),
+            Action::Clinic => (self.clinic_value(), 20.0),
+            Action::AssignAdvice(_) | Action::ChooseFusion(_) => (f64::NEG_INFINITY, 0.0),
         }
     }
 
@@ -899,9 +968,14 @@ impl<'a> Model<'a> {
 
     /// 休息估值（普通 / 合宿版；含演目槽 +1）
     fn rest_value(&self) -> f64 {
+        self.rest_value_and_vital().0
+    }
+
+    /// 休息估值与预期回体（单遍共享计算）
+    fn rest_value_and_vital(&self) -> (f64, f64) {
         let vital = self.game.uma().vital;
-        let mut value = if self.game.plan.camp_rest {
-            self.vital_gain(vital, 40) + self.weights.motivation
+        let (mut value, expected_vital) = if self.game.plan.camp_rest {
+            (self.vital_gain(vital, 40) + self.weights.motivation, 40.0)
         } else {
             let probs = &self.consts.rest_probs;
             let expected = if probs.len() >= 3 {
@@ -917,7 +991,7 @@ impl<'a> Model<'a> {
             } else {
                 48.0
             };
-            self.vital_gain(vital, expected as i32)
+            (self.vital_gain(vital, expected as i32), expected)
         };
         value += self.resource_value(&Action::Rest);
         // 低于休息阈值时再加权（阈值本身不硬守，仍由打分对比）
@@ -927,7 +1001,7 @@ impl<'a> Model<'a> {
         }
         // 满体力闲逛惩罚（GA 验证：vital ≥ 70 时休息是浪费）
         value -= self.idle_penalty(vital);
-        value
+        (value, expected_vital)
     }
 
     /// 普通出行估值（出行事件期望 + 演目槽 +1）
@@ -952,8 +1026,13 @@ impl<'a> Model<'a> {
 
     /// 友人出行估值（段事件最优期望 + 最低演目 Lv+1 + 槽 +1 − 满体满心情闲置惩罚）
     fn friend_outing_value(&self) -> f64 {
+        self.friend_outing_value_and_vital().0
+    }
+
+    /// 友人出行估值与最优选项预期回体（单遍共享，避免热路径重复遍历事件选项）
+    fn friend_outing_value_and_vital(&self) -> (f64, f64) {
         if self.game.friend_outing_add_level().is_none() {
-            return f64::NEG_INFINITY;
+            return (f64::NEG_INFINITY, 0.0);
         }
         let step = self
             .game
@@ -970,18 +1049,45 @@ impl<'a> Model<'a> {
                 .get(step.saturating_sub(1))
                 .and_then(|key| data.events.friend_events.get(*key))
         });
-        let expected = event.map_or(50.0, |event| {
-            if event.choices.is_empty() {
-                0.0
-            } else {
-                event
-                    .choices
+        let (expected, expected_vital) = match event {
+            None => (50.0, 20.0),
+            Some(event) if event.choices.is_empty() => (0.0, 0.0),
+            Some(event) => {
+                let mut best_val = f64::NEG_INFINITY;
+                let mut best_idx = 0usize;
+                for (idx, group) in event.choices.iter().enumerate() {
+                    let v = self.event_choice_value(event.id, idx, group);
+                    if v > best_val {
+                        best_val = v;
+                        best_idx = idx;
+                    }
+                }
+                let group = &event.choices[best_idx];
+                let total_prob: f64 = group
                     .iter()
-                    .enumerate()
-                    .map(|(idx, group)| self.event_choice_value(event.id, idx, group))
-                    .fold(f64::NEG_INFINITY, f64::max)
+                    .map(|row| f64::from(row.prob.max(0)))
+                    .sum::<f64>();
+                let raw_vital = if total_prob > 0.0 {
+                    group
+                        .iter()
+                        .map(|row| f64::from(row.value.vital) * f64::from(row.prob.max(0)))
+                        .sum::<f64>()
+                        / total_prob
+                } else {
+                    0.0
+                };
+                let vital_bonus = self.game.friend.vital_bonus;
+                let adj_vital = if raw_vital > 0.0
+                    && vital_bonus != 0
+                    && self.game.base.friend_event_ids.contains(&event.id)
+                {
+                    raw_vital * f64::from(100 + vital_bonus) / 100.0
+                } else {
+                    raw_vital
+                };
+                (best_val, adj_vital)
             }
-        });
+        };
         let mut value = expected + self.resource_value(&Action::FriendOuting);
         if self.cfg.friend_outing_idle_scale > 0.0
             && self.game.uma().motivation >= 5
@@ -1022,7 +1128,7 @@ impl<'a> Model<'a> {
         if self.cfg.friend_outing_early {
             value += FRIEND_OUTING_EARLY_BONUS;
         }
-        value
+        (value, expected_vital)
     }
 
     /// 自选比赛义务紧迫度（0–1）：区间剩余需打场数 / 剩余可赛回合数

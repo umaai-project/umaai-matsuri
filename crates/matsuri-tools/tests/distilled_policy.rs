@@ -30,13 +30,11 @@ fn score(out: &Output) -> i32 {
 
 #[test]
 fn policy_sources_agree_and_switch_off_returns_to_plain() {
-    const V2_POLICY: &str = "data/distilled.toml";
-    const V1_POLICY: &str = "benchmark/policies/distilled-v1.json";
+    const V3_POLICY: &str = "data/distilled.toml";
     let inline = game(&["--search-n", "0"]);
-    let file_v2 = game(&["--distilled-policy", V2_POLICY]);
-    let file_v1 = game(&["--distilled-policy", V1_POLICY]);
+    let file_v3 = game(&["--distilled-policy", V3_POLICY]);
     let plain = game(&["--search-n", "0", "--no-distilled"]);
-    for out in [&inline, &file_v2, &file_v1, &plain] {
+    for out in [&inline, &file_v3, &plain] {
         assert!(
             out.status.success(),
             "{}",
@@ -51,18 +49,13 @@ fn policy_sources_agree_and_switch_off_returns_to_plain() {
     }
     assert_eq!(
         score(&inline),
-        score(&file_v2),
+        score(&file_v3),
         "同目录 distilled.toml 与文件加载必须同分"
     );
     assert_ne!(
         score(&inline),
         score(&plain),
         "--no-distilled 必须真的关闭蒸馏（防止参数被静默忽略）"
-    );
-    assert_ne!(
-        score(&file_v1),
-        score(&plain),
-        "v1 JSON 权重必须保持向后兼容并生效"
     );
 }
 
@@ -72,19 +65,26 @@ fn zero_weights_match_plain_trainer() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("distilled_zero");
     std::fs::create_dir_all(&dir).expect("建临时目录");
     let path = dir.join("zero.json");
-    let groups = (0..15)
-        .map(|_| "[0.0, 0.0, 0.0]")
-        .collect::<Vec<_>>()
-        .join(", ");
-    let board = (0..2)
-        .map(|_| "[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]")
-        .collect::<Vec<_>>()
-        .join(", ");
-    std::fs::write(
-        &path,
-        format!("{{\"groups\": [{groups}], \"board\": [{board}]}}"),
-    )
-    .expect("写零权重");
+    let h = matsuri_core::DISTILLED_HIDDEN_DIM;
+    let s = matsuri_core::DISTILLED_STATE_DIM;
+    let c = matsuri_core::DISTILLED_CAND_DIM;
+    let g = matsuri_core::DISTILLED_GROUPS;
+    let w_state = vec![vec![0.0_f32; s]; h];
+    let w_cand = vec![vec![0.0_f32; c]; h];
+    let group_bias = vec![vec![0.0_f32; h]; g];
+    let b1 = vec![0.0_f32; h];
+    let w2 = vec![0.0_f32; h];
+    let payload = serde_json::json!({
+        "version": matsuri_core::DISTILLED_VERSION,
+        "hidden": h,
+        "w_state": w_state,
+        "w_cand": w_cand,
+        "group_bias": group_bias,
+        "b1": b1,
+        "w2": w2,
+        "b2": 0.0
+    });
+    std::fs::write(&path, payload.to_string()).expect("写零权重");
     let path_str = path.to_string_lossy().to_string();
     let zero = game(&["--distilled-policy", path_str.as_str()]);
     let plain = game(&["--search-n", "0", "--no-distilled"]);
@@ -98,7 +98,7 @@ fn zero_weights_match_plain_trainer() {
 
 #[test]
 fn conflicting_flags_are_rejected() {
-    const POLICY: &str = "benchmark/policies/distilled-v1.json";
+    const POLICY: &str = "data/distilled.toml";
     let search_conflict = game(&["--distilled-policy", POLICY, "--search-n", "64"]);
     assert!(!search_conflict.status.success());
     assert!(String::from_utf8_lossy(&search_conflict.stderr).contains("--distilled-policy"));

@@ -146,7 +146,7 @@ impl Env {
                             .with_context(|| {
                                 format!("回退载入蒸馏权重失败: {}", fallback.display())
                             })?;
-                        loaded.distilled = Some(policy);
+                        loaded.distilled = Some(Arc::new(policy));
                     }
                 }
                 if loaded.advice_head.is_none() {
@@ -1331,30 +1331,42 @@ fn summarize_zero_drift(
     })
 }
 
-/// 单条蒸馏采样记录（每非守门普通训练决策点的每个候选一行）
-#[derive(Debug, Clone)]
-struct DistillRow {
-    decision_id: u64,
-    turn: i32,
-    action_group: usize,
-    hand_base_score: f64,
+/// 蒸馏 v3 单候选记录（JSONL 子项）
+#[derive(serde::Serialize)]
+struct DistillCandRecord {
+    group: usize,
+    hand_base: f64,
     search_score: f64,
-    state: [f64; 4],
-    board: [f64; 10],
+    cand: [f32; matsuri_core::DISTILLED_CAND_DIM],
 }
 
-/// 蒸馏数据采样训练员：以 MCTS 驱动自博弈，并在每个非守门普通训练决策点导出 v2 特征与搜索分
+/// 蒸馏 v3 单决策点记录（一行 JSONL）
+#[derive(serde::Serialize)]
+struct DistillDecisionRecord {
+    decision_id: u64,
+    seed: u64,
+    turn: i32,
+    deck_tag: String,
+    state: [f32; matsuri_core::DISTILLED_STATE_DIM],
+    candidates: Vec<DistillCandRecord>,
+}
+
+/// 蒸馏数据采样训练员：以 MCTS 驱动自博弈，并在每个非守门普通训练决策点导出 v3 特征与搜索分
 struct DistillTrainer {
     search: MatsuriSearchTrainer,
     hand: MatsuriTrainer,
+    deck_tag: String,
+    seed: u64,
     next_decision_id: Arc<AtomicU64>,
-    rows: Mutex<Vec<DistillRow>>,
+    records: Mutex<Vec<DistillDecisionRecord>>,
 }
 
 impl DistillTrainer {
     fn new(
         config: MatsuriConfig,
         search_cfg: umasim::search::SearchConfig,
+        deck_tag: String,
+        seed: u64,
         next_decision_id: Arc<AtomicU64>,
     ) -> Result<Self> {
         let mut plain_cfg = config.clone();
@@ -1364,13 +1376,15 @@ impl DistillTrainer {
         Ok(Self {
             search,
             hand,
+            deck_tag,
+            seed,
             next_decision_id,
-            rows: Mutex::new(Vec::new()),
+            records: Mutex::new(Vec::new()),
         })
     }
 
-    fn take_rows(&self) -> Vec<DistillRow> {
-        self.rows
+    fn take_records(&self) -> Vec<DistillDecisionRecord> {
+        self.records
             .lock()
             .map(|mut rows| std::mem::take(&mut *rows))
             .unwrap_or_default()
@@ -1387,35 +1401,41 @@ impl Trainer<MatsuriGame> for DistillTrainer {
         let is_ordinary = self.hand.is_ordinary_decision(game, actions);
         let chosen = self.search.select_action(game, actions, rng)?;
         if is_ordinary && let Some(summary) = self.search.last_search() {
-            let decision_id = self.next_decision_id.fetch_add(1, Ordering::Relaxed);
-            let mut batch = Vec::with_capacity(summary.candidates.len());
-            for cand in &summary.candidates {
-                let Some(action) = actions.get(cand.index) else {
-                    continue;
-                };
-                if !cand.score.is_finite() {
+            let feats = self.hand.extract_v3_features(game, actions)?;
+            let mut candidates = Vec::with_capacity(feats.len);
+            for item in feats.as_slice() {
+                if !item.hand_base_score.is_finite() {
                     continue;
                 }
-                let Some(feat) = self.hand.extract_v2_features(game, action)? else {
+                let Some(sc) = summary
+                    .candidates
+                    .iter()
+                    .find(|cand| cand.index == item.action_index)
+                else {
                     continue;
                 };
-                if !feat.hand_base_score.is_finite() {
+                if !sc.score.is_finite() {
                     continue;
                 }
-                batch.push(DistillRow {
-                    decision_id,
-                    turn: game.turn(),
-                    action_group: feat.action_group,
-                    hand_base_score: feat.hand_base_score,
-                    search_score: cand.score,
-                    state: feat.state,
-                    board: feat.board,
+                candidates.push(DistillCandRecord {
+                    group: item.action_group,
+                    hand_base: item.hand_base_score,
+                    search_score: sc.score,
+                    cand: item.cand,
                 });
             }
-            if batch.len() >= 2
-                && let Ok(mut rows) = self.rows.lock()
+            if candidates.len() >= 2
+                && let Ok(mut records) = self.records.lock()
             {
-                rows.extend(batch);
+                let decision_id = self.next_decision_id.fetch_add(1, Ordering::Relaxed);
+                records.push(DistillDecisionRecord {
+                    decision_id,
+                    seed: self.seed,
+                    turn: game.turn(),
+                    deck_tag: self.deck_tag.clone(),
+                    state: feats.state,
+                    candidates,
+                });
             }
         }
         Ok(chosen)
@@ -1441,7 +1461,7 @@ impl Trainer<MatsuriGame> for DistillTrainer {
     }
 }
 
-/// `bench distill`：多卡组 MCTS 自博弈采样无量纲 v2 特征与搜索评分，供 `scripts/fit_distilled.py` 拟合
+/// `bench distill`：多卡组 MCTS 自博弈采样无量纲 v3 特征与搜索评分（JSONL），供 `scripts/fit_distilled.py` 拟合
 fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
     let games = parse_usize(args, "--games", 20)?;
     let seed0 = parse_usize(args, "--seed", 30_400_000)? as u64;
@@ -1481,21 +1501,15 @@ fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
         None => Box::new(BufWriter::new(io::stdout().lock())),
     };
 
-    writeln!(
-        out,
-        "decision_id,seed,turn,deck_tag,action_group,hand_base_score,search_score,s0,s1,s2,s3,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9"
-    )?;
-    out.flush()?;
-
     let started = Instant::now();
     let next_decision_id = Arc::new(AtomicU64::new(1));
     let mut completed_games = 0usize;
-    let mut total_rows = 0usize;
+    let mut total_decisions = 0usize;
 
     for index in 0..games {
         if time_limit_secs > 0 && started.elapsed().as_secs_f64() >= time_limit_secs as f64 {
             eprintln!(
-                "# distill soft_cutoff: {deck_tag} completed {completed_games} games ({total_rows} rows) in {:.1}s",
+                "# distill soft_cutoff: {deck_tag} completed {completed_games} games ({total_decisions} decisions) in {:.1}s",
                 started.elapsed().as_secs_f64()
             );
             break;
@@ -1504,44 +1518,23 @@ fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
         let trainer = DistillTrainer::new(
             config.clone(),
             env.engine.search.clone().with_search_n(search_n),
+            deck_tag.clone(),
+            seed,
             Arc::clone(&next_decision_id),
         )?;
         let _ = play(env, &config, seed, &trainer)?;
-        let rows = trainer.take_rows();
-        for r in &rows {
-            writeln!(
-                out,
-                "{},{},{},{},{},{:.4},{:.4},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
-                r.decision_id,
-                seed,
-                r.turn,
-                deck_tag,
-                r.action_group,
-                r.hand_base_score,
-                r.search_score,
-                r.state[0],
-                r.state[1],
-                r.state[2],
-                r.state[3],
-                r.board[0],
-                r.board[1],
-                r.board[2],
-                r.board[3],
-                r.board[4],
-                r.board[5],
-                r.board[6],
-                r.board[7],
-                r.board[8],
-                r.board[9],
-            )?;
+        let records = trainer.take_records();
+        for rec in &records {
+            serde_json::to_writer(&mut out, rec)?;
+            writeln!(out)?;
         }
         out.flush()?;
-        total_rows += rows.len();
+        total_decisions += records.len();
         completed_games += 1;
     }
 
     eprintln!(
-        "# distill done: deck_tag={deck_tag} games={completed_games} rows={total_rows} elapsed={:.1}s",
+        "# distill done: deck_tag={deck_tag} games={completed_games} decisions={total_decisions} elapsed={:.1}s",
         started.elapsed().as_secs_f64()
     );
     Ok(())

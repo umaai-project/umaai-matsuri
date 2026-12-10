@@ -15,6 +15,7 @@ pub mod config;
 pub mod darc;
 pub mod data;
 pub mod deck_config;
+pub mod distilled_head;
 pub mod game;
 pub mod luck;
 pub mod search;
@@ -23,10 +24,14 @@ pub mod trainer;
 mod value;
 
 pub use advice_head::{ADVICE_FEAT_DIM, ADVICE_HEAD_FILE, AdviceHead};
-pub use config::{DistilledPolicy, MatsuriConfig, Qie, SearchSchemeKind};
+pub use config::{MatsuriConfig, Qie, SearchSchemeKind};
 pub use darc::{DarcConfig, DarcTrace, Gate as DarcGate};
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};
+pub use distilled_head::{
+    DISTILLED_CAND_DIM, DISTILLED_FILE, DISTILLED_GROUPS, DISTILLED_HIDDEN_DIM,
+    DISTILLED_STATE_DIM, DISTILLED_VERSION, DistilledPolicy,
+};
 pub use game::{
     ActLedger, Action, AdviceLedger, BoardView, CampState, CampView, CheckPointNeed,
     DISPLAY_HALF_FROM_STATUS, DeckError, DeckReport, DeckWarning, EVENT_LOG_CAPACITY, EventRecord,
@@ -44,7 +49,10 @@ pub use search::{
     ExternalLuck, LeafEvaluator, MatsuriSearchTrainer, RolloutHealth, ScoreLeaf, SearchCandidate,
     SearchSummary,
 };
-pub use trainer::{ActionExplanation, DistillCandidateFeatures, MatsuriTrainer};
+pub use trainer::{
+    ActionExplanation, DISTILL_MAX_CANDIDATES, DistillCandidateFeatures, DistillDecisionFeatures,
+    MatsuriTrainer,
+};
 
 /// 诊断日志宏（引擎 `umaai_core::diag!` 的统一入口）
 ///
