@@ -64,10 +64,14 @@ impl Env {
             .context("crate 目录上溯两级即仓根")?
             .to_path_buf();
         let data_root = root.join(DATA_ROOT);
-        Data::init(&data_root).context("引擎静态数据初始化失败")?;
+        let static_data = Data::init(&data_root).context("引擎静态数据初始化失败")?;
         let engine =
             umaai::Config::load_with_overlay_file(&data_root, ".").context("载入引擎配置失败")?;
-        let data = Arc::new(MatsuriData::load(&data_root).context("载入剧本数据失败")?);
+        let data = Arc::new(
+            MatsuriData::load(&data_root)
+                .context("载入剧本数据失败")?
+                .with_card_skills(static_data),
+        );
         let mut config =
             MatsuriConfig::load_with_overlay_file(&data_root, ".").context("载入剧本配置失败")?;
         let comp = matsuri_core::deck_comp(&engine.sim.cards).context("卡组构成解析失败")?;
@@ -357,11 +361,7 @@ fn play_env(
     let mut game = build_game_with_aptitude(engine, &env.config, env.data.clone())?;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
-    game.run_stage(&*trainer, &mut rng)?;
-    while game.next() {
-        game.run_stage(&*trainer, &mut rng)?;
-    }
-    game.on_simulation_end(&*trainer, &mut rng)?;
+    game.run_full_game(&*trainer, &mut rng)?;
     Ok(Outcome {
         score: game.uma().calc_score()?,
         pt: game.uma().total_pt()?,

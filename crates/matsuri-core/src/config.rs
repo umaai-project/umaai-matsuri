@@ -16,10 +16,10 @@ use serde::Deserialize;
 use umaai::config::{OverlayConfig, parse_with_overlay};
 
 use crate::advice_head::{ADVICE_HEAD_FILE, AdviceHead};
-use crate::darc::DarcConfig;
 use crate::deck_config::{DeckParams, DeckTable};
 pub use crate::distilled_head::{DISTILLED_FILE, DistilledPolicy};
 use crate::luck::P90Config;
+use crate::risk_config::DarcConfig;
 
 /// 剧本配置文件名（放在宿主注入的剧本配置根下）
 pub const MATSURI_CONFIG_FILE: &str = "matsuri_config.toml";
@@ -90,7 +90,7 @@ pub struct SearchScopeConfig {
     pub train: bool,
     /// 教诲分配是否走搜索（120 候选先按手写分剪枝）
     pub advice: bool,
-    /// `Race` 方案下对 120 候选教诲窗口启用两段低初始样本全量粗筛（`n_init=16 → Top-24 → Race`；默认开启）
+    /// `Race` 方案下对 120 候选教诲窗口启用两阶段引擎粗筛（`n=16` 全扫 → Top-24 → 引擎 Race；默认开启）
     pub advice_full_race: bool,
     /// T23/T47 融合窗口是否启用离线动态转成搜索（默认关闭，保持静态 `DeckParams.fusion`）
     pub dynamic_fusion: bool,
@@ -321,7 +321,7 @@ impl MatsuriConfig {
         self.decks.validate()?;
         self.deck.validate()?;
         self.p90
-            .validate()
+            .validate(crate::MAX_TURN)
             .map_err(|msg| anyhow::anyhow!("p90 配置非法: {msg}"))?;
         self.search
             .darc

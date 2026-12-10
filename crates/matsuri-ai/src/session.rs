@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matsuri_core::game::advice::advice_display_name;
-use matsuri_core::game::race_table::{enabled_combinations, merge_race_grades};
 use matsuri_core::game::restore::RestoreInput;
 use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker};
 use matsuri_core::{
@@ -34,6 +33,7 @@ use matsuri_core::{
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use umaai::{BaseParams, FrameOutcome};
+use umaai_core::race_grades::{enabled_combinations, merge_by_aptitude};
 use umaai_core::{Array5, Array6, Data};
 use umasim::game::{Game, SupportCard, Trainer};
 use umasim::search::SearchConfig;
@@ -223,7 +223,7 @@ impl OnlineSession {
             .map_or(0, |card| card.data.chara_id);
         let kind = trainer;
         let trainer = TrainerChoice::build(kind, &matsuri_cfg, &cfg.search)?;
-        let luck_tracker = LuckTracker::new(matsuri_cfg.p90.clone())
+        let luck_tracker = LuckTracker::new(matsuri_cfg.p90.clone(), matsuri_core::MAX_TURN)
             .map_err(|msg| anyhow!("初始化 LuckTracker 失败: {msg}"))?;
         Ok(Self {
             data,
@@ -817,7 +817,7 @@ impl OnlineSession {
             frame.proper_distance[3],
         ];
         let min_aptitude = self.config.deck.trainer.min_race_aptitude;
-        let merged = merge_race_grades(&self.race_tables, ground, distance, min_aptitude);
+        let merged = merge_by_aptitude(&self.race_tables, ground, distance, min_aptitude);
         game.set_race_grades(merged.clone())?;
         if let Some(previous) = self.last_race_grades.as_deref()
             && previous != merged.as_slice()
@@ -1043,11 +1043,9 @@ fn has_decision_surface(frame: &ParsedFrame) -> bool {
             .any(|row| row.total().iter().any(|value| *value != 0))
 }
 
-/// 确保静态数据已初始化（宿主忘记 `Data::init` 时给出可读报错）
-pub fn ensure_data(data_root: impl AsRef<std::path::Path>) -> Result<()> {
-    Data::init(data_root)
-        .map(|_| ())
-        .context("引擎静态数据初始化失败")
+/// 初始化并返回指定数据根的静态数据；同一数据根复用已加载实例。
+pub fn ensure_data(data_root: impl AsRef<std::path::Path>) -> Result<&'static Data> {
+    Data::init(data_root).context("引擎静态数据初始化失败")
 }
 
 #[cfg(test)]
@@ -1059,10 +1057,14 @@ mod tests {
     /// 会话装配（数据根 = 仓内 `data/`，手写档）
     fn session() -> OnlineSession {
         let root = data_dir();
-        ensure_data(&root).expect("引擎静态数据");
+        let static_data = ensure_data(&root).expect("引擎静态数据");
         let cfg = umaai::Config::load_with_overlay_file(&root, ".").expect("引擎配置");
         let matsuri_cfg = MatsuriConfig::load_with_overlay_file(&root, ".").expect("剧本配置");
-        let data = Arc::new(MatsuriData::load(&root).expect("剧本数据"));
+        let data = Arc::new(
+            MatsuriData::load(&root)
+                .expect("剧本数据")
+                .with_card_skills(static_data),
+        );
         OnlineSession::new(&cfg, data, matsuri_cfg, TrainerKind::Hand, false).expect("装配会话")
     }
 
@@ -1149,9 +1151,13 @@ mod tests {
     #[test]
     fn luck_p90_resets_on_rollback_and_bridges_forced_turns() {
         let data_root = data_dir();
-        ensure_data(&data_root).expect("静态数据");
+        let static_data = ensure_data(&data_root).expect("静态数据");
         let engine_cfg = umaai::Config::load_with_overlay_file(&data_root, ".").expect("engine");
-        let data = Arc::new(MatsuriData::load(&data_root).expect("data"));
+        let data = Arc::new(
+            MatsuriData::load(&data_root)
+                .expect("data")
+                .with_card_skills(static_data),
+        );
         let config = MatsuriConfig::load_with_overlay_file(&data_root, ".").expect("config");
         let mut session = OnlineSession::new(&engine_cfg, data, config, TrainerKind::Hand, false)
             .expect("session");
@@ -1263,9 +1269,13 @@ mod tests {
     #[test]
     fn online_session_injects_authoritative_luck_into_darc() {
         let data_root = data_dir();
-        ensure_data(&data_root).expect("静态数据");
+        let static_data = ensure_data(&data_root).expect("静态数据");
         let engine_cfg = umaai::Config::load_with_overlay_file(&data_root, ".").expect("engine");
-        let data = Arc::new(MatsuriData::load(&data_root).expect("data"));
+        let data = Arc::new(
+            MatsuriData::load(&data_root)
+                .expect("data")
+                .with_card_skills(static_data),
+        );
         let mut config = MatsuriConfig::load_with_overlay_file(&data_root, ".").expect("config");
         config.search.search_n = 4;
         config.search.darc.enabled = true;
@@ -1408,9 +1418,13 @@ mod tests {
     #[test]
     fn same_turn_advice_refreshes_pending_decision_without_double_observing() {
         let data_root = data_dir();
-        ensure_data(&data_root).expect("静态数据");
+        let static_data = ensure_data(&data_root).expect("静态数据");
         let engine_cfg = umaai::Config::load_with_overlay_file(&data_root, ".").expect("engine");
-        let data = Arc::new(MatsuriData::load(&data_root).expect("data"));
+        let data = Arc::new(
+            MatsuriData::load(&data_root)
+                .expect("data")
+                .with_card_skills(static_data),
+        );
         let config = MatsuriConfig::load_with_overlay_file(&data_root, ".").expect("config");
         let mut session = OnlineSession::new(&engine_cfg, data, config, TrainerKind::Hand, false)
             .expect("session");

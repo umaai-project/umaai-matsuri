@@ -20,7 +20,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 ## 2. 核心数据流
 
 - **离线模拟**：`data/`（`MatsuriData` + `MatsuriConfig`）→ `MatsuriGame`（`Stage` 阶段机驱动）→ `MatsuriView` 只读快照 → `Trainer` / `MatsuriSearchTrainer` 决策 → `matsuri-sim`（基线跑局裁判）/ `matsuri-cli`（终端运行与 `manual` 核对面板）/ `matsuri-tools`（测卡、扫参、复盘、性能测量）。
-- **在线决策**：小黑板帧文件（`urafile.rs` / `frame.rs`）→ `game/restore.rs` 局面还原 → `session.rs` / `online.rs` 决策循环 → `MatsuriSearchTrainer` → `output.rs` / `matsuri-cli::panel` 输出建议。
+- **在线决策**：小黑板帧来源（引擎 `protocol::channel::{FrameSource, ReplaySource}`，本仓 `urafile.rs` 只钉环境变量名 / `frame.rs`）→ `game/restore.rs` 局面还原 → `session.rs` / `online.rs` 决策循环 → `MatsuriSearchTrainer` → `output.rs` / `matsuri-cli::panel` 输出建议。
 
 ## 3. 各 Crate 与关键落点
 
@@ -38,7 +38,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
   - `advice_head.rs`：纯栈 769 参教诲宏观排序头（`30→24→1` ReLU MLP，无环叶模块，支持按演目预计算偏置、0 堆分配，载入 `advice_head.toml`）。
   - `distilled_head.rs`：纯栈 1,009 参 v3 动作残差头（`State 12 + Cand 13 + group_bias[15][24] → ReLU(24) → clamp(±1500)`，无环叶模块，预计算状态隐藏层 + 无分支 SIMD 累加、0 堆分配，载入 `distilled.toml`）。
   - `trainer.rs`：手写训练员（守门链、打分表、教诲分配/融合基线与 rollout 基策）。
-  - `search.rs`：FlatSearch 搜索训练员 `MatsuriSearchTrainer`（训练/教诲/动态融合/事件搜索与叶估）。
+  - `search.rs`：FlatSearch 搜索训练员 `MatsuriSearchTrainer`（训练/教诲/动态融合/事件搜索与叶估）。Race 的首轮采样与续跑均在引擎；剧本在首轮归约后提供固定风险上下文，并负责候选（含全 120 教诲两阶段调引擎粗筛）、结果解释与运气结算。
   - `value.rs`：训练员估值层（官方评分边际、`pt_favor` 与动作/事件折算；私有模块）。
 
 ### `crates/matsuri-sim`（离线模拟 lib）
@@ -47,7 +47,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 
 ### `crates/matsuri-ai`（在线决策 lib）
 
-- `urafile.rs` / `frame.rs`：小黑板帧文件监听与帧段解析。
+- `urafile.rs` / `frame.rs`：帧来源别名（真机监听 / 离线回放本体在引擎 `umaai::protocol`）与帧段解析。
 - `session.rs` / `online.rs`：在线会话状态同步与决策循环。
 - `output.rs` / `final_score.rs`：决策结果导出与终局评分汇总。
 
@@ -78,7 +78,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 | 引擎契约接缝（`Game` / `FlatSearchGame`） | `matsuri-core/src/game/traits.rs` |
 | 搜索逻辑、打分与叶节点估值 | `matsuri-core/src/{trainer.rs, search.rs, value.rs}` |
 | 在线帧解析与局面还原偏差 | `matsuri-ai/src/{frame.rs, session.rs}`、`matsuri-core/src/game/restore.rs` |
-| 自选赛可选赛程 / 比赛等级表 / 适性过滤 | `matsuri-core/src/game/{race_table.rs, mod.rs}`、`matsuri-core/src/deck_config.rs`、`matsuri-ai/src/{frame.rs, session.rs}` |
+| 自选赛可选赛程 / 比赛等级表 / 适性过滤 | `matsuri-core/src/game/mod.rs`、`matsuri-core/src/deck_config.rs`、`matsuri-ai/src/{frame.rs, session.rs}`、引擎 `umaai-core/src/race_grades.rs` |
 | 手动核对面板或终端输出格式 | `matsuri-cli/src/{manual.rs, panel.rs, explain.rs}` |
 
 ## 5. 架构硬约束
@@ -86,7 +86,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 - **契约 trait impl 不可拆文件**：同一个 trait（如 `Game`）的 `impl` 必须整体落在同一文件（`traits.rs`）。
 - **`Deref` 底座不得与契约同名**：`BaseGame` 的公开方法不得与 `Game` 契约方法同名。
 - **可见性分级**：crate 内跨模块调用标 `pub(crate)`；跨 crate 消费面标 `pub`。
-- **数据与配置注入**：lib 侧不写死路径（`MatsuriData::load` / `MatsuriConfig::load*` / `Data::init` 的根由调用方注入）；bin 数据根为代码级常量（`matsuri-cli/src/main.rs` 的 `DATA_ROOT`），工作目录存在同名 `ai_config.toml` / `matsuri_config.toml` 时覆盖合并；未知键严格报错。
+- **数据与配置注入**：lib 侧不写死路径（`MatsuriData::load` / `MatsuriConfig::load*` / `Data::init` 的根由调用方注入）；bin 数据根为代码级常量（`matsuri-cli/src/main.rs` 的 `DATA_ROOT`），工作目录存在同名 `ai_config.toml` / `matsuri_config.toml` 时覆盖合并；未知键严格报错。 目录宿主将已加载的引擎卡表经 `MatsuriData::with_card_skills` 注入；单独加载或解析剧本资产时使用全局灵感上限。
 - **`StageId` 显式赋号**：对外投影枚举值只增不改，修改已有编号会导致旧种子失效。
 - **呈现与决策分离**：`MatsuriView` 为纯只读值快照，不混入呈现文本或候选动作预览；`manual.rs` / 前端只消费 `MatsuriView` 与静态表。
 - **诊断埋点统一走 `diag!`**：机制与训练员状态变化统一使用 `crate::diag!`（target = `diagnostic`；预览与搜索 rollout 静默），不以 `log::info!` 直打业务状态。

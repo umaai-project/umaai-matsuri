@@ -11,7 +11,8 @@ use umaai_core::gamedata::{ActionValue, EventData};
 use umaai_core::{Array6, AttributeArray, Ill};
 use umasim::game::{
     CardTrainingEffect, Game, Person, PersonType, StageId, SupportCard, Trainer,
-    TrainingBasicTable, TrainingValueSource, Uma,
+    TrainingBasicTable, TrainingValueSource, Uma, base_training_failure_rate,
+    training_value_from_row,
 };
 use umasim::search::FlatSearchGame;
 
@@ -206,7 +207,7 @@ impl Game for MatsuriGame {
     fn apply_event(&mut self, event: &EventData, choice: usize, rng: &mut impl Rng) -> Result<()> {
         let before = self.key_state();
         // ① 引擎底座负责通用数值结算（含友人卡事件加成、ExtraStatus）
-        let mut result = self.base.apply_event(event, choice, rng);
+        let mut result = self.base.apply_base_event(event, choice, rng);
         // ② 幸运体质（`lucky_count` = 挡生病次数）：剧本侧是 add/remove_flags 的唯一结算点，
         //    在 `update_flags` 前拦截。不变量：`bad_trainer` 与 `Ill::BAD_TRAINER` 同置同清 →
         //    一起拦；**变胖（`Ill::FAT`）也是生病**，全部生病位一起挡（剧本口径）。
@@ -225,7 +226,7 @@ impl Game for MatsuriGame {
             );
         }
         if let Some(result) = &result {
-            // ③ 引擎 `BaseEvent::apply_event` 不结算 add/remove_flags，剧本侧补齐（变胖等状态）
+            // ③ 引擎 `BaseEvent::apply_base_event` 不结算 add/remove_flags，剧本侧补齐（变胖等状态）
             self.base.uma.update_flags(result);
             if umaai_core::diag::enabled() {
                 let add_flags = result
@@ -942,32 +943,14 @@ impl MatsuriGame {
         } else {
             self.train_level(train).clamp(1, rows.len()) - 1
         };
-        let basic_value = &rows[train_level];
-        let uma = self.uma();
-        let basic_motivation = ((uma.motivation - 3) * 10) as f32;
-        let m_youqing = 1.0 + 0.01 * buffs.youqing;
-        let m_ganjing = 1.0 + 0.01 * basic_motivation * (1.0 + 0.01 * buffs.ganjing as f32);
-        let m_xunlian = 1.0 + 0.01 * buffs.xunlian as f32;
-        let m_person = 1.0 + 0.05 * person_count as f32;
-        let sbm = &self.status_bonus_mult;
-
-        let mut ret = ActionValue::default();
-        for i in 0..6 {
-            let basic = basic_value[i];
-            if basic > 0 {
-                let base_val = (basic + buffs.bonus[i]) as f32;
-                let real_value = base_val * m_youqing * m_ganjing * m_xunlian * m_person * sbm[i];
-                ret.status_pt[i] = real_value.floor() as i32;
-            }
-        }
-        ret.vital = basic_value[6];
-        if train == 4 && buffs.youqing > 0.0 {
-            ret.vital += buffs.wiz_vital_bonus;
-        }
-        if ret.vital < 0 {
-            ret.vital = (ret.vital as f32 * (1.0 - 0.01 * buffs.vital_cost_drop)) as i32;
-        }
-        Ok(ret)
+        Ok(training_value_from_row(
+            &rows[train_level],
+            buffs,
+            train,
+            self.uma().motivation,
+            person_count,
+            &self.status_bonus_mult,
+        ))
     }
 
     pub(crate) fn calc_training_value_inner(
@@ -1028,12 +1011,7 @@ impl MatsuriGame {
         } else {
             0.0
         };
-        let base = if vital < x0 {
-            (100.0 - vital) * (x0 - vital) / 40.0
-        } else {
-            0.0
-        }
-        .clamp(0.0, 99.0);
+        let base = base_training_failure_rate(vital, x0);
         let scenario_drop = self.scenario_fail_rate_drop_with(advice);
         let f = if scenario_drop >= 100 {
             0.0
@@ -1093,41 +1071,12 @@ impl MatsuriGame {
         advice: &ParticipantAdvice,
     ) -> Result<f32> {
         let data = umaai_core::Data::get()?;
-        let thresholds = &data.consts.training_vital_threshold;
-        let row = thresholds.get(train).ok_or_else(|| {
-            anyhow!(
-                "训练类型错误: {train}（阈值表内训练数 {}）",
-                thresholds.len()
-            )
-        })?;
-        if row.is_empty() {
-            return Err(anyhow!("训练 {train} 的失败率阈值表为空"));
-        }
-        let level = self.train_level(train).clamp(1, row.len()) - 1;
-        let x0 = row[level];
-        let vital = self.uma().vital as f32;
-        let bias = if self.uma().flags.good_trainer {
-            -2.0
-        } else if self.uma().flags.bad_trainer {
-            2.0
-        } else {
-            0.0
-        };
-        let base = if vital < x0 {
-            (100.0 - vital) * (x0 - vital) / 40.0
-        } else {
-            0.0
-        }
-        .clamp(0.0, 99.0);
-        let scenario_drop = self.scenario_fail_rate_drop_with(advice);
-        let card_factor = (100.0 - buffs.fail_rate_drop) / 100.0;
-        let scenario_factor = (100.0 - scenario_drop as f32) / 100.0;
-        let f = if scenario_drop >= 100 {
-            0.0
-        } else {
-            base * card_factor * scenario_factor + bias
-        };
-        Ok(f.clamp(0.0, 100.0))
+        self.calc_training_failure_rate_with_thresholds(
+            buffs,
+            train,
+            advice,
+            &data.consts.training_vital_threshold,
+        )
     }
 }
 

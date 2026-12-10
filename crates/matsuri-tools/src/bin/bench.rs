@@ -6,7 +6,10 @@
 //! - bench luck --games 20 --seed 73200 --search-n 2048 [--assert-darc-deadzone] [--gate]
 //!   MCTS 自博弈逐决策 expected_score，输出零漂移与 D-ARC 死区门禁
 //! - bench micro --turn 32 --iters 2000            决策链分段 ns/op（含教诲分配热链）
-//! - bench root --turn 32 --search-n 512 --repeat 3 固定根搜索耗时 + 探针计数
+//! - bench root --turn 32 --search-n 512 --repeat 3 固定根 FlatSearch 耗时 + 探针计数
+//! - bench root --production --surface train|advice|event|all --turn 32 [--through-turn 40]
+//!   固定根调用生产训练员；可用 `--scheme race`、`--darc` / `--no-darc`，每次调用独立复现
+//!   可选 `--luck-z <z> [--luck-sigma-rem <s>]` 注入权威运气，用于覆盖正 λ 分支
 //! - bench stages --turn 32                        单次 rollout 按阶段机拆分
 //! - bench parts --turn 32 --iters 2000            Distribute / 事件管线单点 ns/op
 //! - bench flat --turn 32 --rollouts 2048 --threads 24  平铺线程池 rollout（并行上限对照）
@@ -36,12 +39,12 @@ use anyhow::{Context, Result, bail};
 use matsuri_core::game::Action;
 use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckTracker, P90Config, QuitStatus};
 use matsuri_core::{
-    MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer, Qie,
-    SearchSchemeKind, build_game_with_aptitude,
+    ExternalLuck, MatsuriConfig, MatsuriData, MatsuriGame, MatsuriSearchTrainer, MatsuriTrainer,
+    Qie, SearchSchemeKind, build_game_with_aptitude,
 };
 use matsuri_sim::baseline::judge;
-use rand::SeedableRng;
 use rand::rngs::StdRng;
+use rand::{RngCore, SeedableRng};
 use umaai_core::gamedata::{EventChoice, EventData};
 use umaai_core::{Data, Ill};
 use umasim::game::{Game, Trainer};
@@ -118,7 +121,7 @@ impl Env {
             .context("crate 目录上溯两级即仓根")?
             .to_path_buf();
         let data_root = root.join(DATA_ROOT);
-        Data::init(&data_root).context("引擎静态数据初始化失败")?;
+        let static_data = Data::init(&data_root).context("引擎静态数据初始化失败")?;
         let mut engine =
             umaai::Config::load_with_overlay_file(&data_root, ".").context("载入引擎配置失败")?;
         if let Some(raw_cards) = parse_arg(args, "--cards") {
@@ -134,7 +137,11 @@ impl Env {
             anyhow::ensure!(!parsed.is_empty(), "--cards 不能为空");
             engine.sim.cards = parsed;
         }
-        let data = Arc::new(MatsuriData::load(&data_root).context("载入剧本数据失败")?);
+        let data = Arc::new(
+            MatsuriData::load(&data_root)
+                .context("载入剧本数据失败")?
+                .with_card_skills(static_data),
+        );
         let config = match parse_arg(args, "--matsuri-config") {
             Some(path) => {
                 let mut loaded = MatsuriConfig::load(&path, None)
@@ -201,11 +208,7 @@ fn play_with_engine(
     game.record_events = false;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
-    game.run_stage(trainer, &mut rng)?;
-    while game.next() {
-        game.run_stage(trainer, &mut rng)?;
-    }
-    game.on_simulation_end(trainer, &mut rng)?;
+    game.run_full_game(trainer, &mut rng)?;
     Ok(Outcome {
         score: game.uma().calc_score()?,
         pt: game.uma().total_pt()?,
@@ -463,6 +466,26 @@ fn parse_u64_opt(args: &[String], name: &str) -> Result<Option<u64>> {
             raw.parse().with_context(|| format!("{name} 非法: {raw}"))?,
         )),
         None => Ok(None),
+    }
+}
+
+/// 解析探针可选的权威运气注入：给出 --luck-z 才注入，--luck-sigma-rem 跟随
+fn parse_external_luck(args: &[String]) -> Result<Option<(f64, Option<f64>)>> {
+    let z = parse_f64_opt(args, "--luck-z")?;
+    let sigma_rem = parse_f64_opt(args, "--luck-sigma-rem")?;
+    match (z, sigma_rem) {
+        (None, None) => Ok(None),
+        (None, Some(_)) => bail!("--luck-sigma-rem 需要与 --luck-z 同时给出"),
+        (Some(z), sigma_rem) => {
+            anyhow::ensure!(z.is_finite(), "--luck-z 必须是有限数（当前 {z}）");
+            if let Some(sigma_rem) = sigma_rem {
+                anyhow::ensure!(
+                    sigma_rem.is_finite() && sigma_rem > 0.0,
+                    "--luck-sigma-rem 必须是正有限数（当前 {sigma_rem}）"
+                );
+            }
+            Ok(Some((z, sigma_rem)))
+        }
     }
 }
 
@@ -867,9 +890,9 @@ fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
         bail!("--scheme 缺少值（应为 ucb / sh / race）");
     }
     if args.iter().any(|arg| arg == "--darc") {
-        config.search.darc.enabled = true;
+        config.search.darc = matsuri_core::DarcConfig::default();
     } else if args.iter().any(|arg| arg == "--no-darc") {
-        config.search.darc.enabled = false;
+        config.search.darc = matsuri_core::DarcConfig::OFF;
     }
     if args.iter().any(|arg| arg == "--advice-full-race") {
         config.search.advice_full_race = true;
@@ -919,11 +942,7 @@ fn play_from_template(
     let mut game = template.clone();
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
-    game.run_stage(trainer, &mut rng)?;
-    while game.next() {
-        game.run_stage(trainer, &mut rng)?;
-    }
-    game.on_simulation_end(trainer, &mut rng)?;
+    game.run_full_game(trainer, &mut rng)?;
     Ok(Outcome {
         score: game.uma().calc_score()?,
         pt: game.uma().total_pt()?,
@@ -1046,7 +1065,7 @@ struct LuckTrainer {
 
 impl LuckTrainer {
     fn new(inner: MatsuriSearchTrainer, p90: P90Config) -> Result<Self> {
-        let tracker = LuckTracker::new(p90)
+        let tracker = LuckTracker::new(p90, matsuri_core::MAX_TURN)
             .map_err(|msg| anyhow::anyhow!("初始化 LuckTracker 失败: {msg}"))?;
         Ok(Self {
             inner,
@@ -1244,28 +1263,6 @@ fn ols_slope(rows: &[LuckRow]) -> Option<f64> {
     (sxx > 0.0).then_some(sxy / sxx)
 }
 
-/// 双侧 95% Student-t 临界值近似（用于独立逐局零漂移 95% CI）
-fn t_crit_95(df: usize) -> f64 {
-    match df {
-        0 => 1.96,
-        1 => 12.706,
-        2 => 4.303,
-        3 => 3.182,
-        4 => 2.776,
-        5 => 2.571,
-        6 => 2.447,
-        7 => 2.365,
-        8 => 2.306,
-        9 => 2.262,
-        10 => 2.228,
-        11..=15 => 2.131,
-        16..=20 => 2.086,
-        21..=30 => 2.042,
-        31..=60 => 2.000,
-        _ => 1.96,
-    }
-}
-
 /// 独立逐局零漂移门禁统计：基于每局独立 `final_L` 与 `final_L / span`（避免自相关累积和 OLS 低估 SE）
 struct ZeroDriftSummary {
     games: usize,
@@ -1297,7 +1294,14 @@ fn summarize_zero_drift(
     };
     let slope_mean = umaai_core::stats::mean(game_slopes);
     let slope_se = umaai_core::stats::stdev(game_slopes) / (game_slopes.len() as f64).sqrt();
-    let slope_ci95 = t_crit_95(game_slopes.len() - 1) * slope_se;
+    // 双侧 95% Student-t：自由度按局数−1；单局无法估计斜率方差，退化为正态极限（仅展示）
+    let slope_df = game_slopes.len().saturating_sub(1);
+    let slope_t = if slope_df == 0 {
+        1.96
+    } else {
+        umaai_core::stats::t_quantile(0.975, slope_df as u32)
+    };
+    let slope_ci95 = slope_t * slope_se;
     let mut max_abs_mean = 0.0f64;
     let mut max_abs_z = 0.0f64;
     let mut worst_turn = 0i32;
@@ -2414,11 +2418,7 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
         let mut game = env.build(&config)?;
         game.set_rule_master(seed);
         let mut rng = StdRng::seed_from_u64(seed);
-        game.run_stage(&trainer, &mut rng)?;
-        while game.next() {
-            game.run_stage(&trainer, &mut rng)?;
-        }
-        game.on_simulation_end(&trainer, &mut rng)?;
+        game.run_full_game(&trainer, &mut rng)?;
         let rows = trainer.rows();
         let train_rows: Vec<LuckRow> = rows
             .iter()
@@ -2931,7 +2931,32 @@ impl Trainer<MatsuriGame> for AllocCountTrainer {
     }
 }
 
-/// 阶段机编号 → 名称（`StageId` 显式赋号见 stage.rs）
+/// 单次 rollout 的分段成本：耗时 / 分配次数 / 申请字节
+#[derive(Clone, Copy, Default)]
+struct StageCost {
+    us: f64,
+    allocs: u64,
+    bytes: u64,
+}
+
+impl StageCost {
+    fn since(before: (u64, u64), started: Instant) -> Self {
+        Self {
+            us: started.elapsed().as_secs_f64() * 1e6,
+            allocs: ALLOC_COUNT.load(Ordering::Relaxed) - before.0,
+            bytes: ALLOC_BYTES.load(Ordering::Relaxed) - before.1,
+        }
+    }
+}
+
+/// 分配计数快照（配合 StageCost 取差）
+fn alloc_marks() -> (u64, u64) {
+    (
+        ALLOC_COUNT.load(Ordering::Relaxed),
+        ALLOC_BYTES.load(Ordering::Relaxed),
+    )
+}
+
 /// 单次 rollout 的分配计数：bench allocs --turn 32
 fn cmd_allocs(env: &Env, args: &[String]) -> Result<()> {
     let turn = parse_i32(args, "--turn", 32)?;
@@ -2950,11 +2975,28 @@ fn cmd_allocs(env: &Env, args: &[String]) -> Result<()> {
         event_n: AtomicU64::new(0),
     };
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut sim = game.fork_for_rollout(seed);
-    sim.apply_root_action(action, &mut rng)?;
+    // 全程开窗：状态 fork 与根动作也属于单次 rollout 的真实成本，分段单独回报
     ALLOC_COUNT.store(0, Ordering::Relaxed);
     ALLOC_BYTES.store(0, Ordering::Relaxed);
     COUNT_ALLOCS.store(true, Ordering::Relaxed);
+
+    let fork_from = alloc_marks();
+    let fork_started = Instant::now();
+    let mut sim = game.fork_for_rollout(seed);
+    let fork = StageCost::since(fork_from, fork_started);
+
+    let root_from = alloc_marks();
+    let root_started = Instant::now();
+    sim.apply_root_action(action, &mut rng)?;
+    let root = StageCost::since(root_from, root_started);
+
+    // 与引擎 simulate_common_extract 同序：根动作后补完阶段（Train 根为空实现）
+    let finish_from = alloc_marks();
+    let finish_started = Instant::now();
+    sim.finish_root_stage(action, &trainer.inner, &mut rng)?;
+    let finish = StageCost::since(finish_from, finish_started);
+
+    let sim_from = alloc_marks();
     let started = Instant::now();
     let mut turns = 0usize;
     let mut stage_allocs = [0u64; 5];
@@ -2970,7 +3012,7 @@ fn cmd_allocs(env: &Env, args: &[String]) -> Result<()> {
     let end_before = ALLOC_COUNT.load(Ordering::Relaxed);
     sim.on_simulation_end(&trainer, &mut rng)?;
     let end_allocs = ALLOC_COUNT.load(Ordering::Relaxed) - end_before;
-    let elapsed = started.elapsed();
+    let sim_cost = StageCost::since(sim_from, started);
     COUNT_ALLOCS.store(false, Ordering::Relaxed);
     println!(
         "# per_stage_allocs Begin={} Train={} End={} Distribute={} AfterTrain={} on_end={}",
@@ -2985,12 +3027,27 @@ fn cmd_allocs(env: &Env, args: &[String]) -> Result<()> {
         "# per_stage_calls Begin={} Train={} End={} Distribute={} AfterTrain={}",
         stage_counts[0], stage_counts[1], stage_counts[2], stage_counts[3], stage_counts[4]
     );
-    let counts = ALLOC_COUNT.load(Ordering::Relaxed);
-    let bytes = ALLOC_BYTES.load(Ordering::Relaxed);
+    let counts = sim_cost.allocs;
+    let bytes = sim_cost.bytes;
     let per_stage = counts as f64 / turns.max(1) as f64;
     println!(
+        "# split fork_us={:.1} fork_allocs={} fork_bytes={} root_us={:.1} root_allocs={} root_bytes={} finish_us={:.1} finish_allocs={} finish_bytes={} sim_us={:.1} sim_allocs={} sim_bytes={}",
+        fork.us,
+        fork.allocs,
+        fork.bytes,
+        root.us,
+        root.allocs,
+        root.bytes,
+        finish.us,
+        finish.allocs,
+        finish.bytes,
+        sim_cost.us,
+        sim_cost.allocs,
+        sim_cost.bytes
+    );
+    println!(
         "# turn={turn} stages={turns} elapsed_us={:.1} allocs={counts} bytes={bytes} per_stage_allocs={per_stage:.1}",
-        elapsed.as_secs_f64() * 1e6
+        sim_cost.us
     );
     println!(
         "# avg_alloc_bytes={:.1} total_kib={:.1}",
@@ -3102,7 +3159,7 @@ fn cmd_gate(env: &Env, args: &[String]) -> Result<()> {
     // 3. 生产搜索 Race + D-ARC 固定根确定性与零 rollout 失败
     let mut search_cfg = env.config.clone();
     search_cfg.search.scheme = SearchSchemeKind::Race;
-    search_cfg.search.darc.enabled = true;
+    search_cfg.search.darc = matsuri_core::DarcConfig::default();
     search_cfg.search.search_n = search_n;
     let (root_game, actions) = capture_root(env, &search_cfg, seed0, 32)?;
     let eng_search = env.engine.search.clone().with_search_n(search_n);
@@ -3150,6 +3207,10 @@ fn cmd_stages(env: &Env, args: &[String]) -> Result<()> {
     let root_started = Instant::now();
     sim.apply_root_action(action, &mut rng)?;
     let root_ns = root_started.elapsed().as_nanos() as u64;
+    // 与引擎 simulate_common_extract 同序：根动作后补完阶段（Train 根为空实现）
+    let finish_started = Instant::now();
+    sim.finish_root_stage(action, &trainer.inner, &mut rng)?;
+    let finish_ns = finish_started.elapsed().as_nanos() as u64;
 
     let mut sums = [0u64; 5];
     let mut counts = [0u64; 5];
@@ -3176,7 +3237,7 @@ fn cmd_stages(env: &Env, args: &[String]) -> Result<()> {
     sim.on_simulation_end(&trainer, &mut rng)?;
     let end_ns = end_started.elapsed().as_nanos() as u64;
 
-    let total: u64 = sums.iter().sum::<u64>() + fork_ns + root_ns + end_ns;
+    let total: u64 = sums.iter().sum::<u64>() + fork_ns + root_ns + finish_ns + end_ns;
     let select_ns = trainer.select_ns.load(Ordering::Relaxed);
     let select_n = trainer.select_n.load(Ordering::Relaxed);
     let event_ns = trainer.event_ns.load(Ordering::Relaxed);
@@ -3186,7 +3247,7 @@ fn cmd_stages(env: &Env, args: &[String]) -> Result<()> {
         counts.iter().sum::<u64>(),
         total as f64 / 1e3
     );
-    println!("stage,Begin,Train,End,Distribute,AfterTrain,next,root,fork,on_end,total");
+    println!("stage,Begin,Train,End,Distribute,AfterTrain,next,root,finish,fork,on_end,total");
     let row = |values: &[f64]| {
         values
             .iter()
@@ -3205,6 +3266,7 @@ fn cmd_stages(env: &Env, args: &[String]) -> Result<()> {
             us(sums[4]),
             us(wait_ns),
             us(root_ns),
+            us(finish_ns),
             us(fork_ns),
             us(end_ns),
             us(total),
@@ -3220,14 +3282,15 @@ fn cmd_stages(env: &Env, args: &[String]) -> Result<()> {
             shares(sums[4], total),
             shares(wait_ns, total),
             shares(root_ns, total),
+            shares(finish_ns, total),
             shares(fork_ns, total),
             shares(end_ns, total),
             100.0,
         ])
     );
     println!(
-        "calls,{},{},{},{},{},{},{},{},{},{}",
-        counts[0], counts[1], counts[2], counts[3], counts[4], wait_n, 1, 1, 1, 1
+        "calls,{},{},{},{},{},{},{},{},{},{},{}",
+        counts[0], counts[1], counts[2], counts[3], counts[4], wait_n, 1, 1, 1, 1, 1
     );
     println!(
         "# trainer.action_us={:.1} n={select_n} trainer.event_us={:.1} n={event_n}",
@@ -3349,8 +3412,352 @@ fn dump_root_state(game: &MatsuriGame) {
     }
 }
 
-/// 固定根搜索：bench root --turn 32 --search-n 512 --repeat 3
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RootSurface {
+    Train,
+    Advice,
+    Event,
+}
+
+/// 保留现场传入的候选及事件队列游标，不通过在线还原路径重造根局面。
+enum ProductionInput {
+    Actions(Vec<Action>),
+    Event(EventData, Vec<Vec<EventChoice>>),
+}
+
+struct ProductionRoot {
+    game: MatsuriGame,
+    surface: RootSurface,
+    input: ProductionInput,
+}
+
+struct ProductionCapture {
+    inner: MatsuriTrainer,
+    turns: std::ops::RangeInclusive<i32>,
+    surface: Option<RootSurface>,
+    roots: Mutex<Vec<ProductionRoot>>,
+}
+
+impl ProductionCapture {
+    fn capture(
+        &self,
+        game: &MatsuriGame,
+        surface: RootSurface,
+        input: impl FnOnce() -> ProductionInput,
+    ) -> Result<()> {
+        if self.turns.contains(&game.turn()) && self.surface.is_none_or(|s| s == surface) {
+            self.roots
+                .lock()
+                .map_err(|_| anyhow::anyhow!("根局面捕获锁已中毒"))?
+                .push(ProductionRoot {
+                    game: game.clone(),
+                    surface,
+                    input: input(),
+                });
+        }
+        Ok(())
+    }
+}
+
+impl Trainer<MatsuriGame> for ProductionCapture {
+    fn select_action(
+        &self,
+        game: &MatsuriGame,
+        actions: &[Action],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        let surface = if actions.iter().all(|a| matches!(a, Action::AssignAdvice(_))) {
+            RootSurface::Advice
+        } else {
+            RootSurface::Train
+        };
+        self.capture(game, surface, || ProductionInput::Actions(actions.to_vec()))?;
+        self.inner.select_action(game, actions, rng)
+    }
+
+    fn select_choice(
+        &self,
+        game: &MatsuriGame,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        self.inner.select_choice(game, choices, rng)
+    }
+
+    fn select_event_choice(
+        &self,
+        game: &MatsuriGame,
+        event: &EventData,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        if choices.len() > 1 {
+            self.capture(game, RootSurface::Event, || {
+                ProductionInput::Event(event.clone(), choices.to_vec())
+            })?;
+        }
+        self.inner.select_event_choice(game, event, choices, rng)
+    }
+}
+
+/// FNV-1a 对每个槽位编码：1 字节有效标志，Some 再接 f64 位型的小端字节。
+fn sample_digest(samples: &[Option<f64>]) -> (usize, u64) {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut empty = 0;
+    let mut hash_byte = |byte: u8| {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for score in samples {
+        hash_byte(u8::from(score.is_some()));
+        if let Some(value) = score {
+            for byte in value.to_bits().to_le_bytes() {
+                hash_byte(byte);
+            }
+        } else {
+            empty += 1;
+        }
+    }
+    (empty, hash)
+}
+
+fn cmd_production_root(env: &Env, args: &[String]) -> Result<()> {
+    let turn = parse_i32(args, "--turn", 32)?;
+    let through = parse_i32(args, "--through-turn", turn)?;
+    let repeat = parse_usize(args, "--repeat", 3)?;
+    let seed = parse_u64_opt(args, "--seed")?.unwrap_or(61444);
+    let search_seed = parse_u64_opt(args, "--search-seed")?.unwrap_or(61444);
+    let dump_actions = args.iter().any(|arg| arg == "--dump-actions");
+    let dump_state = args.iter().any(|arg| arg == "--dump-state");
+    anyhow::ensure!(repeat > 0, "--repeat 必须大于 0");
+    anyhow::ensure!(through >= turn, "--through-turn 必须大于等于 --turn");
+    let surface = match parse_arg(args, "--surface").as_deref() {
+        Some("train") => Some(RootSurface::Train),
+        Some("advice") => Some(RootSurface::Advice),
+        Some("event") => Some(RootSurface::Event),
+        Some("all") => None,
+        None if !args.iter().any(|a| a == "--surface") => Some(RootSurface::Train),
+        _ => bail!("--surface 仅支持 train / advice / event / all"),
+    };
+    let mut config = env.config.clone();
+    config.search.search_n = parse_usize(args, "--search-n", 512)?;
+    if let Some(raw) = parse_arg(args, "--scheme") {
+        config.search.scheme = match raw.as_str() {
+            "ucb" => SearchSchemeKind::Ucb,
+            "sh" => SearchSchemeKind::Sh,
+            "race" => SearchSchemeKind::Race,
+            _ => bail!("--scheme 仅支持 ucb / sh / race（当前 {raw}）"),
+        };
+    } else if args.iter().any(|arg| arg == "--scheme") {
+        bail!("--scheme 缺少值（应为 ucb / sh / race）");
+    }
+    let darc = args.iter().any(|arg| arg == "--darc");
+    let no_darc = args.iter().any(|arg| arg == "--no-darc");
+    anyhow::ensure!(!(darc && no_darc), "--darc 与 --no-darc 互斥");
+    let darc_override = if darc {
+        Some(true)
+    } else if no_darc {
+        Some(false)
+    } else {
+        None
+    };
+    // 值语义覆盖：写入由 DarcConfig 自己完成，调用方拿不到字段本身
+    config.search.darc = config.search.darc.with_override(darc_override);
+    // 探针可选注入权威运气上下文：只改本次进程的决策侧观测，不写回配置
+    let luck = parse_external_luck(args)?;
+    anyhow::ensure!(
+        config.search.search_n > 0,
+        "生产根探针要求 --search-n 大于 0"
+    );
+
+    let capture = ProductionCapture {
+        inner: MatsuriTrainer::new(config.clone()),
+        turns: turn..=through,
+        surface,
+        roots: Mutex::new(Vec::new()),
+    };
+    let mut game = env.build(&config)?;
+    game.set_rule_master(seed);
+    let mut rng = StdRng::seed_from_u64(seed);
+    game.run_stage(&capture, &mut rng)?;
+    while game.next() && game.turn() <= through {
+        game.run_stage(&capture, &mut rng)?;
+    }
+    let roots = capture
+        .roots
+        .into_inner()
+        .map_err(|_| anyhow::anyhow!("根局面捕获锁已中毒"))?;
+    anyhow::ensure!(
+        !roots.is_empty(),
+        "T{turn}..={through} 没有捕获到 {surface:?} 根决策"
+    );
+    println!(
+        "# mode=production seed={seed} search_seed={search_seed} scheme={:?} darc={} search_n={} roots={} parallel={} threads={:?}",
+        config.search.scheme,
+        config.search.darc.is_enabled(),
+        config.search.search_n,
+        roots.len(),
+        umasim::search::parallel_supported(),
+        std::env::var("RAYON_NUM_THREADS").ok()
+    );
+    if config.search.scheme == SearchSchemeKind::Ucb && config.search.darc.is_enabled() {
+        println!(
+            "# 提示：--scheme ucb 与 D-ARC 同开会按均匀分配执行（use_ucb=false）；跑 UCB 对照请加 --no-darc"
+        );
+    }
+    if let Some((z, sigma_rem)) = luck {
+        println!(
+            "# external_luck z={z:.4} sigma_rem={}",
+            sigma_rem.map_or_else(|| "none".to_string(), |value| format!("{value:.4}"))
+        );
+    }
+    for (id, root) in roots.iter().enumerate() {
+        run_production_root(
+            env,
+            &config,
+            root,
+            id,
+            search_seed,
+            repeat,
+            dump_actions,
+            dump_state,
+            luck,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_production_root(
+    env: &Env,
+    config: &MatsuriConfig,
+    root: &ProductionRoot,
+    id: usize,
+    search_seed: u64,
+    repeat: usize,
+    dump_actions: bool,
+    dump_state: bool,
+    luck: Option<(f64, Option<f64>)>,
+) -> Result<()> {
+    let candidates = match &root.input {
+        ProductionInput::Actions(actions) => actions.len(),
+        ProductionInput::Event(_, choices) => choices.len(),
+    };
+    println!(
+        "root={id} turn={} surface={:?} candidates={candidates}",
+        root.game.turn(),
+        root.surface
+    );
+    if let ProductionInput::Event(event, _) = &root.input {
+        println!(
+            "  event_id={} pending={} name={:?}",
+            event.id,
+            root.game.has_pending_event(),
+            event.name
+        );
+    }
+    if dump_state {
+        dump_root_state(&root.game);
+    }
+    for round in 0..repeat {
+        // 新实例不继承上一个根或重复轮的离线运气状态。
+        let trainer = MatsuriSearchTrainer::new(config.clone(), env.engine.search.clone())?;
+        // 注入的权威运气会被决策消费，每轮重新注入；不注入时与默认离线路径完全一致
+        if let Some((z, sigma_rem)) = luck {
+            trainer.set_external_luck(Some(ExternalLuck::Resolved {
+                z_luck: Some(z),
+                sigma_rem,
+            }));
+        }
+        let mut rng = StdRng::seed_from_u64(search_seed);
+        let started = Instant::now();
+        let chosen = match &root.input {
+            ProductionInput::Actions(actions) => {
+                trainer.select_action(&root.game, actions, &mut rng)?
+            }
+            ProductionInput::Event(event, choices) => {
+                trainer.select_event_choice(&root.game, event, choices, &mut rng)?
+            }
+        };
+        let elapsed = started.elapsed();
+        anyhow::ensure!(chosen < candidates, "生产训练员返回越界索引 {chosen}");
+        let label = match &root.input {
+            ProductionInput::Actions(actions) => actions[chosen].decision_label(),
+            ProductionInput::Event(_, _) => format!("选项{}", chosen + 1),
+        };
+        let summary = trainer.last_search();
+        println!(
+            "round={round} chosen={chosen} label={label:?} searched={} next_rng={:016x}",
+            summary.is_some(),
+            rng.next_u64()
+        );
+        if let Some(health) = trainer.last_health() {
+            println!(
+                "  main_rollouts planned={} succeeded={} failed={}",
+                health.planned, health.succeeded, health.failed
+            );
+        }
+        if let Some(summary) = summary {
+            anyhow::ensure!(chosen == summary.chosen, "生产选项与搜索摘要不符");
+            println!(
+                "  decision hand={} baseline={:?} baseline_stdev={:?} expected_score={:?} unbiased_official={:?} display_baseline={:?} darc={:?}",
+                summary.hand_index,
+                summary.baseline,
+                summary.baseline_stdev,
+                summary.expected_score,
+                summary.chosen_unbiased_official_score,
+                summary.display_baseline,
+                summary.darc
+            );
+            let ordered = trainer.last_ordered();
+            if let Some(ordered) = &ordered {
+                println!(
+                    "  ordered root_seed={} rows={}",
+                    ordered.root_seed,
+                    ordered.per_candidate.len()
+                );
+            }
+            for (position, cand) in summary.candidates.iter().enumerate() {
+                let label = if dump_actions {
+                    format!(" label={:?}", cand.description)
+                } else {
+                    String::new()
+                };
+                println!(
+                    "  cand {} n={} score={:?} stdev={:?} official={:?} official_stdev={:?} career_fail={:?} paired_se={:?} eliminated={}{label}",
+                    cand.index,
+                    cand.n,
+                    cand.score,
+                    cand.stdev,
+                    cand.official_score,
+                    cand.official_stdev,
+                    cand.career_failed_rate,
+                    cand.paired_se,
+                    cand.eliminated
+                );
+                if let Some(samples) = ordered.as_ref().and_then(|o| o.per_candidate.get(position))
+                {
+                    let (empty, hash) = sample_digest(samples);
+                    println!(
+                        "  samples {} slots={} empty={empty} hash={hash:016x}",
+                        cand.index,
+                        samples.len()
+                    );
+                }
+            }
+        }
+        println!(
+            "cost root={id} round={round} elapsed_ms={:.3}",
+            elapsed.as_secs_f64() * 1000.0
+        );
+    }
+    Ok(())
+}
+
+/// 固定根搜索：默认保留底层 FlatSearch 对照。
 fn cmd_root(env: &Env, args: &[String]) -> Result<()> {
+    if args.iter().any(|arg| arg == "--production") {
+        return cmd_production_root(env, args);
+    }
     let turn = parse_i32(args, "--turn", 32)?;
     let search_n = parse_usize(args, "--search-n", 512)?;
     let repeat = parse_usize(args, "--repeat", 3)?;

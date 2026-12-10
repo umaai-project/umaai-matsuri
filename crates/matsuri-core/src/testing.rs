@@ -40,9 +40,13 @@ pub fn sample_game() -> MatsuriGame {
 /// 用指定马娘建一局（自选比赛义务区间等按马娘差异的机制测试用；固定主种子 42）
 pub fn sample_game_with_uma(uma_id: u32) -> MatsuriGame {
     let root = data_dir();
-    Data::init(&root).expect("引擎静态数据初始化失败");
+    let static_data = Data::init(&root).expect("引擎静态数据初始化失败");
     let cfg = umaai::Config::load_with_overlay_file(&root, ".").expect("载入引擎配置失败");
-    let data = Arc::new(MatsuriData::load(&root).expect("载入剧本数据失败"));
+    let data = Arc::new(
+        MatsuriData::load(&root)
+            .expect("载入剧本数据失败")
+            .with_card_skills(static_data),
+    );
     let mut game = MatsuriGame::newgame(
         uma_id,
         &cfg.sim.cards,

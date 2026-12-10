@@ -28,12 +28,12 @@
       "search_n": 8192,
       "seed0": 73200,
       "games": 10,
-      "score_mean": 86291.3,
-      "score_sd": 1448.6,
-      "pt_mean": 12955.3,
-      "pt_sd": 280.8,
-      "skill_pt_mean": 10087.0,
-      "skill_pt_sd": 241.7
+      "score_mean": 86567.8,
+      "score_sd": 1454.4,
+      "pt_mean": 12954.4,
+      "pt_sd": 367.3,
+      "skill_pt_mean": 10120.5,
+      "skill_pt_sd": 333.8
     }
   ]
 }

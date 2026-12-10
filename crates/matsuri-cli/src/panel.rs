@@ -13,12 +13,12 @@ use std::fmt::Write as _;
 use anyhow::Result;
 use matsuri_core::SCENARIO_START_TURN;
 use matsuri_core::data::CheckPointResult;
-use matsuri_core::game::race_table::enabled_combinations;
 use matsuri_core::game::{Action, MatsuriGame, MatsuriView, MatsuriYear, PersonOrigin};
 use umaai_cli::render::table::Grid;
 use umaai_cli::render::term;
 use umaai_core::Data;
 use umaai_core::gamedata::EventChoice;
+use umaai_core::race_grades::enabled_combinations;
 use umasim::game::{FriendOutState, Game};
 
 /// 训练 / 五维轴名（简称）

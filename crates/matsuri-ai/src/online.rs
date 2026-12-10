@@ -25,7 +25,7 @@ use matsuri_core::game::MatsuriGame;
 use matsuri_core::{Action, Stage};
 use umaai::decision::{Candidate, DecisionRecord};
 use umaai_core::gamedata::EventData;
-use umaai_core::rng::{StreamTag, derive_seed};
+use umaai_core::rng;
 
 use crate::frame::{ParsedFrame, TrainingFrame};
 use crate::output::{TrainingDeviation, TrainingReport};
@@ -140,9 +140,11 @@ fn decision_surface_parts(game: &MatsuriGame, route: Route) -> Result<(u64, u64)
 /// 复盘 `review eval` 必须调用本函数，否则与在线逐位对不上。
 pub fn decision_seed(master: u64, game: &MatsuriGame, route: Route) -> Result<u64> {
     let (surface, detail) = decision_surface_parts(game, route)?;
-    Ok(derive_seed(
+    Ok(rng::decision_seed(
         master,
-        &[game.turn as u64, StreamTag::Probe.tag(), surface, detail],
+        game.turn as u64,
+        surface,
+        detail,
     ))
 }
 
@@ -234,6 +236,8 @@ pub fn train_record(
                         .and_then(|counts| counts.get(position))
                         .copied()
                         .unwrap_or(0),
+                    index: Some(*index),
+                    ..Candidate::default()
                 })
                 .collect();
             // `DecisionRecord.action_index` 是**候选表下标**（不是动作下标）：
@@ -248,10 +252,13 @@ pub fn train_record(
         None => {
             record.candidates = actions
                 .iter()
-                .map(|action| Candidate {
+                .enumerate()
+                .map(|(index, action)| Candidate {
                     description: action.decision_label(),
                     score: None,
                     n: 0,
+                    index: Some(index),
+                    ..Candidate::default()
                 })
                 .collect();
             record.action_index = action_index;
@@ -285,6 +292,8 @@ pub fn advice_record(
             description: describe(index),
             score: None,
             n: 0,
+            index: Some(index),
+            ..Candidate::default()
         })
         .collect();
     record.action_index = action_index;
@@ -296,6 +305,9 @@ pub fn advice_record(
                 description: candidate.description.clone(),
                 score: Some(candidate.score),
                 n: candidate.n,
+                index: Some(candidate.index),
+                paired_se: candidate.paired_se,
+                eliminated: Some(candidate.eliminated),
             })
             .collect();
         record.action_index = summary
@@ -343,6 +355,8 @@ pub fn event_record(
                 description: format!("选项{}", index + 1),
                 score: scored.map(|(score, _)| score),
                 n: scored.map_or(0, |(_, n)| n),
+                index: Some(index),
+                ..Candidate::default()
             }
         })
         .collect();

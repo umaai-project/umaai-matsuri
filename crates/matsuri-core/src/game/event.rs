@@ -6,7 +6,7 @@
 //! 训练后点击 / 出行解锁 / 正月 / 结局，数据为吾妻 `809052xxx`）。
 //!
 //! 纪律：事件随机走事件流（`RuleStreams.event`）、选项走决策流、结算走事件流；本模块只做
-//! **生成与剧本侧结算**，通用数值入账仍走引擎 `BaseGame::apply_event`。
+//! **生成与剧本侧结算**，通用数值入账仍走引擎 `BaseGame::apply_base_event`。
 //! 事件抑制 = 合宿规则层（剧本自持）+ 引擎 `no_event_turns` 基线层，合并为单一判定。
 
 use std::sync::OnceLock;
@@ -584,7 +584,7 @@ mod tests {
         assert_eq!(game.uma().vital, 55, "疲劳回复只回一次");
     }
 
-    /// 事件 `add_flags` 由剧本侧补齐（引擎 `BaseGame::apply_event` 不结算）
+    /// 事件 `add_flags` 由剧本侧补齐（引擎 `BaseGame::apply_base_event` 不结算）
     #[test]
     fn event_flags_are_applied() {
         let mut game = sample_game();

@@ -81,8 +81,12 @@ impl Repo {
     fn load() -> Result<Self> {
         let root = data_dir();
         let cfg = Config::load_with_overlay_file(&root, ".").context("载入配置失败")?;
-        Data::init(&root)?;
-        let data = Arc::new(MatsuriData::load(&root).context("载入剧本数据失败")?);
+        let static_data = Data::init(&root)?;
+        let data = Arc::new(
+            MatsuriData::load(&root)
+                .context("载入剧本数据失败")?
+                .with_card_skills(static_data),
+        );
         Ok(Self { cfg, data })
     }
 

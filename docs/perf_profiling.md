@@ -14,6 +14,7 @@
 | `bench micro --turn T --iters N` | 固定回合决策链热循环分段 | 各段 ns/op（克隆 / 训练预览 / 资源预览 / 整决策 / 搜索分 / 教诲分配热链） |
 | `bench trace --turn T` | rollout 内逐决策点耗时 | `turn,actions,us,advice` |
 | `bench root --turn T --search-n M --repeat R` | 固定根搜索（含 `rollout_noop` 空训练员拆解） | 每轮耗时、planned / failed、ns/rollout、best |
+| `bench root --production --surface train\|advice\|event\|all --turn T [--through-turn U] --search-n M --repeat R` | 在手写轨迹上捕获真实决策根，由生产搜索训练员独立重放 | 选项、决策 RNG 游标、D-ARC、成功/失败统计、CRN 样本槽位摘要；`cost` 行单列耗时 |
 | `bench stages --turn T [--action I]` | 单次 rollout 按阶段机拆分 | 各阶段 us / 占比 / 调用次数 + 训练员决策耗时 |
 | `bench parts --turn T --iters N` | 分布 / 事件生成 / 列动作单点 | ns/op |
 | `bench flat --turn T --rollouts N --threads M` | `std::thread` 平铺并行 rollout（并行上限对照） | 总耗时、ns/rollout、校验和 |

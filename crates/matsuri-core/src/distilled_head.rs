@@ -179,21 +179,35 @@ impl DistilledPolicy {
         Ok(())
     }
 
+    /// 从 JSON 文本解析并校验蒸馏权重（非路径宿主用；仅支持 v3）
+    pub fn parse_json(text: &str) -> Result<Self> {
+        let policy: Self = serde_json::from_str(text).context("解析 JSON 蒸馏权重失败")?;
+        policy.validate()?;
+        Ok(policy)
+    }
+
+    /// 从 TOML 文本解析并校验蒸馏权重（非路径宿主用；仅支持 v3）
+    pub fn parse_toml(text: &str) -> Result<Self> {
+        let policy: Self = toml::from_str(text).context("解析 TOML 蒸馏权重失败")?;
+        policy.validate()?;
+        Ok(policy)
+    }
+
     /// 从 TOML 或 JSON 文件读取并校验蒸馏权重（按扩展名判断；缺省尝试 JSON 后回退 TOML）
+    ///
+    /// 只能拿到文本的宿主（Web / Android）改用 [`Self::parse_json`] / [`Self::parse_toml`]。
     pub fn load_file(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("读取蒸馏权重失败: {}", path.display()))?;
-        let policy: Self = match path.extension().and_then(|e| e.to_str()) {
-            Some("toml") => toml::from_str(&text)
-                .with_context(|| format!("解析 TOML 蒸馏权重失败: {}", path.display()))?,
-            Some("json") => serde_json::from_str(&text)
-                .with_context(|| format!("解析 JSON 蒸馏权重失败: {}", path.display()))?,
-            _ => serde_json::from_str(&text)
-                .or_else(|_| toml::from_str(&text))
-                .with_context(|| format!("解析蒸馏权重失败: {}", path.display()))?,
-        };
-        policy.validate()?;
-        Ok(policy)
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("toml") => Self::parse_toml(&text)
+                .with_context(|| format!("解析 TOML 蒸馏权重失败: {}", path.display())),
+            Some("json") => Self::parse_json(&text)
+                .with_context(|| format!("解析 JSON 蒸馏权重失败: {}", path.display())),
+            _ => Self::parse_json(&text)
+                .or_else(|_| Self::parse_toml(&text))
+                .with_context(|| format!("解析蒸馏权重失败: {}", path.display())),
+        }
     }
 
     /// 预计算局面全局特征对隐藏层的线性贡献 `b1 + W_state · state`（每决策点调用 1 次，无分支 SIMD 友好）
@@ -328,5 +342,29 @@ mod tests {
         // 非匹配隐藏层宽度必须拒绝
         let bad_hidden = text.replace(&format!("hidden = {DISTILLED_HIDDEN_DIM}"), "hidden = 8");
         assert!(toml::from_str::<DistilledPolicy>(&bad_hidden).is_err());
+
+        // 无路径字符串解析入口：parse_toml / parse_json 均执行版本与有限性校验
+        let from_toml = DistilledPolicy::parse_toml(&text).expect("parse_toml 应成功");
+        assert_eq!(from_toml, policy);
+        assert!(DistilledPolicy::parse_toml(&sample_toml("nan")).is_err());
+        assert!(DistilledPolicy::parse_toml(&old_ver).is_err());
+
+        let ws_json = vec![vec![0.0_f32; DISTILLED_STATE_DIM]; DISTILLED_HIDDEN_DIM];
+        let wc_json = vec![vec![0.0_f32; DISTILLED_CAND_DIM]; DISTILLED_HIDDEN_DIM];
+        let gb_json = vec![vec![0.0_f32; DISTILLED_HIDDEN_DIM]; DISTILLED_GROUPS];
+        let json_text = serde_json::json!({
+            "version": DISTILLED_VERSION,
+            "hidden": DISTILLED_HIDDEN_DIM,
+            "w_state": ws_json,
+            "w_cand": wc_json,
+            "group_bias": gb_json,
+            "b1": vec![0.0_f32; DISTILLED_HIDDEN_DIM],
+            "w2": vec![0.0_f32; DISTILLED_HIDDEN_DIM],
+            "b2": 12.5_f32,
+        })
+        .to_string();
+        let from_json = DistilledPolicy::parse_json(&json_text).expect("parse_json 应成功");
+        assert_eq!(from_json, policy);
+        assert!(DistilledPolicy::parse_json(r#"{"version": 2}"#).is_err());
     }
 }

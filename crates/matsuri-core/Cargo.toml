@@ -19,3 +19,7 @@ rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+
+[dev-dependencies]
+# 搜索测试覆盖 UCB / SH 对照臂；生产构建不带 audit-arms
+umasim = { workspace = true, features = ["audit-arms"] }

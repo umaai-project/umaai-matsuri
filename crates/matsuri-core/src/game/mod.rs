@@ -13,7 +13,6 @@ pub mod distribute;
 pub mod event;
 pub mod festa;
 pub mod person;
-pub mod race_table;
 pub mod restore;
 pub mod roster;
 pub mod settle;
@@ -558,7 +557,7 @@ impl MatsuriGame {
         if uma.proper_ground.len() != 2 || uma.proper_distance.len() != 4 {
             return Ok(());
         }
-        let merged = crate::game::race_table::merge_race_grades(
+        let merged = umaai_core::race_grades::merge_by_aptitude(
             tables,
             [uma.proper_ground[0], uma.proper_ground[1]],
             [
@@ -574,7 +573,7 @@ impl MatsuriGame {
 
     /// 替换比赛等级表并重算自选比赛区间掩码
     ///
-    /// 适性过滤（`race_table::merge_race_grades`）改表后调用：`free_races` 的掩码是从
+    /// 适性过滤（`race_grades::merge_by_aptitude`）改表后调用：`free_races` 的掩码是从
     /// 等级表算出的派生态，不重算会继续按旧表走。帧内适性可能被继承提升，故在线每帧重算。
     pub fn set_race_grades(&mut self, grades: Vec<i32>) -> Result<()> {
         self.base.race_grades = Arc::new(grades);

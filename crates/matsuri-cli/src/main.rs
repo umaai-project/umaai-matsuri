@@ -132,8 +132,12 @@ fn run(trainer: Option<&str>, deck_profile: Option<String>, explain_flag: bool) 
     let cfg = Config::load_with_overlay_file(DATA_ROOT, ".").context("载入配置失败")?;
     // 诊断日志：级别来自 `[output] log_level`（默认 info；`off` 关闭，batch / 基线可静音）
     logging::init_logger(&cfg.output.log_level).context("初始化日志器失败")?;
-    Data::init(DATA_ROOT)?;
-    let data = Arc::new(MatsuriData::load(DATA_ROOT).context("载入剧本数据失败")?);
+    let static_data = Data::init(DATA_ROOT)?;
+    let data = Arc::new(
+        MatsuriData::load(DATA_ROOT)
+            .context("载入剧本数据失败")?
+            .with_card_skills(static_data),
+    );
     let mut matsuri_cfg =
         MatsuriConfig::load_with_overlay_file(DATA_ROOT, ".").context("载入剧本配置失败")?;
     apply_search_threads(matsuri_cfg.search.threads);
