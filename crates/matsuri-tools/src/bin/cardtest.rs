@@ -492,11 +492,7 @@ fn run_to_end<T: Trainer<MatsuriGame>>(
     trainer: &T,
     rng: &mut StdRng,
 ) -> Result<()> {
-    game.run_stage(trainer, rng)?;
-    while game.next() {
-        game.run_stage(trainer, rng)?;
-    }
-    game.on_simulation_end(trainer, rng)?;
+    game.run_full_game(trainer, rng)?;
     Ok(())
 }
 

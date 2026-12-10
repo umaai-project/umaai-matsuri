@@ -575,25 +575,6 @@ fn extract_luck_stats(
     )
 }
 
-/// 候选按搜索次数加权的期望分（与 `DecisionRecord::baseline_score` 同口径）
-fn weighted_baseline(candidates: &[SearchCandidate]) -> f64 {
-    let (sum_score, sum_score_n, total_n) = candidates.iter().fold((0.0, 0.0, 0u32), |acc, c| {
-        (
-            acc.0 + c.score,
-            acc.1 + c.score * f64::from(c.n),
-            acc.2 + c.n,
-        )
-    });
-    if candidates.is_empty() {
-        return 0.0;
-    }
-    if total_n == 0 {
-        sum_score / candidates.len() as f64
-    } else {
-        sum_score_n / f64::from(total_n)
-    }
-}
-
 /// **单局终局分的标准差**（候选样本方差按搜索次数加权的合并）
 ///
 /// `sqrt(Σ nᵢσᵢ² / N)`：语义是「照着搜索选出的走法打一局，终局得分相对期望的典型波动」，
@@ -1429,7 +1410,12 @@ impl MatsuriSearchTrainer {
                 Self::candidate_of(out, position, index, describe(index), paired_se, eliminated)
             })
             .collect();
-        let baseline = weighted_baseline(&candidates);
+        let baseline = umaai::decision::weighted_baseline(
+            &candidates
+                .iter()
+                .map(|c| (c.score, c.n))
+                .collect::<Vec<_>>(),
+        );
         let baseline_stdev = pooled_stdev(&candidates);
         // 官方口径期望分：搜索分把 PT 项乘了 `pt_favor_rate`（`parts.pt` 已含 ×2.0 与切者 / 小切因子），
         // 扣掉放大差额即回到与终局得分同量纲的分数
@@ -2541,7 +2527,14 @@ mod tests {
         };
         let candidates = [candidate(100.0, 10.0, 3), candidate(200.0, 20.0, 1)];
         assert!(
-            (weighted_baseline(&candidates) - 125.0).abs() < 1e-9,
+            (umaai::decision::weighted_baseline(
+                &candidates
+                    .iter()
+                    .map(|c| (c.score, c.n))
+                    .collect::<Vec<_>>(),
+            ) - 125.0)
+                .abs()
+                < 1e-9,
             "加权期望"
         );
         // σ² = (3×100 + 1×400) / 4 = 175
@@ -2552,7 +2545,7 @@ mod tests {
         // 无有效样本 → 0（在线运气行按 0 视为「不显示 σ」）
         assert_eq!(pooled_stdev(&[]), 0.0);
         assert_eq!(pooled_stdev(&[candidate(1.0, 5.0, 0)]), 0.0);
-        assert_eq!(weighted_baseline(&[]), 0.0);
+        assert_eq!(umaai::decision::weighted_baseline(&[]), 0.0);
         // 官方口径换算用：PT 数按样本数加权（(100×3 + 200×1) / 4 = 125）
         assert!((weighted_pt(&candidates) - 125.0).abs() < 1e-9, "加权 PT");
         assert_eq!(weighted_pt(&[]), 0.0);
@@ -4451,7 +4444,16 @@ mod tests {
                     .expect("事件搜索应填充 display_baseline");
                 assert!(disp_base.is_finite());
                 assert!(
-                    (summary.baseline - weighted_baseline(&summary.candidates)).abs() < 1e-9,
+                    (summary.baseline
+                        - umaai::decision::weighted_baseline(
+                            &summary
+                                .candidates
+                                .iter()
+                                .map(|c| (c.score, c.n))
+                                .collect::<Vec<_>>(),
+                        ))
+                    .abs()
+                        < 1e-9,
                     "summary.baseline 原口径必须保持不变"
                 );
                 let chosen_cand = summary

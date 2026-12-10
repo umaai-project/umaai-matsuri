@@ -76,7 +76,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 | 引擎契约接缝（`Game` / `FlatSearchGame`） | `matsuri-core/src/game/traits.rs` |
 | 搜索逻辑、打分与叶节点估值 | `matsuri-core/src/{trainer.rs, search.rs, value.rs}` |
 | 在线帧解析与局面还原偏差 | `matsuri-ai/src/{frame.rs, session.rs}`、`matsuri-core/src/game/restore.rs` |
-| 自选赛可选赛程 / 比赛等级表 / 适性过滤 | `matsuri-core/src/game/{race_table.rs, mod.rs}`、`matsuri-core/src/deck_config.rs`、`matsuri-ai/src/{frame.rs, session.rs}` |
+| 自选赛可选赛程 / 比赛等级表 / 适性过滤 | `matsuri-core/src/game/mod.rs`、`matsuri-core/src/deck_config.rs`、`matsuri-ai/src/{frame.rs, session.rs}`、引擎 `umaai-core/src/race_grades.rs` |
 | 手动核对面板或终端输出格式 | `matsuri-cli/src/{manual.rs, panel.rs, explain.rs}` |
 
 ## 5. 架构硬约束

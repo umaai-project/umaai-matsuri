@@ -234,6 +234,8 @@ pub fn train_record(
                         .and_then(|counts| counts.get(position))
                         .copied()
                         .unwrap_or(0),
+                    index: Some(*index),
+                    ..Candidate::default()
                 })
                 .collect();
             // `DecisionRecord.action_index` 是**候选表下标**（不是动作下标）：
@@ -248,10 +250,13 @@ pub fn train_record(
         None => {
             record.candidates = actions
                 .iter()
-                .map(|action| Candidate {
+                .enumerate()
+                .map(|(index, action)| Candidate {
                     description: action.decision_label(),
                     score: None,
                     n: 0,
+                    index: Some(index),
+                    ..Candidate::default()
                 })
                 .collect();
             record.action_index = action_index;
@@ -285,6 +290,8 @@ pub fn advice_record(
             description: describe(index),
             score: None,
             n: 0,
+            index: Some(index),
+            ..Candidate::default()
         })
         .collect();
     record.action_index = action_index;
@@ -296,6 +303,9 @@ pub fn advice_record(
                 description: candidate.description.clone(),
                 score: Some(candidate.score),
                 n: candidate.n,
+                index: Some(candidate.index),
+                paired_se: candidate.paired_se,
+                eliminated: Some(candidate.eliminated),
             })
             .collect();
         record.action_index = summary
@@ -343,6 +353,8 @@ pub fn event_record(
                 description: format!("选项{}", index + 1),
                 score: scored.map(|(score, _)| score),
                 n: scored.map_or(0, |(_, n)| n),
+                index: Some(index),
+                ..Candidate::default()
             }
         })
         .collect();

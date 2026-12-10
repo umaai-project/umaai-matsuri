@@ -357,11 +357,7 @@ fn play_env(
     let mut game = build_game_with_aptitude(engine, &env.config, env.data.clone())?;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
-    game.run_stage(&*trainer, &mut rng)?;
-    while game.next() {
-        game.run_stage(&*trainer, &mut rng)?;
-    }
-    game.on_simulation_end(&*trainer, &mut rng)?;
+    game.run_full_game(&*trainer, &mut rng)?;
     Ok(Outcome {
         score: game.uma().calc_score()?,
         pt: game.uma().total_pt()?,

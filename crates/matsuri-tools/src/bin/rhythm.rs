@@ -339,11 +339,7 @@ fn play_one<T: Trainer<MatsuriGame>>(
         build_game_with_aptitude(engine, config, env.data.clone()).context("建局失败")?;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
-    game.run_stage(trainer, &mut rng)?;
-    while game.next() {
-        game.run_stage(trainer, &mut rng)?;
-    }
-    game.on_simulation_end(trainer, &mut rng)?;
+    game.run_full_game(trainer, &mut rng)?;
     let view = game.view();
     Ok((
         game.uma().calc_score()?,
@@ -486,10 +482,9 @@ fn fmt_p10_50_90(values: &[f64]) -> String {
     format!("{p10:.1}/{p50:.1}/{p90:.1}")
 }
 
-/// 中位数
+/// 中位数（空集返回 NaN）
 fn median(values: &[f64]) -> f64 {
-    let mut copy = values.to_vec();
-    quantile(&mut copy, 0.5)
+    umaai_core::stats::median(values).unwrap_or(f64::NAN)
 }
 
 fn parse_arg(args: &[String], name: &str) -> Option<String> {

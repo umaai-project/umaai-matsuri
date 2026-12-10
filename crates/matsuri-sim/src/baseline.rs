@@ -73,13 +73,6 @@ pub struct Record {
     pub skill_pt_sd: f64,
 }
 
-impl Record {
-    /// 均值的标准误
-    fn se(sd: f64, n: usize) -> f64 {
-        if n == 0 { 0.0 } else { sd / (n as f64).sqrt() }
-    }
-}
-
 /// 判定结果
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Verdict {
@@ -112,12 +105,24 @@ pub fn judge(record: &Record, samples: &[(i32, i32)], sigma: f64, rel: f64) -> V
     }
     let score_mean = samples.iter().map(|(s, _)| f64::from(*s)).sum::<f64>() / n as f64;
     let pt_mean = samples.iter().map(|(_, p)| f64::from(*p)).sum::<f64>() / n as f64;
-    let score_var =
-        Record::se(record.score_sd, record.games).powi(2) + Record::se(record.score_sd, n).powi(2);
-    let pt_var =
-        Record::se(record.pt_sd, record.games).powi(2) + Record::se(record.pt_sd, n).powi(2);
-    let score_allow = (sigma * score_var.sqrt()).max(rel * record.score_mean.abs());
-    let pt_allow = (sigma * pt_var.sqrt()).max(rel * record.pt_mean.abs());
+    let score_allow = umaai_core::stats::tolerance_allow(
+        record.score_sd,
+        record.games,
+        record.score_sd,
+        n,
+        sigma,
+        rel,
+        record.score_mean,
+    );
+    let pt_allow = umaai_core::stats::tolerance_allow(
+        record.pt_sd,
+        record.games,
+        record.pt_sd,
+        n,
+        sigma,
+        rel,
+        record.pt_mean,
+    );
     let score_delta = score_mean - record.score_mean;
     let pt_delta = pt_mean - record.pt_mean;
     Verdict {

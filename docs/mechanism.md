@@ -139,7 +139,7 @@
 |---|---|---|---|---|
 | 比赛结算与铁心状态 | `data/events.json`、`check_points[].race_bonus` | `Race` | `action.rs::do_race`、`mod.rs::race_scale` / `race_pt_rate` / `special_race_stats_bonus` | `tests/mechanics.rs` |
 | 自选比赛义务区间 | `umaDB.json` `freeRaces` | `End` / `Race` | `settle.rs::settle_free_race_deadline`、`mod.rs::free_race_progress` | `game/mod.rs`（`free_race_*`）+ `tests/mechanics.rs` |
-| 比赛等级表与适性合并 | `umaDB.json` `properGround` / `properDistance`、`ai_config` `[presets.race_grades]` | 建局 / 还原 | `race_table::merge_race_grades`、`mod.rs::apply_uma_race_aptitudes` / `set_race_grades`、`session.rs::apply_race_aptitudes` | `game/race_table.rs` 单测 + `game/mod.rs::apply_uma_aptitudes_filters_race_table` |
+| 比赛等级表与适性合并 | `umaDB.json` `properGround` / `properDistance`、`ai_config` `[presets.race_grades]` | 建局 / 还原 | 引擎 `race_grades::merge_by_aptitude`、`mod.rs::apply_uma_race_aptitudes` / `set_race_grades`、`session.rs::apply_race_aptitudes` | 引擎 `race_grades` 单测 + `game/mod.rs::apply_uma_aptitudes_filters_race_table` |
 | 休息 / 出行 / 治病 | `consts.rest_probs`、`outing` | `Rest` / `Outing` / `Clinic` | `action.rs::do_rest` / `do_normal_outing` / `do_friend_outing` / `do_clinic` | `tests/mechanics.rs` |
 
 ## 5. 教诲窗口、汇报会与事件

@@ -189,11 +189,7 @@ fn play_with_engine(
     game.record_events = false;
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
-    game.run_stage(trainer, &mut rng)?;
-    while game.next() {
-        game.run_stage(trainer, &mut rng)?;
-    }
-    game.on_simulation_end(trainer, &mut rng)?;
+    game.run_full_game(trainer, &mut rng)?;
     Ok(Outcome {
         score: game.uma().calc_score()?,
         pt: game.uma().total_pt()?,
@@ -833,11 +829,7 @@ fn play_from_template(
     let mut game = template.clone();
     game.set_rule_master(seed);
     let mut rng = StdRng::seed_from_u64(seed);
-    game.run_stage(trainer, &mut rng)?;
-    while game.next() {
-        game.run_stage(trainer, &mut rng)?;
-    }
-    game.on_simulation_end(trainer, &mut rng)?;
+    game.run_full_game(trainer, &mut rng)?;
     Ok(Outcome {
         score: game.uma().calc_score()?,
         pt: game.uma().total_pt()?,
@@ -1551,11 +1543,7 @@ fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
         let mut game = env.build(&config)?;
         game.set_rule_master(seed);
         let mut rng = StdRng::seed_from_u64(seed);
-        game.run_stage(&trainer, &mut rng)?;
-        while game.next() {
-            game.run_stage(&trainer, &mut rng)?;
-        }
-        game.on_simulation_end(&trainer, &mut rng)?;
+        game.run_full_game(&trainer, &mut rng)?;
         let rows = trainer.rows();
         let train_rows: Vec<LuckRow> = rows
             .iter()

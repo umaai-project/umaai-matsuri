@@ -399,8 +399,8 @@ mod tests {
                 description: "速".to_string(),
                 score: Some(85000.0),
                 n: 2048,
+                ..umaai::decision::Candidate::default()
             }],
-            luck: None,
             extra: None,
         };
         let snap = LuckP90Snapshot {
