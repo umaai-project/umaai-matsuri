@@ -206,7 +206,7 @@ impl Game for MatsuriGame {
     fn apply_event(&mut self, event: &EventData, choice: usize, rng: &mut impl Rng) -> Result<()> {
         let before = self.key_state();
         // ① 引擎底座负责通用数值结算（含友人卡事件加成、ExtraStatus）
-        let mut result = self.base.apply_event(event, choice, rng);
+        let mut result = self.base.apply_base_event(event, choice, rng);
         // ② 幸运体质（`lucky_count` = 挡生病次数）：剧本侧是 add/remove_flags 的唯一结算点，
         //    在 `update_flags` 前拦截。不变量：`bad_trainer` 与 `Ill::BAD_TRAINER` 同置同清 →
         //    一起拦；**变胖（`Ill::FAT`）也是生病**，全部生病位一起挡（剧本口径）。
@@ -225,7 +225,7 @@ impl Game for MatsuriGame {
             );
         }
         if let Some(result) = &result {
-            // ③ 引擎 `BaseEvent::apply_event` 不结算 add/remove_flags，剧本侧补齐（变胖等状态）
+            // ③ 引擎 `BaseEvent::apply_base_event` 不结算 add/remove_flags，剧本侧补齐（变胖等状态）
             self.base.uma.update_flags(result);
             if umaai_core::diag::enabled() {
                 let add_flags = result

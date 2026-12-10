@@ -10,5 +10,5 @@ use anyhow::Result;
 /// 环境变量 `MATSURI_LOG_LEVEL` 覆盖配置值——生产默认 `warn`，现场排障时临时提到 `info`。
 pub fn init_logger(level_name: &str) -> Result<()> {
     let level_name = std::env::var("MATSURI_LOG_LEVEL").unwrap_or_else(|_| level_name.to_string());
-    umaai_cli::cli::init_logger(&level_name)
+    umaai_cli::logging::init_logger(&level_name)
 }
