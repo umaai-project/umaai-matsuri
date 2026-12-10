@@ -38,9 +38,9 @@ pub fn infer(args: InferArgs<'_>) -> Result<(PathBuf, Value)> {
     let data_root = args
         .data_root
         .map_or_else(default_data_root, Path::to_path_buf);
-    ensure_data(&data_root)?;
+    let static_data = ensure_data(&data_root)?;
     let engine = umaai::Config::load_with_overlay_file(&data_root, ".")?;
-    let data = Arc::new(MatsuriData::load(&data_root)?);
+    let data = Arc::new(MatsuriData::load(&data_root)?.with_card_skills(static_data));
     let config = MatsuriConfig::load_with_overlay_file(&data_root, ".")?;
     let mut session = open_session(&engine, Arc::clone(&data), config)?;
     let facts = Facts::build(&files, &mut session, data.as_ref(), &Tuning::default())?;

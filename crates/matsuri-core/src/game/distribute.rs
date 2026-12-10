@@ -18,7 +18,7 @@ use umasim::game::{Game, Person, PersonType};
 
 use super::MatsuriGame;
 use super::person::PersonOrigin;
-use umasim::game::{bucket_of, sample_bucket_once};
+use umasim::game::{bucket_of, resolve_training_slot, sample_bucket_once};
 
 use crate::diag;
 
@@ -190,27 +190,7 @@ impl MatsuriGame {
             return;
         }
         let p_i32 = person_index as i32;
-        if train_type > 4 {
-            // NPC / 均匀 [100; 5]：与 bucket_of(word, &[100; 5]) 逐位一致
-            let intended = ((((u128::from(word) * 500u128) >> 64) as i64) / 100) as usize;
-            let d = &self.base.distribution;
-            let chosen = if d[intended].len() >= TRAIN_CAP || d[intended].contains(&p_i32) {
-                let mut feasible = [100i32; 5];
-                for (t, w) in feasible.iter_mut().enumerate() {
-                    if d[t].len() >= TRAIN_CAP || d[t].contains(&p_i32) {
-                        *w = 0;
-                    }
-                }
-                bucket_of(word, &feasible)
-            } else {
-                Some(intended)
-            };
-            if let Some(train) = chosen {
-                self.base.distribution[train].push(p_i32);
-            }
-            return;
-        }
-        let dy = if person_index < self.base.deck.len() {
+        let dy = if train_type <= 4 && person_index < self.base.deck.len() {
             let card = &self.base.deck[person_index];
             let card_dy = if let Some(cache) = self.card_effects.get(person_index) {
                 if let Some((k, v)) = cache.shining_extra
@@ -230,35 +210,36 @@ impl MatsuriGame {
         } else {
             0
         };
-        let total = 500i64 + i64::from(dy);
-        let intended = if total > 0 && dy >= -100 {
-            let pick = ((u128::from(word) * total as u128) >> 64) as i64;
-            let before = (train_type as i64) * 100;
-            if pick < before {
-                (pick / 100) as usize
-            } else if pick < before + 100 + i64::from(dy) {
-                train_type
-            } else {
-                ((pick - i64::from(dy)) / 100) as usize
-            }
-        } else {
+        let weights = || {
             let mut weights = [100i32; 5];
-            weights[train_type] += dy;
-            bucket_of(word, &weights).unwrap_or(0)
+            if train_type <= 4 {
+                weights[train_type] += dy;
+            }
+            weights
+        };
+        let intended = if train_type > 4 {
+            // 均匀 [100; 5]：与 bucket_of(word, &[100; 5]) 逐位一致。
+            (((u128::from(word) * 500) >> 64) / 100) as usize
+        } else {
+            let total = 500i64 + i64::from(dy);
+            if dy >= -100 {
+                let pick = ((u128::from(word) * total as u128) >> 64) as i64;
+                let before = (train_type as i64) * 100;
+                if pick < before {
+                    (pick / 100) as usize
+                } else if pick < before + 100 + i64::from(dy) {
+                    train_type
+                } else {
+                    ((pick - i64::from(dy)) / 100) as usize
+                }
+            } else {
+                bucket_of(word, &weights()).unwrap_or(0)
+            }
         };
         let d = &self.base.distribution;
-        let chosen = if d[intended].len() >= TRAIN_CAP || d[intended].contains(&p_i32) {
-            let mut feasible = [100i32; 5];
-            feasible[train_type] += dy;
-            for (t, w) in feasible.iter_mut().enumerate() {
-                if d[t].len() >= TRAIN_CAP || d[t].contains(&p_i32) {
-                    *w = 0;
-                }
-            }
-            bucket_of(word, &feasible)
-        } else {
-            Some(intended)
-        };
+        let chosen = resolve_training_slot(word, intended, weights, |train| {
+            d[train].len() >= TRAIN_CAP || d[train].contains(&p_i32)
+        });
         if let Some(train) = chosen {
             self.base.distribution[train].push(p_i32);
         }

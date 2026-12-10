@@ -60,10 +60,12 @@ pub fn run(args: Args) -> Result<()> {
     // 配置两份同名不同位：默认层在数据根、覆盖层在当前目录（与离线档同约定）
     let mut cfg = Config::load_with_overlay_file(crate::DATA_ROOT, ".").context("载入配置失败")?;
     logging::init_logger(&cfg.output.log_level).context("初始化日志器失败")?;
-    Data::init(crate::DATA_ROOT)
-        .map(|_| ())
-        .context("引擎静态数据初始化失败")?;
-    let data = Arc::new(MatsuriData::load(crate::DATA_ROOT).context("载入剧本数据失败")?);
+    let static_data = Data::init(crate::DATA_ROOT).context("引擎静态数据初始化失败")?;
+    let data = Arc::new(
+        MatsuriData::load(crate::DATA_ROOT)
+            .context("载入剧本数据失败")?
+            .with_card_skills(static_data),
+    );
     let mut matsuri_cfg =
         MatsuriConfig::load_with_overlay_file(crate::DATA_ROOT, ".").context("载入剧本配置失败")?;
     crate::apply_search_threads(matsuri_cfg.search.threads);

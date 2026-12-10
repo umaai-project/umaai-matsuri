@@ -1,11 +1,7 @@
 //! FlatSearch 搜索训练员（ramen 式集成层）
 //!
-//! 决策面三类，全部走引擎 `FlatSearch`（扁平 MC + UCB + CRN），由
-//! `matsuri_config [search]` 的 `search_n` 与开关控制：
-//! - Train 主动作：`FlatSearch::search`，候选全量（ramen 口径，不剪枝）；
-//! - 教诲分配：手写价值矩阵先剪到 top-16，再对子集搜索；
-//! - 事件选项：`FlatSearch::search_with` + dummy action token，应用当前选项后
-//!   从 `event_queue` 的下一个事件继续（`event_cursor` 留在局面上）。
+//! 训练、教诲和事件由剧本选候选，采样与淘汰由引擎 `FlatSearch` 执行。
+//! Race 的训练/教诲在首轮归约后冻结剧本风险上下文；事件直接搜索选项索引。
 //!
 //! `search_n` 是**每个候选**的 rollout 次数（引擎口径）。搜索 interval 内全部
 //! `diag!` 由引擎 `DiagGuard` 静默，结束后只打一行摘要。
@@ -24,8 +20,7 @@ use umasim::game::{Game, Trainer, UmaFlagsExt};
 use umasim::search::objective::risk::{self as risk, RiskContext, RiskGate, RiskPick};
 use umasim::search::{
     ActionResult, FlatSearch, FlatSearchGame, OrderedRollouts, RolloutOutcome, SearchConfig,
-    SearchOutput, SearchProbe, SearchScheme, ShRanking, ShRoundView, TerminalRecord,
-    race_paired_diff, race_z_threshold,
+    SearchOutput, SearchProbe, SearchScheme, ShRanking, ShRoundView, race_paired_diff,
 };
 
 use crate::config::{MatsuriConfig, SearchSchemeKind, SearchScopeConfig};
@@ -55,10 +50,9 @@ const DARC_OBLIGATION_SLACK: u32 = 2;
 const DARC_DEFAULT_UNBIASED_EVAL_N: usize = 256;
 /// 引擎 SH 单轮样本组对齐粒度（覆盖引擎 `ai_config.toml` 的 UCB 1024 组长）
 const SH_GROUP_ALIGN: usize = 256;
-/// 自适应 CRN 配对 Racing 首轮批次样本数
+/// 验证 Race 既有首轮预算的固定样本数。
+#[cfg(test)]
 const RACE_INIT_N: usize = 64;
-/// 自适应 CRN 配对 Racing 触发统计显著性淘汰所需的最小有效配对数
-const RACE_MIN_PAIRED: usize = 32;
 
 umasim::define_terminal_record!(
     /// 一次 rollout 的终局五维 / PT / 官方评分（只做观测展示，不参与搜索排序）
@@ -167,10 +161,6 @@ impl<'a> PairedQuantileSh<'a> {
     }
 
     fn freeze_round_zero(&self, view: &ShRoundView<'_, MatsuriTerminalStats>) -> FrozenDarcContext {
-        let hand_pos = self
-            .index_map
-            .iter()
-            .position(|&orig| orig == self.hand_index);
         let r0_best = view
             .alive
             .iter()
@@ -182,69 +172,16 @@ impl<'a> PairedQuantileSh<'a> {
                     .then_with(|| b.cmp(&a))
             })
             .unwrap_or(0);
-        let r0_best_official = view
-            .terminal_results
-            .get(r0_best)
-            .map(|t| t.official_score.mean())
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0);
-        let hand_official = hand_pos
-            .and_then(|pos| view.terminal_results.get(pos))
-            .map(|t| t.official_score.mean())
-            .filter(|v| v.is_finite())
-            .unwrap_or(r0_best_official);
-        let mut best_official = view
-            .terminal_results
-            .iter()
-            .map(|t| t.official_score.mean())
-            .filter(|v| v.is_finite())
-            .fold(f64::NEG_INFINITY, f64::max);
-        if !best_official.is_finite() {
-            best_official = hand_official;
-        }
-        let rollout_stdev = hand_pos
-            .and_then(|pos| view.terminal_results.get(pos))
-            .map(|t| t.official_score.stdev())
-            .filter(|sd| sd.is_finite() && *sd > 0.0)
-            .or_else(|| {
-                view.terminal_results
-                    .get(r0_best)
-                    .map(|t| t.official_score.stdev())
-                    .filter(|sd| sd.is_finite() && *sd > 0.0)
-            })
-            .or_else(|| {
-                view.action_results
-                    .get(r0_best)
-                    .map(|r| r.stdev())
-                    .filter(|sd| sd.is_finite() && *sd > 0.0)
-            })
-            .unwrap_or(0.0);
-        let career_failed_rate = view
-            .terminal_results
-            .get(r0_best)
-            .map(|t| t.career_failed.mean())
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0);
-        let preview_input = DecisionInput {
-            turn: self.game.turn(),
-            surface: self.surface,
-            hand_official_score: hand_official,
-            best_official_score: best_official,
-            rollout_stdev,
-            career_failed_rate,
-            missed_great_success: false,
-        };
-        let (z_luck, sigma_rem) = self
-            .trainer
-            .preview_luck(self.external_peek.as_ref(), preview_input);
-        let gate = self.trainer.build_gate(self.game);
-        let lambda = risk::effective_lambda(&self.trainer.scope.darc.risk(), z_luck, gate);
-        FrozenDarcContext {
-            lambda,
-            z_luck,
-            sigma_rem,
-            gate,
-        }
+        self.trainer.freeze_risk(
+            self.game,
+            self.surface,
+            self.index_map,
+            self.hand_index,
+            self.external_peek.as_ref(),
+            r0_best,
+            view.action_results,
+            view.terminal_results,
+        )
     }
 
     fn rank_round(&mut self, view: &ShRoundView<'_, MatsuriTerminalStats>) -> Result<ShRanking> {
@@ -461,7 +398,6 @@ fn preview_on_tracker(
     }
 }
 
-/// 从搜索输出提取 `LuckTracker` 所需的 `(hand_official, best_official, rollout_stdev, career_failed_rate)`
 /// 把索引候选的搜索结果换成真实动作列表（候选空间与 `actions` 一致时）
 fn with_actions<A, D>(out: SearchOutput<usize, D>, actions: Vec<A>) -> SearchOutput<A, D> {
     SearchOutput {
@@ -474,22 +410,39 @@ fn with_actions<A, D>(out: SearchOutput<usize, D>, actions: Vec<A>) -> SearchOut
     }
 }
 
+/// 从搜索输出提取运气追踪所需的官方分与波动。
 fn extract_luck_stats<A>(
     out: &SearchOutput<A, MatsuriTerminalStats>,
     index_map: &[usize],
     hand_index: usize,
     fallback_hand: Option<&SearchCandidate>,
 ) -> (f64, f64, f64, f64) {
-    let engine_pick = out.best_action_idx;
-    let engine_official = out
-        .terminal_results
+    luck_stats_for_pick(
+        &out.action_results,
+        &out.terminal_results,
+        out.best_action_idx,
+        index_map,
+        hand_index,
+        fallback_hand,
+    )
+}
+
+fn luck_stats_for_pick(
+    action_results: &[ActionResult],
+    terminal_results: &[MatsuriTerminalStats],
+    engine_pick: usize,
+    index_map: &[usize],
+    hand_index: usize,
+    fallback_hand: Option<&SearchCandidate>,
+) -> (f64, f64, f64, f64) {
+    let engine_official = terminal_results
         .get(engine_pick)
         .map(|t| t.official_score.mean())
         .filter(|v| v.is_finite())
         .unwrap_or(0.0);
     let hand_pos = index_map.iter().position(|&orig| orig == hand_index);
     let hand_official = hand_pos
-        .and_then(|pos| out.terminal_results.get(pos))
+        .and_then(|pos| terminal_results.get(pos))
         .map(|t| t.official_score.mean())
         .filter(|v| v.is_finite())
         .or_else(|| {
@@ -498,8 +451,7 @@ fn extract_luck_stats<A>(
                 .filter(|v| v.is_finite())
         })
         .unwrap_or(engine_official);
-    let mut best_official = out
-        .terminal_results
+    let mut best_official = terminal_results
         .iter()
         .map(|t| t.official_score.mean())
         .filter(|v| v.is_finite())
@@ -512,26 +464,24 @@ fn extract_luck_stats<A>(
     if !best_official.is_finite() {
         best_official = hand_official;
     }
-    let rollout_stdev = out
-        .terminal_results
+    let rollout_stdev = terminal_results
         .get(engine_pick)
         .map(|t| t.official_score.stdev())
         .filter(|sd| sd.is_finite() && *sd > 0.0)
         .or_else(|| {
             hand_pos
-                .and_then(|pos| out.terminal_results.get(pos))
+                .and_then(|pos| terminal_results.get(pos))
                 .map(|t| t.official_score.stdev())
                 .filter(|sd| sd.is_finite() && *sd > 0.0)
         })
         .or_else(|| {
-            out.action_results
+            action_results
                 .get(engine_pick)
                 .map(|r| r.stdev())
                 .filter(|sd| sd.is_finite() && *sd > 0.0)
         })
         .unwrap_or(0.0);
-    let career_failed_rate = out
-        .terminal_results
+    let career_failed_rate = terminal_results
         .get(engine_pick)
         .map(|t| t.career_failed.mean())
         .filter(|v| v.is_finite())
@@ -760,6 +710,18 @@ impl MatsuriSearchTrainer {
                 }
             }
         }
+        // 对照臂只在 audit-arms 构建可用：构造期就拒绝，避免跑到第一次搜索才报错
+        if !umasim::search::audit_arms_supported() {
+            match &search.scheme {
+                SearchScheme::Ucb if search.use_ucb => {
+                    bail!("UCB 分配需要 audit-arms 构建（--features audit-arms）");
+                }
+                SearchScheme::Sh { .. } => {
+                    bail!("SH 分配需要 audit-arms 构建（--features audit-arms）");
+                }
+                _ => {}
+            }
+        }
         let pt_favor_rate = search.pt_favor_rate;
         let scope = config.search.clone();
         let fallback = MatsuriTrainer::new(config.clone());
@@ -832,6 +794,80 @@ impl MatsuriSearchTrainer {
             obligation_pending: game.is_obligation_pending(DARC_OBLIGATION_SLACK),
             checkpoint_tight: game.is_checkpoint_tight(DARC_GATE_HORIZON),
             ill: !game.uma().flags.ill.is_empty(),
+        }
+    }
+
+    /// 用首轮归约结果和剧本运气信号冻结本次决策的风险上下文。
+    #[allow(clippy::too_many_arguments)]
+    fn freeze_risk(
+        &self,
+        game: &MatsuriGame,
+        surface: DecisionSurface,
+        index_map: &[usize],
+        hand_index: usize,
+        external: Option<&ExternalLuck>,
+        r0_best: usize,
+        action_results: &[ActionResult],
+        terminal_results: &[MatsuriTerminalStats],
+    ) -> FrozenDarcContext {
+        let hand_pos = index_map.iter().position(|&orig| orig == hand_index);
+        let r0_best_official = terminal_results
+            .get(r0_best)
+            .map(|t| t.official_score.mean())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let hand_official = hand_pos
+            .and_then(|pos| terminal_results.get(pos))
+            .map(|t| t.official_score.mean())
+            .filter(|v| v.is_finite())
+            .unwrap_or(r0_best_official);
+        let mut best_official = terminal_results
+            .iter()
+            .map(|t| t.official_score.mean())
+            .filter(|v| v.is_finite())
+            .fold(f64::NEG_INFINITY, f64::max);
+        if !best_official.is_finite() {
+            best_official = hand_official;
+        }
+        let rollout_stdev = hand_pos
+            .and_then(|pos| terminal_results.get(pos))
+            .map(|t| t.official_score.stdev())
+            .filter(|sd| sd.is_finite() && *sd > 0.0)
+            .or_else(|| {
+                terminal_results
+                    .get(r0_best)
+                    .map(|t| t.official_score.stdev())
+                    .filter(|sd| sd.is_finite() && *sd > 0.0)
+            })
+            .or_else(|| {
+                action_results
+                    .get(r0_best)
+                    .map(|r| r.stdev())
+                    .filter(|sd| sd.is_finite() && *sd > 0.0)
+            })
+            .unwrap_or(0.0);
+        let career_failed_rate = terminal_results
+            .get(r0_best)
+            .map(|t| t.career_failed.mean())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let preview_input = DecisionInput {
+            turn: game.turn(),
+            surface,
+            hand_official_score: hand_official,
+            best_official_score: best_official,
+            rollout_stdev,
+            career_failed_rate,
+            missed_great_success: false,
+        };
+        let (z_luck, sigma_rem) = self.preview_luck(external, preview_input);
+        let gate = self.build_gate(game);
+        let lambda = risk::effective_lambda(&self.scope.darc.risk(), z_luck, gate);
+        FrozenDarcContext {
+            lambda,
+            z_luck,
+            sigma_rem,
+            gate,
         }
     }
 
@@ -1455,348 +1491,83 @@ impl MatsuriSearchTrainer {
         Ok((subset, keep, hand))
     }
 
-    /// 自适应 CRN 配对 Racing 搜索内核（支持纯均值与 D-ARC 存活集/右尾保护对齐）
-    ///
-    /// 从 `RACE_INIT_N = 64` 起步按倍增批次推进至 `search_n` 上限；所有存活候选共享同索引 CRN 种子，
-    /// 每轮计算头名与各候选的配对差均值与配对标准误，按自适应 Z 阈值淘汰统计显著落后候选；
-    /// 仅剩 1 个存活候选时提前终止。严格只消耗 1 次 decision RNG。
-    ///
-    /// 当 `darc_ctx` 为 `Some`（`Race + D-ARC`）时：
-    /// - 首轮结束冻结 `(lambda, z_luck, sigma_rem, gate)`，后续轮次零漂移复用；
-    /// - 当 `lambda > 0` 时，每轮在同 `n` 存活集上以 `risk::rank` 保护 D-ARC 首选与目标分不劣于
-    ///   均值头名的右尾候选，避免高方差胡牌路线在均值淘汰轮被误杀；
-    /// - 终局仅在同 `n` 存活集 `alive` 内裁决 D-ARC 最优动作，杜绝不等样本数下的 UCVaR 偏差。
-    fn run_race_search_inner<F>(
+    /// 首轮归约后由剧本冻结 D-ARC 信号，再由引擎完成同一次 Race。
+    #[allow(clippy::too_many_arguments)]
+    fn run_race_with_darc<F>(
         &self,
         game: &MatsuriGame,
         num_candidates: usize,
         rng: &mut StdRng,
-        darc_ctx: Option<(DecisionSurface, &[usize], usize)>,
+        surface: DecisionSurface,
+        index_map: &[usize],
+        hand_index: usize,
         rollout: F,
-    ) -> Result<(
-        SearchOutput<usize, MatsuriTerminalStats>,
-        Option<DarcDecision>,
-    )>
+    ) -> Result<(SearchOutput<usize, MatsuriTerminalStats>, DarcDecision)>
     where
         F: Fn(&MatsuriGame, usize, u64) -> Result<RolloutOutcome<MatsuriTerminal>> + Sync,
     {
-        if num_candidates == 0 {
-            bail!("没有可用动作");
-        }
-        let cfg = self.search.config();
-        let target_n = cfg.search_n.max(1);
-        let total_turns = game.max_turn() as usize + 1;
-        let remain_turns = total_turns.saturating_sub(game.turn() as usize) as f64;
-        let radical_factor = (remain_turns / total_turns as f64).powf(0.5) * cfg.radical_factor_max;
-        let seeds = RolloutSeeds::from_rng(rng);
-        let stage_key = game.crn_stage_key();
-        let _diag_guard = DiagGuard::suppress();
-        let probe_started = Instant::now();
-
-        let num_actions = num_candidates;
-        let mut action_results: Vec<ActionResult> =
-            (0..num_actions).map(|_| ActionResult::new()).collect();
-        let mut terminal_results: Vec<MatsuriTerminalStats> =
-            vec![MatsuriTerminalStats::default(); num_actions];
-        let mut ordered_scores: Vec<Vec<Option<f64>>> =
-            (0..num_actions).map(|_| Vec::new()).collect();
-        let mut planned = vec![0usize; num_actions];
-        let mut failed = vec![0usize; num_actions];
-        let mut alive: Vec<usize> = (0..num_actions).collect();
-        let mut n_planned = 0usize;
-        let mut race_rounds: Vec<Vec<usize>> = Vec::new();
-        let best_action_idx: usize;
-
-        let external_peek = darc_ctx.as_ref().and_then(|_| self.peek_external_luck());
-        let mut frozen_darc: Option<FrozenDarcContext> = None;
-
-        loop {
-            let next_target = if n_planned == 0 {
-                RACE_INIT_N.min(target_n)
-            } else {
-                (n_planned * 2).min(target_n)
-            };
-            let batch = next_target.saturating_sub(n_planned);
-            let offset = n_planned;
-
-            let total_jobs = alive.len() * batch;
-            let outcomes: Vec<Result<RolloutOutcome<MatsuriTerminal>>> = (0..total_jobs)
-                .into_par_iter()
-                .map(|job| {
-                    let alive_pos = job / batch;
-                    let k = job % batch;
-                    let cand_idx = alive[alive_pos];
-                    rollout(game, cand_idx, seeds.seed_at(offset + k))
-                })
-                .collect();
-
-            for (alive_pos, &cand_idx) in alive.iter().enumerate() {
-                planned[cand_idx] += batch;
-                let base = alive_pos * batch;
-                for k in 0..batch {
-                    match &outcomes[base + k] {
-                        Ok(v) => {
-                            action_results[cand_idx].add(v.score);
-                            v.terminal.accumulate_into(&mut terminal_results[cand_idx]);
-                            ordered_scores[cand_idx].push(Some(v.score));
-                        }
-                        Err(_) => {
-                            failed[cand_idx] += 1;
-                            ordered_scores[cand_idx].push(None);
-                        }
-                    }
-                }
+        let external_peek = self.peek_external_luck();
+        let primed = self
+            .search
+            .sample_race_first(game, num_candidates, rng, rollout)?;
+        let first = primed.first_round();
+        let frozen = self.freeze_risk(
+            game,
+            surface,
+            index_map,
+            hand_index,
+            external_peek.as_ref(),
+            first.leader_idx,
+            first.action_results,
+            first.terminal_results,
+        );
+        let config = self.scope.darc.risk();
+        let result = primed.finish(Some((
+            &config,
+            RiskContext {
+                z_luck: frozen.z_luck,
+                sigma_rem: frozen.sigma_rem,
+                gate: frozen.gate,
+            },
+        )))?;
+        let external = self.take_external_luck();
+        let out = result.output;
+        let picked = out.best_action_idx;
+        let engine_sub = result.mean_best_action_idx;
+        let trace = result.risk_pick.map(|best| {
+            let chosen_orig = index_map[picked];
+            let engine_orig = index_map[engine_sub];
+            DarcTrace {
+                lambda: frozen.lambda,
+                z_luck: frozen.z_luck,
+                sigma_rem: frozen.sigma_rem,
+                delta: best.delta,
+                gate: frozen.gate,
+                engine_pick: engine_orig,
+                flipped: chosen_orig != engine_orig,
+                chosen_ucvar: best.ucvar,
+                chosen_objective: best.objective,
+                chosen_penalty: best.penalty,
             }
-            n_planned = next_target;
-
-            alive.retain(|&idx| action_results[idx].count() > 0);
-            if alive.is_empty() {
-                bail!("所有存活候选动作的 rollout 均失败，搜索结果不可用");
-            }
-
-            let leader = alive
-                .iter()
-                .copied()
-                .max_by(|&a, &b| {
-                    action_results[a]
-                        .weighted_mean(radical_factor)
-                        .total_cmp(&action_results[b].weighted_mean(radical_factor))
-                        .then_with(|| b.cmp(&a))
-                })
-                .unwrap_or(alive[0]);
-
-            // 首轮结束后冻结 D-ARC 上下文（与 PairedQuantileSh 零漂移口径一致）
-            if let (None, Some((surface, index_map, hand_index))) = (frozen_darc, darc_ctx) {
-                let hand_pos = index_map.iter().position(|&orig| orig == hand_index);
-                let r0_best_official = terminal_results
-                    .get(leader)
-                    .map(|t| t.official_score.mean())
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(0.0);
-                let hand_official = hand_pos
-                    .and_then(|pos| terminal_results.get(pos))
-                    .map(|t| t.official_score.mean())
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(r0_best_official);
-                let mut best_official = terminal_results
-                    .iter()
-                    .map(|t| t.official_score.mean())
-                    .filter(|v| v.is_finite())
-                    .fold(f64::NEG_INFINITY, f64::max);
-                if !best_official.is_finite() {
-                    best_official = hand_official;
-                }
-                let rollout_stdev = hand_pos
-                    .and_then(|pos| terminal_results.get(pos))
-                    .map(|t| t.official_score.stdev())
-                    .filter(|sd| sd.is_finite() && *sd > 0.0)
-                    .or_else(|| {
-                        terminal_results
-                            .get(leader)
-                            .map(|t| t.official_score.stdev())
-                            .filter(|sd| sd.is_finite() && *sd > 0.0)
-                    })
-                    .or_else(|| {
-                        action_results
-                            .get(leader)
-                            .map(|r| r.stdev())
-                            .filter(|sd| sd.is_finite() && *sd > 0.0)
-                    })
-                    .unwrap_or(0.0);
-                let career_failed_rate = terminal_results
-                    .get(leader)
-                    .map(|t| t.career_failed.mean())
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(0.0);
-                let preview_input = DecisionInput {
-                    turn: game.turn(),
-                    surface,
-                    hand_official_score: hand_official,
-                    best_official_score: best_official,
-                    rollout_stdev,
-                    career_failed_rate,
-                    missed_great_success: false,
-                };
-                let (z_luck, sigma_rem) = self.preview_luck(external_peek.as_ref(), preview_input);
-                let gate = self.build_gate(game);
-                let lambda = risk::effective_lambda(&self.scope.darc.risk(), z_luck, gate);
-                frozen_darc = Some(FrozenDarcContext {
-                    lambda,
-                    z_luck,
-                    sigma_rem,
-                    gate,
-                });
-            }
-
-            if alive.len() == 1 || n_planned >= target_n {
-                race_rounds.push(alive.clone());
-                best_action_idx = leader;
-                break;
-            }
-
-            // 当 D-ARC 激活（lambda > 0）时，在同 n 存活集上保护右尾候选不被均值检验误杀
-            let mut darc_protected = vec![false; num_actions];
-            if let Some(frozen) = frozen_darc
-                && frozen.lambda > 0.0
-                && let Some(leader_local) = alive.iter().position(|&idx| idx == leader)
-            {
-                let alive_rows: Vec<Vec<Option<f64>>> = alive
-                    .iter()
-                    .map(|&idx| ordered_scores[idx].clone())
-                    .collect();
-                if let Some(picks) = risk::rank(
-                    &alive_rows,
-                    leader_local,
-                    &self.scope.darc.risk(),
-                    &RiskContext {
-                        z_luck: frozen.z_luck,
-                        sigma_rem: frozen.sigma_rem,
-                        gate: frozen.gate,
-                    },
-                ) {
-                    if let Some(top) = picks.first() {
-                        darc_protected[alive[top.index]] = true;
-                    }
-                    let leader_obj = picks
-                        .iter()
-                        .find(|p| p.index == leader_local)
-                        .map(|p| p.objective)
-                        .unwrap_or(f64::NEG_INFINITY);
-                    for p in &picks {
-                        if p.objective >= leader_obj {
-                            darc_protected[alive[p.index]] = true;
-                        }
-                    }
-                }
-            }
-
-            let z = race_z_threshold(n_planned);
-            let leader_wmean = action_results[leader].weighted_mean(radical_factor);
-            alive.retain(|&idx| {
-                if idx == leader || darc_protected[idx] {
-                    return true;
-                }
-                if action_results[idx].weighted_mean(radical_factor) >= leader_wmean {
-                    return true;
-                }
-                let (pair_count, mean_d, paired_se) =
-                    race_paired_diff(&ordered_scores[leader], &ordered_scores[idx]);
-                !(pair_count >= RACE_MIN_PAIRED && mean_d > 0.0 && mean_d >= z * paired_se)
-            });
-            race_rounds.push(alive.clone());
-
-            if alive.len() == 1 {
-                best_action_idx = alive[0];
-                break;
-            }
-        }
-
-        // 在同 n 存活集 alive 上完成终局 D-ARC 裁决（避免已淘汰小样本候选的 UCVaR 偏差）
-        let mut final_best = best_action_idx;
-        let darc_decision = if let Some((_surface, index_map, hand_index)) = darc_ctx {
-            let external = self.take_external_luck();
-            let frozen = frozen_darc.unwrap_or(FrozenDarcContext {
-                lambda: 0.0,
-                z_luck: None,
-                sigma_rem: None,
-                gate: self.build_gate(game),
-            });
-            let engine_sub = best_action_idx;
-            let leader_local = alive.iter().position(|&idx| idx == engine_sub).unwrap_or(0);
-            let alive_rows: Vec<Vec<Option<f64>>> = alive
-                .iter()
-                .map(|&idx| ordered_scores[idx].clone())
-                .collect();
-            let picked_darc = risk::pick(
-                &alive_rows,
-                leader_local,
-                &self.scope.darc.risk(),
-                &RiskContext {
-                    z_luck: frozen.z_luck,
-                    sigma_rem: frozen.sigma_rem,
-                    gate: frozen.gate,
-                },
-            );
-            let (picked, trace) = match picked_darc {
-                Some(best) => {
-                    let chosen_sub = alive[best.index];
-                    let chosen_orig = index_map[chosen_sub];
-                    let engine_orig = index_map[engine_sub];
-                    (
-                        chosen_sub,
-                        Some(DarcTrace {
-                            lambda: frozen.lambda,
-                            z_luck: frozen.z_luck,
-                            sigma_rem: frozen.sigma_rem,
-                            delta: best.delta,
-                            gate: frozen.gate,
-                            engine_pick: engine_orig,
-                            flipped: chosen_orig != engine_orig,
-                            chosen_ucvar: best.ucvar,
-                            chosen_objective: best.objective,
-                            chosen_penalty: best.penalty,
-                        }),
-                    )
-                }
-                None => (engine_sub, None),
-            };
-            final_best = picked;
-            let tmp_out = SearchOutput::with_terminals_and_best(
-                (0..num_actions).collect(),
-                action_results.clone(),
-                terminal_results.clone(),
-                radical_factor,
-                engine_sub,
-            )?;
-            let (hand_official, best_official, _, _) =
-                extract_luck_stats(&tmp_out, index_map, hand_index, None);
-            Some(DarcDecision {
+        });
+        let (hand_official, best_official, _, _) = luck_stats_for_pick(
+            &out.action_results,
+            &out.terminal_results,
+            engine_sub,
+            index_map,
+            hand_index,
+            None,
+        );
+        Ok((
+            out,
+            DarcDecision {
                 picked,
                 trace,
                 hand_official,
                 best_official,
                 is_external: external.is_some(),
-            })
-        } else {
-            None
-        };
-
-        let mut out = SearchOutput::with_terminals_and_best(
-            (0..num_actions).collect(),
-            action_results,
-            terminal_results,
-            radical_factor,
-            final_best,
-        )?;
-        if cfg.record_ordered_rollouts {
-            out.ordered_rollouts = Some(OrderedRollouts {
-                root_seed: seeds.root(),
-                per_candidate: ordered_scores,
-            });
-        }
-
-        let succeeded: Vec<usize> = out
-            .action_results
-            .iter()
-            .map(|r| r.count() as usize)
-            .collect();
-        let probe = SearchProbe {
-            turn: game.turn() as usize,
-            stage_key,
-            candidates: num_actions,
-            planned,
-            succeeded,
-            failed,
-            radical_factor,
-            best_action_idx: final_best,
-            sh_rounds: race_rounds,
-            started: probe_started,
-            elapsed: probe_started.elapsed(),
-        };
-        if let Ok(mut list) = self.probe.lock() {
-            list.push(probe);
-        }
-        Ok((out, darc_decision))
+            },
+        ))
     }
 
     /// 自适应 CRN 配对 Racing 搜索内核（无 D-ARC，供 Event 与固定根评测复用）
@@ -1810,10 +1581,12 @@ impl MatsuriSearchTrainer {
     where
         F: Fn(&MatsuriGame, &Action, u64) -> Result<RolloutOutcome<MatsuriTerminal>> + Sync,
     {
-        let (out, _) =
-            self.run_race_search_inner(game, actions.len(), rng, None, |g, index, seed| {
-                rollout(g, &actions[index], seed)
-            })?;
+        let out = self.search.search_indices_with_terminal(
+            game,
+            actions.len(),
+            rng,
+            |g, index, seed| rollout(g, &actions[index], seed),
+        )?;
         Ok(with_actions(out, actions.to_vec()))
     }
 
@@ -1852,11 +1625,13 @@ impl MatsuriSearchTrainer {
     ) -> Result<(SearchOutput<Action, MatsuriTerminalStats>, DarcDecision)> {
         if self.scope.scheme == SearchSchemeKind::Race {
             if self.scope.darc.is_enabled() {
-                let (out, decision) = self.run_race_search_inner(
+                let (out, decision) = self.run_race_with_darc(
                     game,
                     subset.len(),
                     rng,
-                    Some((surface, index_map, hand_index)),
+                    surface,
+                    index_map,
+                    hand_index,
                     |g, index, seed| {
                         self.search.simulate_common_extract(
                             g,
@@ -1867,7 +1642,6 @@ impl MatsuriSearchTrainer {
                         )
                     },
                 )?;
-                let decision = decision.expect("darc_ctx=Some 必须返回 DarcDecision");
                 return Ok((with_actions(out, subset.to_vec()), decision));
             }
             let out = self.run_race_search(game, subset, rng, |g, a, seed| {
@@ -2285,9 +2059,7 @@ impl MatsuriSearchTrainer {
 
     /// 事件选项搜索
     ///
-    /// 事件不是 `Action`：用 dummy token 走 `FlatSearch::search_with` 复用同一套
-    /// UCB / CRN；闭包内 fork → 应用当前选项 → 从 `event_queue` 下一事件继续 →
-    /// 再跑后续 stage 到终局。
+    /// 按选项索引搜索；rollout 应用当前选项后从事件队列的下一项继续。
     fn search_event(
         &self,
         game: &MatsuriGame,
@@ -2300,19 +2072,12 @@ impl MatsuriSearchTrainer {
             .fallback
             .select_event_choice(game, event, choices, &mut dummy_rng)?;
         let started = Instant::now();
-        let out = match self.scope.scheme {
-            SearchSchemeKind::Race => {
-                self.run_race_search_inner(game, choices.len(), rng, None, |g, index, seed| {
-                    self.run_event_rollout(g, event, index, seed)
-                })?
-                .0
-            }
-            SearchSchemeKind::Ucb | SearchSchemeKind::Sh => self
-                .search
-                .search_indices_with_terminal(game, choices.len(), rng, |g, index, seed| {
-                    self.run_event_rollout(g, event, index, seed)
-                })?,
-        };
+        let out = self.search.search_indices_with_terminal(
+            game,
+            choices.len(),
+            rng,
+            |g, index, seed| self.run_event_rollout(g, event, index, seed),
+        )?;
         let picked = out.best_action_idx;
         let unbiased = self.eval_event_unbiased(game, event, picked, rng)?;
         if self.scope.darc.is_enabled() && self.peek_external_luck().is_none() {
@@ -4097,11 +3862,13 @@ mod tests {
         let index_map = [0usize, 1, 2];
         let mut rng = StdRng::seed_from_u64(8902);
         let (out, decision) = trainer
-            .run_race_search_inner(
+            .run_race_with_darc(
                 &game,
                 actions.len(),
                 &mut rng,
-                Some((DecisionSurface::Train, &index_map, 0)),
+                DecisionSurface::Train,
+                &index_map,
+                0,
                 |g, index, seed| {
                     let common = ((seed % 400) as f64) - 200.0;
                     let bucket = seed % 10;
@@ -4123,7 +3890,6 @@ mod tests {
                 },
             )
             .expect("race darc inner");
-        let decision = decision.expect("darc decision");
         let trace = decision.trace.expect("darc trace");
 
         assert_eq!(
@@ -4149,6 +3915,20 @@ mod tests {
         assert!(trace.flipped, "DarcTrace 应记录相对均值头名的翻转");
         assert_eq!(trace.engine_pick, 0);
         assert!(trace.lambda > 0.0);
+        let probe = trainer
+            .probe
+            .lock()
+            .expect("probe lock")
+            .pop()
+            .expect("race probe");
+        assert_eq!(probe.sh_rounds, vec![vec![0, 1]; 3]);
+        assert_eq!(probe.planned, vec![256, 256, RACE_INIT_N]);
+        assert_eq!(probe.succeeded, probe.planned);
+        assert_eq!(probe.failed, vec![0; 3]);
+        assert_eq!(probe.best_action_idx, 1);
+        let mut control_rng = StdRng::seed_from_u64(8902);
+        control_rng.next_u64();
+        assert_eq!(rng.next_u64(), control_rng.next_u64());
     }
 
     /// `Race` 与 `Sh`（开/关 D-ARC）均准确填充 `paired_se` 与 `eliminated`（含末轮同 `n` 被淘汰者）

@@ -202,9 +202,9 @@ pub fn eval(args: EvalArgs<'_>) -> Result<(PathBuf, EvalReport)> {
     let data_root = args
         .data_root
         .map_or_else(default_data_root, Path::to_path_buf);
-    matsuri_ai::session::ensure_data(&data_root)?;
+    let static_data = matsuri_ai::session::ensure_data(&data_root)?;
     let engine = umaai::Config::load_with_overlay_file(&data_root, ".")?;
-    let data = Arc::new(MatsuriData::load(&data_root)?);
+    let data = Arc::new(MatsuriData::load(&data_root)?.with_card_skills(static_data));
     let base = MatsuriConfig::load_with_overlay_file(&data_root, ".")?;
     let master = engine.sim.seed;
     let version = env!("CARGO_PKG_VERSION").to_string();

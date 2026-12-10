@@ -36,7 +36,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
   - **机制子域**：`distribute.rs`（训练分布与社交人头落位）、`train.rs`（常规训练与演目排练）、`advice.rs`（教诲传授/改派/转成与效果）、`festa.rs`（进度汇报会、合宿与午式骏大祭演出）、`event.rs`（剧本与友人事件）、`settle.rs`（回合末结算）、`person.rs` / `roster.rs` / `deck.rs`（角色、担当分配与卡组）、`restore.rs`（在线帧还原）、`race_table.rs`（按马娘适性合并比赛等级表）。
 - **AI 决策与估值**：
   - `trainer.rs`：手写训练员（守门链、打分表、教诲分配与 rollout 基策）。
-  - `search.rs`：FlatSearch 搜索训练员 `MatsuriSearchTrainer`（训练/教诲/事件三路搜索与叶估）。
+  - `search.rs`：FlatSearch 搜索训练员 `MatsuriSearchTrainer`（训练/教诲/事件三路搜索与叶估）。 Race 的首轮采样与续跑均在引擎；剧本在首轮归约后提供固定风险上下文，并负责候选、结果解释与运气结算。
   - `value.rs`：训练员估值层（官方评分边际、`pt_favor` 与动作/事件折算；私有模块）。
 
 ### `crates/matsuri-sim`（离线模拟 lib）
@@ -84,7 +84,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 - **契约 trait impl 不可拆文件**：同一个 trait（如 `Game`）的 `impl` 必须整体落在同一文件（`traits.rs`）。
 - **`Deref` 底座不得与契约同名**：`BaseGame` 的公开方法不得与 `Game` 契约方法同名。
 - **可见性分级**：crate 内跨模块调用标 `pub(crate)`；跨 crate 消费面标 `pub`。
-- **数据与配置注入**：lib 侧不写死路径（`MatsuriData::load` / `MatsuriConfig::load*` / `Data::init` 的根由调用方注入）；bin 数据根为代码级常量（`matsuri-cli/src/main.rs` 的 `DATA_ROOT`），工作目录存在同名 `ai_config.toml` / `matsuri_config.toml` 时覆盖合并；未知键严格报错。
+- **数据与配置注入**：lib 侧不写死路径（`MatsuriData::load` / `MatsuriConfig::load*` / `Data::init` 的根由调用方注入）；bin 数据根为代码级常量（`matsuri-cli/src/main.rs` 的 `DATA_ROOT`），工作目录存在同名 `ai_config.toml` / `matsuri_config.toml` 时覆盖合并；未知键严格报错。 目录宿主将已加载的引擎卡表经 `MatsuriData::with_card_skills` 注入；单独加载或解析剧本资产时使用全局灵感上限。
 - **`StageId` 显式赋号**：对外投影枚举值只增不改，修改已有编号会导致旧种子失效。
 - **呈现与决策分离**：`MatsuriView` 为纯只读值快照，不混入呈现文本或候选动作预览；`manual.rs` / 前端只消费 `MatsuriView` 与静态表。
 - **诊断埋点统一走 `diag!`**：机制与训练员状态变化统一使用 `crate::diag!`（target = `diagnostic`；预览与搜索 rollout 静默），不以 `log::info!` 直打业务状态。

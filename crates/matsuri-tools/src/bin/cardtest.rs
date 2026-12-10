@@ -30,7 +30,7 @@ use rand::rngs::StdRng;
 use umaai_core::Array5;
 use umaai_core::Data;
 use umaai_core::gamedata::{EventChoice, EventData};
-use umaai_core::stats::{Correct, paired, paired_runs_for_effect};
+use umaai_core::stats::{Correct, mean, paired, paired_runs_for_effect, stdev};
 use umasim::game::{Game, SupportCard, Trainer};
 
 /// 仓内数据根（相对仓根）
@@ -80,10 +80,14 @@ impl Env {
             .and_then(Path::parent)
             .context("crate 目录上溯两级即仓根")?;
         let data_root = root.join(DATA_ROOT);
-        Data::init(&data_root).context("引擎静态数据初始化失败")?;
+        let static_data = Data::init(&data_root).context("引擎静态数据初始化失败")?;
         let engine =
             umaai::Config::load_with_overlay_file(&data_root, ".").context("载入引擎配置失败")?;
-        let data = Arc::new(MatsuriData::load(&data_root).context("载入剧本数据失败")?);
+        let data = Arc::new(
+            MatsuriData::load(&data_root)
+                .context("载入剧本数据失败")?
+                .with_card_skills(static_data),
+        );
         let mut config = match parse_arg(args, "--matsuri-config") {
             Some(path) => MatsuriConfig::load(&path, None)
                 .with_context(|| format!("载入剧本配置失败: {path}"))?,
@@ -580,24 +584,6 @@ fn run_deck(
 // ---------------------------------------------------------------------------
 // 统计
 // ---------------------------------------------------------------------------
-
-/// 样本均值（空样本给 0）
-fn mean(values: &[f64]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    values.iter().sum::<f64>() / values.len() as f64
-}
-
-/// 样本标准差（n < 2 给 0）
-fn stdev(values: &[f64]) -> f64 {
-    if values.len() < 2 {
-        return 0.0;
-    }
-    let avg = mean(values);
-    let var = values.iter().map(|v| (v - avg).powi(2)).sum::<f64>() / (values.len() - 1) as f64;
-    var.sqrt()
-}
 
 /// 一组卡组的跑测结果
 struct DeckRun {

@@ -78,9 +78,13 @@ impl DarcConfig {
         self.enabled
     }
 
-    /// 覆盖启用开关（命令行探针 / 测试夹具用）
-    pub fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
+    /// 覆盖启用开关（值语义：返回新配置并保留其余超参；命令行探针用）
+    #[must_use]
+    pub fn with_override(mut self, enabled: Option<bool>) -> Self {
+        if let Some(enabled) = enabled {
+            self.enabled = enabled;
+        }
+        self
     }
 
     /// 校验全部超参范围与有限性

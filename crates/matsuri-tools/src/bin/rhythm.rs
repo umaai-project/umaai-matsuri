@@ -129,8 +129,12 @@ impl Env {
             .context("crate 目录上溯两级即仓根")?
             .to_path_buf();
         let data_root = root.join("data");
-        Data::init(&data_root).context("引擎静态数据初始化失败")?;
-        let data = Arc::new(MatsuriData::load(&data_root).context("载入剧本数据失败")?);
+        let static_data = Data::init(&data_root).context("引擎静态数据初始化失败")?;
+        let data = Arc::new(
+            MatsuriData::load(&data_root)
+                .context("载入剧本数据失败")?
+                .with_card_skills(static_data),
+        );
         Ok(Self { root, data })
     }
 }
