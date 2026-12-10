@@ -794,9 +794,9 @@ fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
         bail!("--scheme 缺少值（应为 ucb / sh / race）");
     }
     if args.iter().any(|arg| arg == "--darc") {
-        config.search.darc.enabled = true;
+        config.search.darc = matsuri_core::DarcConfig::default();
     } else if args.iter().any(|arg| arg == "--no-darc") {
-        config.search.darc.enabled = false;
+        config.search.darc = matsuri_core::DarcConfig::OFF;
     }
     if no_distilled {
         config.distilled = None;
@@ -2227,7 +2227,7 @@ fn cmd_gate(env: &Env, args: &[String]) -> Result<()> {
     // 3. 生产搜索 Race + D-ARC 固定根确定性与零 rollout 失败
     let mut search_cfg = env.config.clone();
     search_cfg.search.scheme = SearchSchemeKind::Race;
-    search_cfg.search.darc.enabled = true;
+    search_cfg.search.darc = matsuri_core::DarcConfig::default();
     search_cfg.search.search_n = search_n;
     let (root_game, actions) = capture_root(env, &search_cfg, seed0, 32)?;
     let eng_search = env.engine.search.clone().with_search_n(search_n);

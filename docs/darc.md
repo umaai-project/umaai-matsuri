@@ -1,7 +1,7 @@
 # D-ARC 阶段 1：1-ply 分布排序器与零滞后门控
 
 > 本文档记录 Wave 3 修净版 **D-ARC 阶段 1**（Distribution-Aware Risk Control）的数学定义、零滞后 `LuckTracker` 同步机制、作用面、可观测性与 1-ply 能力边界。
-> 核心实现见 [`crates/matsuri-core/src/darc.rs`](../crates/matsuri-core/src/darc.rs)（纯计算深模块）、[`crates/matsuri-core/src/search.rs`](../crates/matsuri-core/src/search.rs) 与 [`crates/matsuri-ai/src/session.rs`](../crates/matsuri-ai/src/session.rs)；配置入口为 [`data/matsuri_config.toml`](../data/matsuri_config.toml) 的 `[search.darc]` 段。
+> 排序与 λ 调度在引擎 [`umaai_next/crates/umasim/src/search/objective/risk.rs`](../umaai_next/crates/umasim/src/search/objective/risk.rs)（纯计算深模块）；剧本侧只留配置与诊断 [`crates/matsuri-core/src/risk_config.rs`](../crates/matsuri-core/src/risk_config.rs)、调度 [`crates/matsuri-core/src/search.rs`](../crates/matsuri-core/src/search.rs) 与在线接入 [`crates/matsuri-ai/src/session.rs`](../crates/matsuri-ai/src/session.rs)；配置入口为 [`data/matsuri_config.toml`](../data/matsuri_config.toml) 的 `[search.darc]` 段。
 
 ---
 

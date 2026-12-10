@@ -21,16 +21,17 @@ use umaai_core::diag::DiagGuard;
 use umaai_core::gamedata::{EventChoice, EventData};
 use umaai_core::{Data, RolloutSeeds};
 use umasim::game::{Game, Trainer, UmaFlagsExt};
+use umasim::search::objective::risk::{self as risk, RiskContext, RiskGate, RiskPick};
 use umasim::search::{
     ActionResult, FlatSearch, FlatSearchGame, OrderedRollouts, RolloutOutcome, SearchConfig,
     SearchOutput, SearchProbe, SearchScheme, ShRanking, ShRoundView, TerminalRecord,
 };
 
 use crate::config::{MatsuriConfig, SearchSchemeKind, SearchScopeConfig};
-use crate::darc::{self, DarcTrace, Gate as DarcGate};
 use crate::diag;
 use crate::game::{Action, MatsuriGame};
 use crate::luck::{ActualChoiceInput, DecisionInput, DecisionSurface, LuckTracker, P90Config};
+use crate::risk_config::DarcTrace;
 use crate::trainer::MatsuriTrainer;
 
 /// 两段教诲 Successive Halving 粗筛候选宽度
@@ -167,7 +168,7 @@ struct FrozenDarcContext {
     lambda: f64,
     z_luck: Option<f64>,
     sigma_rem: Option<f64>,
-    gate: DarcGate,
+    gate: RiskGate,
 }
 
 /// SH × D-ARC 配对分位排名器：首轮冻结风险预算，后续轮次在存活集上零漂移排序
@@ -180,7 +181,7 @@ struct PairedQuantileSh<'a> {
     external_peek: Option<ExternalLuck>,
     frozen: Option<FrozenDarcContext>,
     /// 末轮 `(chosen_sub, engine_sub, top_pick)`；供 `finalize` 校验 `chosen_sub == out.best_action_idx`
-    last_top_pick: Option<(usize, usize, darc::Pick)>,
+    last_top_pick: Option<(usize, usize, RiskPick)>,
 }
 
 impl<'a> PairedQuantileSh<'a> {
@@ -285,7 +286,7 @@ impl<'a> PairedQuantileSh<'a> {
             .trainer
             .preview_luck(self.external_peek.as_ref(), preview_input);
         let gate = self.trainer.build_gate(self.game);
-        let lambda = darc::effective_lambda(&self.trainer.scope.darc, z_luck, gate);
+        let lambda = risk::effective_lambda(&self.trainer.scope.darc.risk(), z_luck, gate);
         FrozenDarcContext {
             lambda,
             z_luck,
@@ -324,13 +325,15 @@ impl<'a> PairedQuantileSh<'a> {
             .iter()
             .map(|&idx| view.ordered_scores[idx].clone())
             .collect();
-        if let Some(picks) = darc::rank(
+        if let Some(picks) = risk::rank(
             &alive_rows,
             engine_pick_local,
-            &self.trainer.scope.darc,
-            frozen.z_luck,
-            frozen.sigma_rem,
-            frozen.gate,
+            &self.trainer.scope.darc.risk(),
+            &RiskContext {
+                z_luck: frozen.z_luck,
+                sigma_rem: frozen.sigma_rem,
+                gate: frozen.gate,
+            },
         ) {
             let ordered_alive = picks.iter().map(|p| view.alive[p.index]).collect();
             if let Some(top) = picks.first() {
@@ -367,7 +370,7 @@ impl<'a> PairedQuantileSh<'a> {
             };
             let (z_luck, sigma_rem) = self.trainer.preview_luck(external.as_ref(), preview_input);
             let gate = self.trainer.build_gate(self.game);
-            let lambda = darc::effective_lambda(&self.trainer.scope.darc, z_luck, gate);
+            let lambda = risk::effective_lambda(&self.trainer.scope.darc.risk(), z_luck, gate);
             FrozenDarcContext {
                 lambda,
                 z_luck,
@@ -398,13 +401,15 @@ impl<'a> PairedQuantileSh<'a> {
                 .as_ref()
                 .and_then(|ordered| ordered.per_candidate.get(picked))
                 .and_then(|row| {
-                    darc::pick(
+                    risk::pick(
                         std::slice::from_ref(row),
                         0,
-                        &self.trainer.scope.darc,
-                        frozen.z_luck,
-                        frozen.sigma_rem,
-                        frozen.gate,
+                        &self.trainer.scope.darc.risk(),
+                        &RiskContext {
+                            z_luck: frozen.z_luck,
+                            sigma_rem: frozen.sigma_rem,
+                            gate: frozen.gate,
+                        },
                     )
                 })
                 .map(|pick| {
@@ -762,7 +767,7 @@ impl MatsuriSearchTrainer {
             .search
             .pt_favor_rate
             .unwrap_or(config.deck.trainer.pt_favor_rate);
-        let darc_enabled = config.search.darc.enabled;
+        let darc_enabled = config.search.darc.is_enabled();
         match config.search.scheme {
             SearchSchemeKind::Ucb => {
                 if darc_enabled {
@@ -854,8 +859,8 @@ impl MatsuriSearchTrainer {
     }
 
     /// 构造当前局面的 D-ARC 安全门控
-    fn build_gate(&self, game: &MatsuriGame) -> DarcGate {
-        DarcGate {
+    fn build_gate(&self, game: &MatsuriGame) -> RiskGate {
+        RiskGate {
             early_turn: game.turn() < self.scope.darc.min_turn,
             obligation_pending: game.is_obligation_pending(DARC_OBLIGATION_SLACK),
             checkpoint_tight: game.is_checkpoint_tight(DARC_GATE_HORIZON),
@@ -895,7 +900,7 @@ impl MatsuriSearchTrainer {
     ) -> DarcDecision {
         let external = self.take_external_luck();
         let engine_pick = out.best_action_idx;
-        if !self.scope.darc.enabled {
+        if !self.scope.darc.is_enabled() {
             return DarcDecision {
                 picked: engine_pick,
                 trace: None,
@@ -918,13 +923,15 @@ impl MatsuriSearchTrainer {
         let (z_luck, sigma_rem) = self.preview_luck(external.as_ref(), preview_input);
         let gate = self.build_gate(game);
         let picked_darc = out.ordered_rollouts.as_ref().and_then(|ordered| {
-            darc::pick(
+            risk::pick(
                 &ordered.per_candidate,
                 engine_pick,
-                &self.scope.darc,
-                z_luck,
-                sigma_rem,
-                gate,
+                &self.scope.darc.risk(),
+                &RiskContext {
+                    z_luck,
+                    sigma_rem,
+                    gate,
+                },
             )
         });
         let (picked, trace) = match picked_darc {
@@ -967,7 +974,7 @@ impl MatsuriSearchTrainer {
         decision: &DarcDecision,
         unbiased_official: Option<f64>,
     ) {
-        if !self.scope.darc.enabled || decision.is_external {
+        if !self.scope.darc.is_enabled() || decision.is_external {
             return;
         }
         let chosen_official = out
@@ -1492,7 +1499,7 @@ impl MatsuriSearchTrainer {
     ///
     /// 当 `darc_ctx` 为 `Some`（`Race + D-ARC`）时：
     /// - 首轮结束冻结 `(lambda, z_luck, sigma_rem, gate)`，后续轮次零漂移复用；
-    /// - 当 `lambda > 0` 时，每轮在同 `n` 存活集上以 `darc::rank` 保护 D-ARC 首选与目标分不劣于
+    /// - 当 `lambda > 0` 时，每轮在同 `n` 存活集上以 `risk::rank` 保护 D-ARC 首选与目标分不劣于
     ///   均值头名的右尾候选，避免高方差胡牌路线在均值淘汰轮被误杀；
     /// - 终局仅在同 `n` 存活集 `alive` 内裁决 D-ARC 最优动作，杜绝不等样本数下的 UCVaR 偏差。
     fn run_race_search_inner<F>(
@@ -1648,7 +1655,7 @@ impl MatsuriSearchTrainer {
                 };
                 let (z_luck, sigma_rem) = self.preview_luck(external_peek.as_ref(), preview_input);
                 let gate = self.build_gate(game);
-                let lambda = darc::effective_lambda(&self.scope.darc, z_luck, gate);
+                let lambda = risk::effective_lambda(&self.scope.darc.risk(), z_luck, gate);
                 frozen_darc = Some(FrozenDarcContext {
                     lambda,
                     z_luck,
@@ -1673,13 +1680,15 @@ impl MatsuriSearchTrainer {
                     .iter()
                     .map(|&idx| ordered_scores[idx].clone())
                     .collect();
-                if let Some(picks) = darc::rank(
+                if let Some(picks) = risk::rank(
                     &alive_rows,
                     leader_local,
-                    &self.scope.darc,
-                    frozen.z_luck,
-                    frozen.sigma_rem,
-                    frozen.gate,
+                    &self.scope.darc.risk(),
+                    &RiskContext {
+                        z_luck: frozen.z_luck,
+                        sigma_rem: frozen.sigma_rem,
+                        gate: frozen.gate,
+                    },
                 ) {
                     if let Some(top) = picks.first() {
                         darc_protected[alive[top.index]] = true;
@@ -1734,13 +1743,15 @@ impl MatsuriSearchTrainer {
                 .iter()
                 .map(|&idx| ordered_scores[idx].clone())
                 .collect();
-            let picked_darc = darc::pick(
+            let picked_darc = risk::pick(
                 &alive_rows,
                 leader_local,
-                &self.scope.darc,
-                frozen.z_luck,
-                frozen.sigma_rem,
-                frozen.gate,
+                &self.scope.darc.risk(),
+                &RiskContext {
+                    z_luck: frozen.z_luck,
+                    sigma_rem: frozen.sigma_rem,
+                    gate: frozen.gate,
+                },
             );
             let (picked, trace) = match picked_darc {
                 Some(best) => {
@@ -1873,7 +1884,7 @@ impl MatsuriSearchTrainer {
         rng: &mut StdRng,
     ) -> Result<(SearchOutput<Action, MatsuriTerminalStats>, DarcDecision)> {
         if self.scope.scheme == SearchSchemeKind::Race {
-            if self.scope.darc.enabled {
+            if self.scope.darc.is_enabled() {
                 let (out, decision) = self.run_race_search_inner(
                     game,
                     subset,
@@ -1895,7 +1906,7 @@ impl MatsuriSearchTrainer {
                 self.resolve_darc_decision(game, surface, &out, index_map, hand_index, None);
             return Ok((out, decision));
         }
-        if self.scope.scheme == SearchSchemeKind::Sh && self.scope.darc.enabled {
+        if self.scope.scheme == SearchSchemeKind::Sh && self.scope.darc.is_enabled() {
             let mut ranker = PairedQuantileSh::new(self, game, surface, index_map, hand_index);
             let out = self.search.search_with_ranker::<MatsuriTerminal, _, _>(
                 game,
@@ -2139,7 +2150,7 @@ impl MatsuriSearchTrainer {
                 0.0
             }
         };
-        let ranked: Vec<(usize, usize, f64, f64)> = if self.scope.darc.enabled {
+        let ranked: Vec<(usize, usize, f64, f64)> = if self.scope.darc.is_enabled() {
             let external_peek = self.peek_external_luck();
             let (hand_official, best_official, rollout_stdev, career_failed_rate) =
                 extract_luck_stats(&coarse_out, &coarse_map, hand_index, None);
@@ -2155,13 +2166,15 @@ impl MatsuriSearchTrainer {
             let (z_luck, sigma_rem) = self.preview_luck(external_peek.as_ref(), preview_input);
             let gate = self.build_gate(game);
             let darc_picks = coarse_out.ordered_rollouts.as_ref().and_then(|ordered| {
-                darc::rank(
+                risk::rank(
                     &ordered.per_candidate,
                     coarse_out.best_action_idx,
-                    &self.scope.darc,
-                    z_luck,
-                    sigma_rem,
-                    gate,
+                    &self.scope.darc.risk(),
+                    &RiskContext {
+                        z_luck,
+                        sigma_rem,
+                        gate,
+                    },
                 )
             });
             if let Some(picks) = darc_picks {
@@ -2331,7 +2344,7 @@ impl MatsuriSearchTrainer {
         };
         let picked = out.best_action_idx;
         let unbiased = self.eval_event_unbiased(game, event, picked, rng)?;
-        if self.scope.darc.enabled && self.peek_external_luck().is_none() {
+        if self.scope.darc.is_enabled() && self.peek_external_luck().is_none() {
             let index_map: Vec<usize> = (0..choices.len()).collect();
             let (hand_official, best_official, _, _) =
                 extract_luck_stats(&out, &index_map, hand_index, None);

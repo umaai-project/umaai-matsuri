@@ -11,18 +11,17 @@
 //! - 回合信息一律经 `MatsuriGame::view()` 取；诊断日志统一走 `diag!`。
 
 pub mod config;
-pub mod darc;
 pub mod data;
 pub mod deck_config;
 pub mod game;
 pub mod luck;
+pub mod risk_config;
 pub mod search;
 pub mod testing;
 pub mod trainer;
 mod value;
 
 pub use config::{DistilledPolicy, MatsuriConfig, Qie, SearchSchemeKind};
-pub use darc::{DarcConfig, DarcTrace, Gate as DarcGate};
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};
 pub use game::{
@@ -37,6 +36,7 @@ pub use luck::{
     ActualChoiceInput, DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker, P90Config,
     P90Mode, QuitReason, QuitStatus, normal_survival,
 };
+pub use risk_config::{DarcConfig, DarcTrace};
 pub use search::{
     ExternalLuck, LeafEvaluator, MatsuriSearchTrainer, RolloutHealth, ScoreLeaf, SearchCandidate,
     SearchSummary,

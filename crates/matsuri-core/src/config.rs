@@ -15,9 +15,9 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use umaai::config::{OverlayConfig, parse_with_overlay};
 
-use crate::darc::DarcConfig;
 use crate::deck_config::{DeckParams, DeckTable};
 use crate::luck::P90Config;
+use crate::risk_config::DarcConfig;
 
 /// 剧本配置文件名（放在宿主注入的剧本配置根下）
 pub const MATSURI_CONFIG_FILE: &str = "matsuri_config.toml";
