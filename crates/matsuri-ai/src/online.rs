@@ -25,7 +25,7 @@ use matsuri_core::game::MatsuriGame;
 use matsuri_core::{Action, Stage};
 use umaai::decision::{Candidate, DecisionRecord};
 use umaai_core::gamedata::EventData;
-use umaai_core::rng::{StreamTag, derive_seed};
+use umaai_core::rng;
 
 use crate::frame::{ParsedFrame, TrainingFrame};
 use crate::output::{TrainingDeviation, TrainingReport};
@@ -140,9 +140,11 @@ fn decision_surface_parts(game: &MatsuriGame, route: Route) -> Result<(u64, u64)
 /// 复盘 `review eval` 必须调用本函数，否则与在线逐位对不上。
 pub fn decision_seed(master: u64, game: &MatsuriGame, route: Route) -> Result<u64> {
     let (surface, detail) = decision_surface_parts(game, route)?;
-    Ok(derive_seed(
+    Ok(rng::decision_seed(
         master,
-        &[game.turn as u64, StreamTag::Probe.tag(), surface, detail],
+        game.turn as u64,
+        surface,
+        detail,
     ))
 }
 

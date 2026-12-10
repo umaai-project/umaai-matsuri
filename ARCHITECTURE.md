@@ -20,7 +20,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 ## 2. 核心数据流
 
 - **离线模拟**：`data/`（`MatsuriData` + `MatsuriConfig`）→ `MatsuriGame`（`Stage` 阶段机驱动）→ `MatsuriView` 只读快照 → `Trainer` / `MatsuriSearchTrainer` 决策 → `matsuri-sim`（基线跑局裁判）/ `matsuri-cli`（终端运行与 `manual` 核对面板）/ `matsuri-tools`（测卡、扫参、复盘、性能测量）。
-- **在线决策**：小黑板帧文件（`urafile.rs` / `frame.rs`）→ `game/restore.rs` 局面还原 → `session.rs` / `online.rs` 决策循环 → `MatsuriSearchTrainer` → `output.rs` / `matsuri-cli::panel` 输出建议。
+- **在线决策**：小黑板帧来源（引擎 `protocol::channel::{FrameSource, ReplaySource}`，本仓 `urafile.rs` 只钉环境变量名 / `frame.rs`）→ `game/restore.rs` 局面还原 → `session.rs` / `online.rs` 决策循环 → `MatsuriSearchTrainer` → `output.rs` / `matsuri-cli::panel` 输出建议。
 
 ## 3. 各 Crate 与关键落点
 
@@ -45,7 +45,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 
 ### `crates/matsuri-ai`（在线决策 lib）
 
-- `urafile.rs` / `frame.rs`：小黑板帧文件监听与帧段解析。
+- `urafile.rs` / `frame.rs`：帧来源别名（真机监听 / 离线回放本体在引擎 `umaai::protocol`）与帧段解析。
 - `session.rs` / `online.rs`：在线会话状态同步与决策循环。
 - `output.rs` / `final_score.rs`：决策结果导出与终局评分汇总。
 

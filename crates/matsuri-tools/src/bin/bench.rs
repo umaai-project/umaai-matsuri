@@ -952,7 +952,7 @@ struct LuckTrainer {
 
 impl LuckTrainer {
     fn new(inner: MatsuriSearchTrainer, p90: P90Config) -> Result<Self> {
-        let tracker = LuckTracker::new(p90)
+        let tracker = LuckTracker::new(p90, matsuri_core::MAX_TURN)
             .map_err(|msg| anyhow::anyhow!("初始化 LuckTracker 失败: {msg}"))?;
         Ok(Self {
             inner,

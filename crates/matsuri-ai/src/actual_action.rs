@@ -1033,7 +1033,8 @@ mod tests {
         assert!((actual.best_official_score - 80_250.0).abs() < 1e-9);
         assert!((actual.actual_official_score - 80_250.0).abs() < 1e-9);
 
-        let mut tracker = LuckTracker::new(P90Config::default()).expect("tracker");
+        let mut tracker =
+            LuckTracker::new(P90Config::default(), matsuri_core::MAX_TURN).expect("tracker");
         tracker
             .observe_decision(DecisionInput {
                 turn: 20,
@@ -1095,12 +1096,14 @@ mod tests {
             career_failed_rate: 0.0,
             missed_great_success: false,
         };
-        let mut t_follow = LuckTracker::new(P90Config::default()).expect("tracker");
+        let mut t_follow =
+            LuckTracker::new(P90Config::default(), matsuri_core::MAX_TURN).expect("tracker");
         t_follow.observe_decision(obs).expect("obs");
         t_follow.record_actual(input_follow).expect("follow");
         let s_follow = t_follow.snapshot().expect("snap");
 
-        let mut t_dev = LuckTracker::new(P90Config::default()).expect("tracker");
+        let mut t_dev =
+            LuckTracker::new(P90Config::default(), matsuri_core::MAX_TURN).expect("tracker");
         t_dev.observe_decision(obs).expect("obs");
         t_dev.record_actual(input_deviate).expect("dev");
         let s_dev = t_dev.snapshot().expect("snap");

@@ -25,7 +25,7 @@
 //!
 //! - [`frame`]：帧信封解析（剧本段 + `scenarioId` 校验 + 训练预览真值）
 //! - [`final_score`]：终局帧解析与剧本门禁
-//! - [`urafile`]：帧来源（真机目录 / 离线回放）
+//! - [`urafile`]：帧来源别名（真机监听 / 离线回放的实现归引擎 `protocol::channel`）
 //! - [`session`]：装配与「一帧一决策」主循环
 //! - [`online`]：路由、决策记录构造、`--verify-training` 验算
 //! - [`output`]：输出 DTO 与 JSON 行（10 字段，沿用旧 schema）

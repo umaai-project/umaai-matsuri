@@ -223,7 +223,7 @@ impl OnlineSession {
             .map_or(0, |card| card.data.chara_id);
         let kind = trainer;
         let trainer = TrainerChoice::build(kind, &matsuri_cfg, &cfg.search)?;
-        let luck_tracker = LuckTracker::new(matsuri_cfg.p90.clone())
+        let luck_tracker = LuckTracker::new(matsuri_cfg.p90.clone(), matsuri_core::MAX_TURN)
             .map_err(|msg| anyhow!("初始化 LuckTracker 失败: {msg}"))?;
         Ok(Self {
             data,

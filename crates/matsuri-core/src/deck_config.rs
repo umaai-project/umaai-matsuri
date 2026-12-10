@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use umasim::game::SupportCard;
+
+pub use umasim::game::support_card::deck_comp;
 
 /// 基础教诲 id（融合的 `base` 只能是这 5 个，且每个只能用一次）
 const BASE_ADVICE_IDS: [i32; 5] = [101, 201, 301, 401, 501];
@@ -967,25 +968,6 @@ fn validate_trainer(trainer: &TrainerConfig) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// 由卡组 id（`card_id * 10 + rank`，含 1 张友人）算 5 类训练卡构成
-pub fn deck_comp(deck: &[u32]) -> Result<[usize; 5]> {
-    let mut comp = [0usize; 5];
-    let mut training = 0usize;
-    for &idrank in deck {
-        let card = SupportCard::new(idrank)?;
-        match card.card_type {
-            0..=4 => {
-                comp[card.card_type as usize] += 1;
-                training += 1;
-            }
-            5 => {}
-            other => bail!("卡类型不合法：{other}（card {idrank}）"),
-        }
-    }
-    ensure!(training == 5, "训练卡应恰好 5 张（实际 {training}）");
-    Ok(comp)
 }
 
 #[cfg(test)]

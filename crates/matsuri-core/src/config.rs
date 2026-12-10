@@ -444,7 +444,7 @@ impl MatsuriConfig {
         self.decks.validate()?;
         self.deck.validate()?;
         self.p90
-            .validate()
+            .validate(crate::MAX_TURN)
             .map_err(|msg| anyhow::anyhow!("p90 配置非法: {msg}"))?;
         self.search
             .darc

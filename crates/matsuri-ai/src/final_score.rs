@@ -1,28 +1,19 @@
-//! 终局帧（`game{id}_finalScore.json`）解析与剧本门禁
+//! 终局帧（`game{id}_finalScore.json`）的剧本门禁
 //!
-//! 引擎 `FinalScoreFrame` 只负责 DTO 与评分；本模块补两条剧本侧约束：
-//!
-//! 1. `scenarioId` 必须是骏大祭（15）——目录里可能躺着别的剧本终局帧；
-//! 2. 只认引擎已解析的 `game{digits}_finalScore.json`（旧固定名不进入本函数）。
+//! 解析与剧本 id 校验都在引擎 `umaai::protocol::parse_final_score`；本模块只钉住
+//! 本剧本的 `scenarioId`，给仓内调用方一个不需要重复传常量的入口。
 //!
 //! 三道闸（必填解析 → `is_usable` → 局号匹配）由调用方 `OnlineSession` 按顺序执行，
 //! 本模块不替调用方决定「局号不符时是否仍显示分数」。
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use umaai::FinalScoreFrame;
 
 use crate::frame::MATSURI_SCENARIO_ID;
 
 /// 解析终局帧并校验剧本
 pub fn parse_final_score(contents: &str) -> Result<FinalScoreFrame> {
-    let frame = FinalScoreFrame::parse(contents).context("终局帧解析失败")?;
-    if frame.scenario_id != MATSURI_SCENARIO_ID {
-        bail!(
-            "不是骏大祭的终局帧：scenarioId={}（本剧本只接受 {MATSURI_SCENARIO_ID}）",
-            frame.scenario_id
-        );
-    }
-    Ok(frame)
+    umaai::protocol::parse_final_score(contents, MATSURI_SCENARIO_ID)
 }
 
 #[cfg(test)]
