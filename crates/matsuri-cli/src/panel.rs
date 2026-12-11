@@ -1266,6 +1266,7 @@ impl BoardPanel {
                 "教诲分配方案（各演目 → 第几号槽）：{}",
                 assign.slots().map(|slot| slot.to_string()).join(" ")
             ),
+            Action::ChooseFusion(plan) => format!("教诲融合方案：{}", plan.describe()),
         };
         let mut suffix = gauge_suffix(game, action, color);
         if Self::assist_mark(view, action) {

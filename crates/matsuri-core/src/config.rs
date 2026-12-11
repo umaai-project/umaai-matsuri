@@ -15,15 +15,14 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use umaai::config::{OverlayConfig, parse_with_overlay};
 
+use crate::advice_head::{ADVICE_HEAD_FILE, AdviceHead};
 use crate::deck_config::{DeckParams, DeckTable};
+pub use crate::distilled_head::{DISTILLED_FILE, DistilledPolicy};
 use crate::luck::P90Config;
 use crate::risk_config::DarcConfig;
 
 /// 剧本配置文件名（放在宿主注入的剧本配置根下）
 pub const MATSURI_CONFIG_FILE: &str = "matsuri_config.toml";
-
-/// 搜索蒸馏权重文件名（与剧本配置同目录；存在才加载）
-pub const DISTILLED_FILE: &str = "distilled.toml";
 
 /// 剧本专属配置段
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -40,9 +39,14 @@ pub struct MatsuriConfig {
     pub p90: P90Config,
     /// 搜索蒸馏权重（独立 `distilled.toml`；`None` = 纯手写打分）
     ///
-    /// 不写进 `matsuri_config.toml`：加载时由 `Self::load` 从同目录读取。
+    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录读取。
     #[serde(skip)]
-    pub distilled: Option<DistilledPolicy>,
+    pub distilled: Option<Arc<DistilledPolicy>>,
+    /// 轻量教诲宏观排序头权重（独立 `advice_head.toml`；`None` = 使用手写 `slot_value`）
+    ///
+    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录按需读取。
+    #[serde(skip)]
+    pub advice_head: Option<Arc<AdviceHead>>,
     /// 按卡组的参数表（`[decks.*]`；载入时解析完成）
     ///
     /// `Arc`：`MatsuriGame` 每次 rollout 克隆只拷指针，不深拷贝整张表。
@@ -86,6 +90,10 @@ pub struct SearchScopeConfig {
     pub train: bool,
     /// 教诲分配是否走搜索（120 候选先按手写分剪枝）
     pub advice: bool,
+    /// `Race` 方案下对 120 候选教诲窗口启用两阶段引擎粗筛（`n=16` 全扫 → Top-24 → 引擎 Race；默认开启）
+    pub advice_full_race: bool,
+    /// T23/T47 融合窗口是否启用离线动态转成搜索（默认关闭，保持静态 `DeckParams.fusion`）
+    pub dynamic_fusion: bool,
     /// 事件选项是否走搜索（应用当前选项后从同 stage 的下一事件继续）
     pub event: bool,
     /// 搜索内核的 PT 偏好覆盖（None = 与手写档同口径）
@@ -107,154 +115,11 @@ impl Default for SearchScopeConfig {
             threads: 0,
             train: true,
             advice: true,
+            advice_full_race: true,
+            dynamic_fusion: false,
             event: true,
             pt_favor_rate: None,
             darc: DarcConfig::default(),
-        }
-    }
-}
-
-/// 搜索蒸馏权重（独立 `distilled.toml`）：离线搜索终局样本拟合的线性残差
-///
-/// 与 `[decks.*.trainer.weights]` **不是同一层参数**：weights 是手写 base 的内部换算
-/// （属性分 / PT / 羁绊 / 演目），本段是叠加在 base 之上的动作级偏置。
-///
-/// 支持两代格式：
-/// - [`DistilledPolicy::V1`]：缺省 `version` 或 `version = 1`（`groups: [[f64; 3]; 15]`、`board: [[f64; 9]; 2]`）；
-/// - [`DistilledPolicy::V2`]：`version = 2` 无量纲特征（`groups: [[f64; 4]; 15]`、`board: [[f64; 10]; 2]`）。
-#[derive(Debug, Clone, PartialEq)]
-pub enum DistilledPolicy {
-    /// v1 有量纲残差权重（兼容 `benchmark/policies/distilled-v1.json`）
-    V1 {
-        /// 普通训练五轴、稽古五轴、比赛、休息、普通出行、友人出行、治病；
-        /// 各行动的三项系数依次对应常数、回合 / 72 和体力 / 100。
-        groups: [[f64; 3]; 15],
-        /// 训练预览九项特征的常数系数及其与回合 / 72 的交互系数。
-        board: [[f64; 9]; 2],
-    },
-    /// v2 无量纲尺度不变残差权重
-    V2 {
-        /// 15 动作组 × 4 维无量纲状态特征 `[1.0, turn/77, vital/max_vital, checkpoint_gap]`
-        groups: [[f64; 4]; 15],
-        /// 2 行 `[const, turn/77]` × 10 维无量纲训练预览特征
-        board: [[f64; 10]; 2],
-    },
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawDistilledPolicy {
-    #[serde(default)]
-    version: Option<u32>,
-    groups: Vec<Vec<f64>>,
-    board: Vec<Vec<f64>>,
-}
-
-fn parse_matrix<const R: usize, const C: usize>(
-    raw: &[Vec<f64>],
-    name: &str,
-) -> std::result::Result<[[f64; C]; R], String> {
-    if raw.len() != R {
-        return Err(format!(
-            "[distilled] {name} 行数应为 {R}，实得 {}",
-            raw.len()
-        ));
-    }
-    let mut out = [[0.0; C]; R];
-    for (r, row) in raw.iter().enumerate() {
-        if row.len() != C {
-            return Err(format!(
-                "[distilled] {name}[{r}] 列数应为 {C}，实得 {}",
-                row.len()
-            ));
-        }
-        for (c, &v) in row.iter().enumerate() {
-            out[r][c] = v;
-        }
-    }
-    Ok(out)
-}
-
-impl<'de> serde::Deserialize<'de> for DistilledPolicy {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawDistilledPolicy::deserialize(deserializer)?;
-        match raw.version.unwrap_or(1) {
-            1 => Ok(Self::V1 {
-                groups: parse_matrix::<15, 3>(&raw.groups, "groups")
-                    .map_err(serde::de::Error::custom)?,
-                board: parse_matrix::<2, 9>(&raw.board, "board")
-                    .map_err(serde::de::Error::custom)?,
-            }),
-            2 => Ok(Self::V2 {
-                groups: parse_matrix::<15, 4>(&raw.groups, "groups")
-                    .map_err(serde::de::Error::custom)?,
-                board: parse_matrix::<2, 10>(&raw.board, "board")
-                    .map_err(serde::de::Error::custom)?,
-            }),
-            other => Err(serde::de::Error::custom(format!(
-                "[distilled] 不支持的权重版本 version={other}（仅支持 1 或 2）"
-            ))),
-        }
-    }
-}
-
-impl DistilledPolicy {
-    /// 返回策略版本号（`1` 或 `2`）
-    #[must_use]
-    pub fn version(&self) -> u32 {
-        match self {
-            Self::V1 { .. } => 1,
-            Self::V2 { .. } => 2,
-        }
-    }
-
-    /// 校验：权重必须全部为有限数
-    pub fn validate(&self) -> Result<()> {
-        let all_finite = match self {
-            Self::V1 { groups, board } => {
-                groups.iter().flatten().all(|v| v.is_finite())
-                    && board.iter().flatten().all(|v| v.is_finite())
-            }
-            Self::V2 { groups, board } => {
-                groups.iter().flatten().all(|v| v.is_finite())
-                    && board.iter().flatten().all(|v| v.is_finite())
-            }
-        };
-        ensure!(all_finite, "[distilled] 权重必须全部为有限数");
-        Ok(())
-    }
-
-    /// 从 JSON 文本解析并校验蒸馏权重（非路径宿主用）
-    pub fn parse_json(text: &str) -> Result<Self> {
-        let policy: Self = serde_json::from_str(text).context("解析 JSON 蒸馏权重失败")?;
-        policy.validate()?;
-        Ok(policy)
-    }
-
-    /// 从 TOML 文本解析并校验蒸馏权重（非路径宿主用）
-    pub fn parse_toml(text: &str) -> Result<Self> {
-        let policy: Self = toml::from_str(text).context("解析 TOML 蒸馏权重失败")?;
-        policy.validate()?;
-        Ok(policy)
-    }
-
-    /// 从 TOML 或 JSON 文件读取并校验蒸馏权重（按扩展名判断；缺省尝试 JSON 后回退 TOML）
-    ///
-    /// 只能拿到文本的宿主（Web / Android）改用 [`Self::parse_json`] / [`Self::parse_toml`]。
-    pub fn load_file(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("读取蒸馏权重失败: {}", path.display()))?;
-        match path.extension().and_then(|e| e.to_str()) {
-            Some("toml") => Self::parse_toml(&text)
-                .with_context(|| format!("解析 TOML 蒸馏权重失败: {}", path.display())),
-            Some("json") => Self::parse_json(&text)
-                .with_context(|| format!("解析 JSON 蒸馏权重失败: {}", path.display())),
-            _ => Self::parse_json(&text)
-                .or_else(|_| Self::parse_toml(&text))
-                .with_context(|| format!("解析蒸馏权重失败: {}", path.display())),
         }
     }
 }
@@ -397,20 +262,14 @@ impl MatsuriConfig {
         if let Some(dir) = base.parent() {
             let policy = dir.join(DISTILLED_FILE);
             if policy.exists() {
-                config.distilled = Some(Self::read_distilled(&policy)?);
+                config.distilled = Some(Arc::new(DistilledPolicy::load_file(&policy)?));
+            }
+            let head = dir.join(ADVICE_HEAD_FILE);
+            if head.exists() {
+                config.advice_head = Some(Arc::new(AdviceHead::load_file(&head)?));
             }
         }
         Ok(config)
-    }
-
-    /// 读取并校验独立的蒸馏权重文件
-    fn read_distilled(path: &Path) -> Result<DistilledPolicy> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("读取蒸馏权重失败: {}", path.display()))?;
-        let policy: DistilledPolicy = toml::from_str(&text)
-            .with_context(|| format!("解析蒸馏权重失败: {}", path.display()))?;
-        policy.validate()?;
-        Ok(policy)
     }
 
     /// 载入：默认层 + **约定覆盖层**（`<dir>/matsuri_config.toml`，存在才合并）
@@ -428,7 +287,11 @@ impl MatsuriConfig {
         )?;
         let overlay_policy = dir.as_ref().join(DISTILLED_FILE);
         if overlay_policy.exists() {
-            config.distilled = Some(Self::read_distilled(&overlay_policy)?);
+            config.distilled = Some(Arc::new(DistilledPolicy::load_file(&overlay_policy)?));
+        }
+        let overlay_head = dir.as_ref().join(ADVICE_HEAD_FILE);
+        if overlay_head.exists() {
+            config.advice_head = Some(Arc::new(AdviceHead::load_file(&overlay_head)?));
         }
         Ok(config)
     }
@@ -467,6 +330,9 @@ impl MatsuriConfig {
         if let Some(policy) = &self.distilled {
             policy.validate()?;
         }
+        if let Some(head) = &self.advice_head {
+            head.validate()?;
+        }
         if let Some(rate) = self.search.pt_favor_rate {
             ensure!(
                 rate.is_finite() && rate > 0.0,
@@ -503,6 +369,7 @@ impl Default for MatsuriConfig {
             search: SearchScopeConfig::default(),
             p90: P90Config::default(),
             distilled: None,
+            advice_head: None,
             decks: Arc::new(DeckTable::default()),
             deck: Arc::new(DeckParams::default()),
         }
@@ -604,59 +471,15 @@ mod tests {
             .distilled
             .as_ref()
             .expect("data/distilled.toml 应被读取");
-        match policy {
-            DistilledPolicy::V1 { groups, board } => {
-                assert_eq!(groups.len(), 15);
-                assert_eq!(board.len(), 2);
-                assert_eq!(groups[0][0], 5.180464184710154);
-                assert_eq!(board[1][8], 51.23739191561617);
-            }
-            DistilledPolicy::V2 { groups, board } => {
-                assert_eq!(groups.len(), 15);
-                assert_eq!(board.len(), 2);
-            }
-        }
+        assert_eq!(policy.version(), crate::DISTILLED_VERSION);
+        policy.validate().expect("蒸馏权重应有效");
 
         // 权重不再写进 matsuri_config.toml：覆盖层写 [distilled] 应严格报错
-        let bad = "[distilled]\ngroups = []\n";
+        let bad = "[distilled]\nversion = 3\n";
         assert!(
             MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
             "蒸馏权重只认独立文件，配置段应被拒绝"
         );
-    }
-
-    #[test]
-    fn distilled_policy_v2_toml_roundtrip_and_nan_rejection() {
-        let groups_rows = (0..15)
-            .map(|i| format!("  [{}.0, 0.5, -0.25, 1.0],", i))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let board_rows = "  [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],\n  [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],\n";
-        let toml_text =
-            format!("version = 2\ngroups = [\n{groups_rows}\n]\nboard = [\n{board_rows}]\n");
-        let policy: DistilledPolicy = toml::from_str(&toml_text).expect("合法 v2 TOML 应解析成功");
-        assert_eq!(policy.version(), 2);
-        policy.validate().expect("有限权重应校验通过");
-        match policy {
-            DistilledPolicy::V2 { groups, board } => {
-                assert_eq!(groups[14][0], 14.0);
-                assert_eq!(board[0][9], 10.0);
-            }
-            DistilledPolicy::V1 { .. } => panic!("应解析为 V2"),
-        }
-
-        // NaN / Inf 必须被 validate 拒绝
-        let nan_toml = toml_text.replace("10.0", "nan");
-        let parsed_nan: DistilledPolicy = toml::from_str(&nan_toml).expect("TOML 允许 nan 字面量");
-        assert!(parsed_nan.validate().is_err(), "NaN 权重必须被拒绝");
-
-        let inf_toml = toml_text.replace("10.0", "inf");
-        let parsed_inf: DistilledPolicy = toml::from_str(&inf_toml).expect("TOML 允许 inf 字面量");
-        assert!(parsed_inf.validate().is_err(), "Inf 权重必须被拒绝");
-
-        // 维度不匹配应报错
-        let bad_cols = toml_text.replace("10.0]", "]");
-        assert!(toml::from_str::<DistilledPolicy>(&bad_cols).is_err());
     }
 
     #[test]

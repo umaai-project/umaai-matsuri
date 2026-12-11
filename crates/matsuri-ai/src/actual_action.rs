@@ -179,7 +179,10 @@ impl SimGainPreview {
                     gauge_delta: res.gauge_delta,
                 })
             }
-            Action::Race | Action::FriendOuting | Action::AssignAdvice(_) => None,
+            Action::Race
+            | Action::FriendOuting
+            | Action::AssignAdvice(_)
+            | Action::ChooseFusion(_) => None,
         }
     }
 

@@ -53,6 +53,10 @@ const SH_GROUP_ALIGN: usize = 256;
 /// 验证 Race 既有首轮预算的固定样本数。
 #[cfg(test)]
 const RACE_INIT_N: usize = 64;
+/// 全 120 教诲两阶段引擎 Race 的粗筛样本数（首段全扫用 `SearchScheme::Race` + `search_n = 16`）
+const ADVICE_RACE_COARSE_N: usize = 16;
+/// 全 120 教诲两阶段引擎 Race 粗筛后保留进入正式 Race 的候选上限
+const ADVICE_RACE_COARSE_KEEP: usize = 24;
 
 umasim::define_terminal_record!(
     /// 一次 rollout 的终局五维 / PT / 官方评分（只做观测展示，不参与搜索排序）
@@ -639,6 +643,10 @@ pub struct MatsuriSearchTrainer {
     search: FlatSearch<MatsuriGame>,
     /// 教诲两段 Successive Halving 阶段 1 粗筛搜索器
     coarse_advice: FlatSearch<MatsuriGame>,
+    /// 全 120 教诲两阶段引擎 Race 阶段 1 粗筛搜索器（`search_n = 16`，不依赖 `audit-arms`）
+    advice_full_coarse: Option<FlatSearch<MatsuriGame>>,
+    /// 动态融合对称搜索器（启用 `dynamic_fusion` 时构造，rollout 强制跳过静态 route 先验）
+    fusion_search: Option<FlatSearch<MatsuriGame>>,
     /// 可选的单动作无偏重估内核（默认 `None`，零开销；启用时只对中选动作跑独立均匀 rollout）
     unbiased_eval: Option<FlatSearch<MatsuriGame>>,
     /// 供 `with_unbiased_eval_n` 构造 rollout 教师的剧本配置快照
@@ -730,6 +738,26 @@ impl MatsuriSearchTrainer {
             .with_rollout_trainer(MatsuriTrainer::new(config.clone()))
             .with_parallel(true)
             .with_probe(Arc::clone(&probe));
+        let advice_full_coarse = (config.search.scheme == SearchSchemeKind::Race
+            && config.search.advice_full_race
+            && config.search.search_n > ADVICE_RACE_COARSE_N)
+            .then(|| {
+                let mut full_cfg = search.clone();
+                full_cfg.scheme = SearchScheme::Race;
+                full_cfg.search_n = ADVICE_RACE_COARSE_N;
+                full_cfg.record_ordered_rollouts = false;
+                FlatSearch::<MatsuriGame>::new(full_cfg)
+                    .with_rollout_trainer(MatsuriTrainer::new(config.clone()))
+                    .with_parallel(true)
+            });
+        let fusion_search = config.search.dynamic_fusion.then(|| {
+            FlatSearch::<MatsuriGame>::new(search.clone())
+                .with_rollout_trainer(
+                    MatsuriTrainer::new(config.clone()).with_ignore_route_prior(true),
+                )
+                .with_parallel(true)
+                .with_probe(Arc::clone(&probe))
+        });
         let mut coarse_cfg = search;
         coarse_cfg.scheme = SearchScheme::Ucb;
         coarse_cfg.search_n = coarse_cfg.search_n.clamp(1, ADVICE_COARSE_N);
@@ -743,6 +771,8 @@ impl MatsuriSearchTrainer {
         let trainer = Self {
             search: searcher,
             coarse_advice,
+            advice_full_coarse,
+            fusion_search,
             unbiased_eval: None,
             rollout_config: config,
             fallback,
@@ -1495,6 +1525,7 @@ impl MatsuriSearchTrainer {
     #[allow(clippy::too_many_arguments)]
     fn run_race_with_darc<F>(
         &self,
+        searcher: &FlatSearch<MatsuriGame>,
         game: &MatsuriGame,
         num_candidates: usize,
         rng: &mut StdRng,
@@ -1507,9 +1538,7 @@ impl MatsuriSearchTrainer {
         F: Fn(&MatsuriGame, usize, u64) -> Result<RolloutOutcome<MatsuriTerminal>> + Sync,
     {
         let external_peek = self.peek_external_luck();
-        let primed = self
-            .search
-            .sample_race_first(game, num_candidates, rng, rollout)?;
+        let primed = searcher.sample_race_first(game, num_candidates, rng, rollout)?;
         let first = primed.first_round();
         let frozen = self.freeze_risk(
             game,
@@ -1573,6 +1602,7 @@ impl MatsuriSearchTrainer {
     /// 自适应 CRN 配对 Racing 搜索内核（无 D-ARC，供 Event 与固定根评测复用）
     fn run_race_search<F>(
         &self,
+        searcher: &FlatSearch<MatsuriGame>,
         game: &MatsuriGame,
         actions: &[Action],
         rng: &mut StdRng,
@@ -1581,12 +1611,10 @@ impl MatsuriSearchTrainer {
     where
         F: Fn(&MatsuriGame, &Action, u64) -> Result<RolloutOutcome<MatsuriTerminal>> + Sync,
     {
-        let out = self.search.search_indices_with_terminal(
-            game,
-            actions.len(),
-            rng,
-            |g, index, seed| rollout(g, &actions[index], seed),
-        )?;
+        let out =
+            searcher.search_indices_with_terminal(game, actions.len(), rng, |g, index, seed| {
+                rollout(g, &actions[index], seed)
+            })?;
         Ok(with_actions(out, actions.to_vec()))
     }
 
@@ -1601,10 +1629,12 @@ impl MatsuriSearchTrainer {
         Option<SearchProbe>,
     )> {
         let out = match self.scope.scheme {
-            SearchSchemeKind::Race => self.run_race_search(game, actions, rng, |g, a, seed| {
-                self.search
-                    .simulate_common_extract(g, a, seed, seed, MatsuriTerminal::of)
-            })?,
+            SearchSchemeKind::Race => {
+                self.run_race_search(&self.search, game, actions, rng, |g, a, seed| {
+                    self.search
+                        .simulate_common_extract(g, a, seed, seed, MatsuriTerminal::of)
+                })?
+            }
             SearchSchemeKind::Ucb | SearchSchemeKind::Sh => self
                 .search
                 .search::<MatsuriTerminal, _>(game, actions, rng, MatsuriTerminal::of)?,
@@ -1613,9 +1643,32 @@ impl MatsuriSearchTrainer {
         Ok((out, probe))
     }
 
-    /// 执行一次动作搜索（Train / Advice 共用）：`Sh + D-ARC` 走 `PairedQuantileSh` 回调，`Race` 走自适应配对早停（含 D-ARC 存活集与右尾保护），其余走原生搜索
+    /// 执行一次动作搜索（Train / Advice / Fusion 共用）：`Sh + D-ARC` 走 `PairedQuantileSh` 回调，`Race` 走自适应配对早停（含 D-ARC 存活集与右尾保护），其余走原生搜索
     fn run_action_search(
         &self,
+        game: &MatsuriGame,
+        surface: DecisionSurface,
+        subset: &[Action],
+        index_map: &[usize],
+        hand_index: usize,
+        rng: &mut StdRng,
+    ) -> Result<(SearchOutput<Action, MatsuriTerminalStats>, DarcDecision)> {
+        self.run_action_search_with(
+            &self.search,
+            game,
+            surface,
+            subset,
+            index_map,
+            hand_index,
+            rng,
+        )
+    }
+
+    /// 指定底层 `FlatSearch` 实例执行一次动作搜索（允许动态融合使用无静态先验偏置的对称 rollout 搜索器）
+    #[allow(clippy::too_many_arguments)]
+    fn run_action_search_with(
+        &self,
+        searcher: &FlatSearch<MatsuriGame>,
         game: &MatsuriGame,
         surface: DecisionSurface,
         subset: &[Action],
@@ -1626,6 +1679,7 @@ impl MatsuriSearchTrainer {
         if self.scope.scheme == SearchSchemeKind::Race {
             if self.scope.darc.is_enabled() {
                 let (out, decision) = self.run_race_with_darc(
+                    searcher,
                     game,
                     subset.len(),
                     rng,
@@ -1633,7 +1687,7 @@ impl MatsuriSearchTrainer {
                     index_map,
                     hand_index,
                     |g, index, seed| {
-                        self.search.simulate_common_extract(
+                        searcher.simulate_common_extract(
                             g,
                             &subset[index],
                             seed,
@@ -1644,9 +1698,8 @@ impl MatsuriSearchTrainer {
                 )?;
                 return Ok((with_actions(out, subset.to_vec()), decision));
             }
-            let out = self.run_race_search(game, subset, rng, |g, a, seed| {
-                self.search
-                    .simulate_common_extract(g, a, seed, seed, MatsuriTerminal::of)
+            let out = self.run_race_search(searcher, game, subset, rng, |g, a, seed| {
+                searcher.simulate_common_extract(g, a, seed, seed, MatsuriTerminal::of)
             })?;
             let decision =
                 self.resolve_darc_decision(game, surface, &out, index_map, hand_index, None);
@@ -1654,7 +1707,7 @@ impl MatsuriSearchTrainer {
         }
         if self.scope.scheme == SearchSchemeKind::Sh && self.scope.darc.is_enabled() {
             let mut ranker = PairedQuantileSh::new(self, game, surface, index_map, hand_index);
-            let out = self.search.search_with_ranker::<MatsuriTerminal, _, _>(
+            let out = searcher.search_with_ranker::<MatsuriTerminal, _, _>(
                 game,
                 subset,
                 rng,
@@ -1664,9 +1717,7 @@ impl MatsuriSearchTrainer {
             let decision = ranker.finalize(&out);
             return Ok((out, decision));
         }
-        let out =
-            self.search
-                .search::<MatsuriTerminal, _>(game, subset, rng, MatsuriTerminal::of)?;
+        let out = searcher.search::<MatsuriTerminal, _>(game, subset, rng, MatsuriTerminal::of)?;
         let decision = self.resolve_darc_decision(game, surface, &out, index_map, hand_index, None);
         Ok((out, decision))
     }
@@ -1756,7 +1807,41 @@ impl MatsuriSearchTrainer {
         Ok(chosen)
     }
 
-    /// 教诲分配搜索：`Sh` 统一走 Top-32 直入引擎 SH；`Ucb` 保留 32→8..10 两段兼容路径
+    /// 全 120 教诲两阶段引擎 Race 阶段 1：以 `search_n = 16` 均匀粗筛全部候选，
+    /// 保留加权均值 Top-24 并强制保送 `hand_index`，供阶段 2 引擎 Race 精筛。
+    fn coarse_filter_advice_full(
+        coarse: &FlatSearch<MatsuriGame>,
+        game: &MatsuriGame,
+        actions: &[Action],
+        hand_index: usize,
+        rng: &mut StdRng,
+    ) -> Result<(Vec<Action>, Vec<usize>)> {
+        let out = coarse.search_with(game, actions, rng, |g, a, seed| {
+            coarse.simulate_common(g, a, seed)
+        })?;
+        let mut alive: Vec<usize> = (0..actions.len())
+            .filter(|&idx| out.action_results[idx].count() > 0)
+            .collect();
+        if alive.is_empty() {
+            bail!("全 120 粗筛阶段所有候选 rollout 均失败，搜索结果不可用");
+        }
+        alive.sort_by(|&a, &b| {
+            out.action_results[b]
+                .weighted_mean(out.radical_factor)
+                .total_cmp(&out.action_results[a].weighted_mean(out.radical_factor))
+                .then_with(|| a.cmp(&b))
+        });
+        alive.truncate(ADVICE_RACE_COARSE_KEEP);
+        if out.action_results[hand_index].count() > 0 && !alive.contains(&hand_index) {
+            alive.push(hand_index);
+        }
+        alive.sort_unstable();
+        let subset = alive.iter().map(|&idx| actions[idx].clone()).collect();
+        Ok((subset, alive))
+    }
+
+    /// 教诲分配搜索：`Race` 且启用 `advice_full_race` 时两阶段调引擎（`n=16` 全扫 → Top-24 → 引擎 Race）；
+    /// `Sh` 与关闭 `advice_full_race` 时走 Top-32 直入引擎；`Ucb` 保留 32→8..10 两段兼容路径
     fn search_advice(
         &self,
         game: &MatsuriGame,
@@ -1766,24 +1851,68 @@ impl MatsuriSearchTrainer {
         if self.scope.scheme == SearchSchemeKind::Ucb && actions.len() > ADVICE_FINE_TOPK {
             return self.search_advice_two_stage(&self.coarse_advice, game, actions, rng);
         }
-        let topk = match self.scope.scheme {
-            SearchSchemeKind::Sh | SearchSchemeKind::Race => ADVICE_COARSE_TOPK,
-            SearchSchemeKind::Ucb => ADVICE_FINE_TOPK,
-        };
-        let (subset, map, hand_index) = self.prune(game, actions, topk)?;
-        if subset.len() < 2 {
-            self.set_external_luck(None);
-            return self.fallback.select_action(game, actions, rng);
-        }
         let started = Instant::now();
-        let (out, darc_decision) = self.run_action_search(
-            game,
-            DecisionSurface::Advice,
-            &subset,
-            &map,
-            hand_index,
-            rng,
-        )?;
+        let ((subset, map, hand_index), (out, darc_decision)) = if self.scope.scheme
+            == SearchSchemeKind::Race
+            && self.scope.advice_full_race
+            && actions.len() > ADVICE_COARSE_TOPK
+        {
+            let scored = self.fallback.score_actions(game, actions)?;
+            let hand = scored
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+                .map_or(0, |(idx, _)| *idx);
+            if let Some(coarse) = &self.advice_full_coarse {
+                // 保持契约「每次搜索恰好消费决策流 1 次 next_u64」：由单字派生两段互不相交的子流
+                let base_seed = rng.next_u64();
+                let mut coarse_rng = StdRng::seed_from_u64(base_seed ^ 0x517C_C1B7_2722_0A95);
+                let mut fine_rng = StdRng::seed_from_u64(base_seed ^ 0x94D0_49BB_1331_11EB);
+                let (subset, map) =
+                    Self::coarse_filter_advice_full(coarse, game, actions, hand, &mut coarse_rng)?;
+                if subset.len() < 2 {
+                    self.set_external_luck(None);
+                    return self.fallback.select_action(game, actions, rng);
+                }
+                let res = self.run_action_search(
+                    game,
+                    DecisionSurface::Advice,
+                    &subset,
+                    &map,
+                    hand,
+                    &mut fine_rng,
+                )?;
+                ((subset, map, hand), res)
+            } else {
+                let subset = actions.to_vec();
+                let map: Vec<usize> = (0..actions.len()).collect();
+                if subset.len() < 2 {
+                    self.set_external_luck(None);
+                    return self.fallback.select_action(game, actions, rng);
+                }
+                let res = self.run_action_search(
+                    game,
+                    DecisionSurface::Advice,
+                    &subset,
+                    &map,
+                    hand,
+                    rng,
+                )?;
+                ((subset, map, hand), res)
+            }
+        } else {
+            let topk = match self.scope.scheme {
+                SearchSchemeKind::Sh | SearchSchemeKind::Race => ADVICE_COARSE_TOPK,
+                SearchSchemeKind::Ucb => ADVICE_FINE_TOPK,
+            };
+            let (subset, map, hand) = self.prune(game, actions, topk)?;
+            if subset.len() < 2 {
+                self.set_external_luck(None);
+                return self.fallback.select_action(game, actions, rng);
+            }
+            let res =
+                self.run_action_search(game, DecisionSurface::Advice, &subset, &map, hand, rng)?;
+            ((subset, map, hand), res)
+        };
         let picked = darc_decision.picked;
         let chosen = map[picked];
         let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
@@ -1845,6 +1974,66 @@ impl MatsuriSearchTrainer {
                 darc_suffix
             ),
         }
+        Ok(chosen)
+    }
+
+    /// 教诲动态融合搜索（T23 20 候选 / T47 6 候选）：全量入模并用对称 rollout 评估，消除静态 `route` 偏置
+    fn search_fusion(
+        &self,
+        game: &MatsuriGame,
+        actions: &[Action],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        let mut dummy_rng = StdRng::seed_from_u64(0);
+        let hand_index = self.fallback.select_action(game, actions, &mut dummy_rng)?;
+        let map: Vec<usize> = (0..actions.len()).collect();
+        let started = Instant::now();
+        let searcher = self.fusion_search.as_ref().unwrap_or(&self.search);
+        let (out, darc_decision) = self.run_action_search_with(
+            searcher,
+            game,
+            DecisionSurface::Advice,
+            actions,
+            &map,
+            hand_index,
+            rng,
+        )?;
+        let picked = darc_decision.picked;
+        let chosen = map[picked];
+        let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
+        self.commit_offline_darc_luck(
+            game,
+            DecisionSurface::Advice,
+            &out,
+            &darc_decision,
+            unbiased,
+        );
+        let mean = out.action_results[picked].weighted_mean(out.radical_factor);
+        let darc_suffix = darc_diag_suffix(darc_decision.trace);
+        self.finish_search(
+            game,
+            &out,
+            |position| map[position],
+            |index| actions[index].decision_label(),
+            ChoiceMeta {
+                chosen,
+                hand_index,
+                unbiased_official_score: unbiased,
+                darc: darc_decision.trace,
+                display_baseline: None,
+                extra_candidate: None,
+            },
+        );
+        diag!(
+            "【搜索】T{} 动态融合 候选 {} → #{} {} 均值={:.0} 耗时={}ms{}",
+            game.turn(),
+            actions.len(),
+            chosen,
+            actions[chosen].decision_label(),
+            mean,
+            started.elapsed().as_millis(),
+            darc_suffix
+        );
         Ok(chosen)
     }
 
@@ -2179,6 +2368,17 @@ impl Trainer<MatsuriGame> for MatsuriSearchTrainer {
         {
             return if self.scope.advice {
                 self.search_advice(game, actions, rng)
+            } else {
+                self.set_external_luck(None);
+                self.fallback.select_action(game, actions, rng)
+            };
+        }
+        if actions
+            .iter()
+            .all(|action| matches!(action, Action::ChooseFusion(_)))
+        {
+            return if self.scope.advice {
+                self.search_fusion(game, actions, rng)
             } else {
                 self.set_external_luck(None);
                 self.fallback.select_action(game, actions, rng)
@@ -3673,19 +3873,25 @@ mod tests {
 
         let mut rng = StdRng::seed_from_u64(8802);
         let out = trainer
-            .run_race_search(&game, &actions, &mut rng, |_g, action, seed| {
-                // 共享噪声模拟 CRN：动作 0 显著领先动作 1 (+500) 与动作 2 (+2000)
-                let noise = ((seed % 1000) as f64) - 500.0;
-                let bonus = match action {
-                    Action::Train(0) => 85_000.0,
-                    Action::Train(1) => 84_500.0,
-                    _ => 83_000.0,
-                };
-                Ok(RolloutOutcome {
-                    score: bonus + noise,
-                    terminal: MatsuriTerminal::of(_g),
-                })
-            })
+            .run_race_search(
+                &trainer.search,
+                &game,
+                &actions,
+                &mut rng,
+                |_g, action, seed| {
+                    // 共享噪声模拟 CRN：动作 0 显著领先动作 1 (+500) 与动作 2 (+2000)
+                    let noise = ((seed % 1000) as f64) - 500.0;
+                    let bonus = match action {
+                        Action::Train(0) => 85_000.0,
+                        Action::Train(1) => 84_500.0,
+                        _ => 83_000.0,
+                    };
+                    Ok(RolloutOutcome {
+                        score: bonus + noise,
+                        terminal: MatsuriTerminal::of(_g),
+                    })
+                },
+            )
             .expect("synthetic race");
 
         assert_eq!(out.best_action_idx, 0, "头名必须为动作 0");
@@ -3726,12 +3932,56 @@ mod tests {
         assert_eq!(rng.next_u64(), probe.next_u64());
         let summary = trainer.last_search().expect("advice summary");
         assert_eq!(summary.chosen, chosen);
-        assert_eq!(summary.candidates.len(), ADVICE_COARSE_TOPK);
+        assert_eq!(summary.candidates.len(), advice_actions.len());
         assert!(
             summary
                 .candidates
                 .iter()
                 .any(|c| c.index == summary.hand_index)
+        );
+        // 显式关闭 advice_full_race 时退回 Top-32 剪枝路径
+        let mut pruned_cfg = advice_game.config.clone();
+        pruned_cfg.search.scheme = SearchSchemeKind::Race;
+        pruned_cfg.search.advice_full_race = false;
+        pruned_cfg.search.search_n = 16;
+        let pruned_trainer =
+            MatsuriSearchTrainer::new(pruned_cfg, SearchConfig::default().with_search_n(16))
+                .expect("race pruned");
+        let mut pruned_rng = StdRng::seed_from_u64(8803);
+        let _ = pruned_trainer
+            .select_action(&advice_game, &advice_actions, &mut pruned_rng)
+            .expect("race advice pruned");
+        assert_eq!(
+            pruned_trainer
+                .last_search()
+                .expect("pruned summary")
+                .candidates
+                .len(),
+            ADVICE_COARSE_TOPK
+        );
+        // search_n > ADVICE_RACE_COARSE_N 时触发两阶段调引擎粗筛（全扫 n=16 → Top-24 + 保送 hand_index → 引擎 Race）
+        let mut two_stage_cfg = advice_game.config.clone();
+        two_stage_cfg.search.scheme = SearchSchemeKind::Race;
+        two_stage_cfg.search.advice_full_race = true;
+        two_stage_cfg.search.search_n = 64;
+        let two_stage_trainer =
+            MatsuriSearchTrainer::new(two_stage_cfg, SearchConfig::default().with_search_n(64))
+                .expect("race two-stage");
+        let mut ts_rng = StdRng::seed_from_u64(8805);
+        let mut ts_probe = StdRng::seed_from_u64(8805);
+        let ts_chosen = two_stage_trainer
+            .select_action(&advice_game, &advice_actions, &mut ts_rng)
+            .expect("race advice two-stage");
+        ts_probe.next_u64();
+        assert_eq!(ts_rng.next_u64(), ts_probe.next_u64());
+        let ts_summary = two_stage_trainer.last_search().expect("two-stage summary");
+        assert_eq!(ts_summary.chosen, ts_chosen);
+        assert!(ts_summary.candidates.len() <= ADVICE_RACE_COARSE_KEEP + 1);
+        assert!(
+            ts_summary
+                .candidates
+                .iter()
+                .any(|c| c.index == ts_summary.hand_index)
         );
 
         // Event 决策面
@@ -3863,6 +4113,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(8902);
         let (out, decision) = trainer
             .run_race_with_darc(
+                &trainer.search,
                 &game,
                 actions.len(),
                 &mut rng,
@@ -3962,20 +4213,26 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(9001);
             let synth_actions = vec![Action::Train(0), Action::Train(1), Action::Rest];
             let out = trainer
-                .run_race_search(&game, &synth_actions, &mut rng, |g, action, seed| {
-                    let common = ((seed % 1000) as f64) - 500.0;
-                    // 加入微小非零配对噪声使 paired_se > 0 且确定淘汰
-                    let jitter = ((seed % 7) as f64) - 3.0;
-                    let score = match action {
-                        Action::Train(0) => 85_000.0 + common,
-                        Action::Train(1) => 84_500.0 + common + jitter,
-                        _ => 83_000.0 + common - jitter,
-                    };
-                    Ok(RolloutOutcome {
-                        score,
-                        terminal: MatsuriTerminal::of(g),
-                    })
-                })
+                .run_race_search(
+                    &trainer.search,
+                    &game,
+                    &synth_actions,
+                    &mut rng,
+                    |g, action, seed| {
+                        let common = ((seed % 1000) as f64) - 500.0;
+                        // 加入微小非零配对噪声使 paired_se > 0 且确定淘汰
+                        let jitter = ((seed % 7) as f64) - 3.0;
+                        let score = match action {
+                            Action::Train(0) => 85_000.0 + common,
+                            Action::Train(1) => 84_500.0 + common + jitter,
+                            _ => 83_000.0 + common - jitter,
+                        };
+                        Ok(RolloutOutcome {
+                            score,
+                            terminal: MatsuriTerminal::of(g),
+                        })
+                    },
+                )
                 .expect("synthetic race");
             trainer.finish_search(
                 &game,
@@ -4244,6 +4501,51 @@ mod tests {
         assert_eq!(
             snap.total_regret, 0.0,
             "离线自博弈严格执行 AI 推荐（含 D-ARC 翻选），total_regret 必须为 0.0"
+        );
+    }
+
+    /// 离线动态融合闭环：开启 `dynamic_fusion` 后 T23(20) / T47(6) 均走 `ChooseFusion` 搜索且零 rollout 失败
+    #[test]
+    fn dynamic_fusion_search_completes_cleanly_on_t23_and_t47() {
+        let mut cfg = MatsuriConfig::default();
+        cfg.search.search_n = 4;
+        cfg.search.train = false;
+        cfg.search.event = false;
+        cfg.search.advice = true;
+        cfg.search.dynamic_fusion = true;
+        cfg.search.darc.enabled = false;
+        let search_trainer =
+            MatsuriSearchTrainer::new(cfg.clone(), SearchConfig::default().with_search_n(4))
+                .expect("dynamic fusion trainer");
+
+        let mut game = crate::testing::sample_game().with_config(cfg);
+        game.set_rule_master(42_000_001);
+        let mut rng = StdRng::seed_from_u64(42_000_001);
+        let mut seen_fusion_counts = Vec::new();
+        loop {
+            if game.stage == Stage::End
+                && let Some(w) = game.plan.advice_window
+                && game.is_fusion_window(w)
+            {
+                seen_fusion_counts.push((game.turn(), game.fusion_candidates(w).len()));
+            }
+            game.run_stage(&search_trainer, &mut rng)
+                .expect("动态融合阶段推进不应报错");
+            if let Some(health) = search_trainer.last_health() {
+                assert_eq!(health.failed, 0, "动态融合搜索不应出现 rollout 失败");
+            }
+            if !game.next() {
+                break;
+            }
+        }
+        assert_eq!(
+            seen_fusion_counts,
+            vec![(23, 20), (47, 6)],
+            "整局应完整经过 T23(20) 与 T47(6) 两个动态融合决策点"
+        );
+        assert!(
+            game.advice_fused().iter().all(|&f| f != 0),
+            "终局 5 槽应全部完成融合"
         );
     }
 }

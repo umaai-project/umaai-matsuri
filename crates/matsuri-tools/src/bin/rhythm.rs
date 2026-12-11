@@ -150,6 +150,7 @@ fn action_label(action: &Action) -> String {
         Action::FriendOuting => "friend_outing".to_string(),
         Action::Clinic => "clinic".to_string(),
         Action::AssignAdvice(_) => "advice".to_string(),
+        Action::ChooseFusion(_) => "fusion".to_string(),
     }
 }
 

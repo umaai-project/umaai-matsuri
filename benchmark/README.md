@@ -35,7 +35,7 @@
 
 ## 搜索蒸馏权重
 
-`data/distilled.toml` 是手写档的默认蒸馏权重（与 `matsuri_config.toml` 同目录，加载时自动读取；2026-11-24 冻结，源副本 [`policies/distilled-v1.json`](policies/distilled-v1.json)）。权重**不写进** `matsuri_config.toml`，配置里出现 `[distilled]` 段会严格报错。它在守门链之后对普通动作打分叠加动作组残差，训练 / 稽古再叠加预览特征残差；教诲、事件与守门分支不叠加。
+`data/distilled.toml` 是手写档的默认蒸馏权重（`version = 3` 纯栈 MLP 动作残差头，与 `matsuri_config.toml` 同目录，加载时自动读取）。权重**不写进** `matsuri_config.toml`，配置里出现 `[distilled]` 段会严格报错。它在守门链之后对普通动作打分叠加经 `±1500` 安全限幅的 MLP 残差；教诲、事件与守门分支不叠加。
 
 配置带权重时，离线（`bench` / `cardtest` / `sweep`）与在线（`matsuri-cli` 手写档）自动启用；**搜索档的 fallback 与 rollout 教师同样带权重**（全链路）。
 
@@ -45,12 +45,12 @@ cargo build --locked --release -p matsuri-tools --bin bench
 ./target/release/bench game --search-n 0 --uma 105902 --seed 500000 --games 2048
 # 纯手写对照
 ./target/release/bench game --search-n 0 --no-distilled --uma 105902 --seed 500000 --games 2048
-# 外部 JSON 覆盖权重（实验；与 --search-n >0 互斥）
-./target/release/bench game --distilled-policy benchmark/policies/distilled-v1.json --uma 105902 --seed 500000 --games 2048
+# 外部权重覆盖（实验；支持 TOML/JSON，与 --search-n >0 互斥）
+./target/release/bench game --distilled-policy data/distilled.toml --uma 105902 --seed 500000 --games 2048
 ```
 
-- `groups` 15 行 = 普通训练五轴、稽古五轴、比赛、休息、普通出行、友人出行、治病；每行 = 常数 + 回合 / 72 + 体力 / 100。`board` 两行 = 训练预览 9 特征的常数系数与回合交互系数；前六个特征是按成功概率加权的五维增量与技能点增量（÷50），后三个是体力增量 / 25、失败率、闪彩人数。
+- 结构（`crates/matsuri-core/src/distilled_head.rs`）：`State (12) + Cand (13) + group_bias[15][24] → ReLU(24) → clamp(±1500)`（1,009 个 `f32` 参数，0 堆分配，标准化已融合进首层权重）。`State` 含回合、体力、干劲、合宿状态与倒计时、检查点缺口与倒计时、友人段数与可用性、异常标记、五维最小上限余量及同回合最高彩圈数；`Cand` 含五维/PT 期望增益、预期体力变化与溢出、失败率、彩圈、演目缺口及同回合相对手写差（`hand_gap_to_best` / `hand_gap_to_best_train`）。
 - 与 `[decks.*.trainer.weights]` **不是同一层参数**：weights 是手写 base 的内部换算，本段是叠加在 base 之上的动作级残差，两者联合校准、不可互相折算。
 - 覆盖目录放同名 `distilled.toml` 可整段替换权重（不必改默认层）；未放则沿用默认层。
-- 训练来源：目白多伯默认卡组 4693 个决策局面拟合；搜索教师以官方终局评分为目标，用手写策略完成后续回合，按配对终局分差拟合相对价值。验收见 [冻结策略配对验收](_local/distillation/benchmark.md)。
+- 训练来源：3 套主卡组（`default` / `stamina_build` / `wisdom_build`）× 100 局（共 300 局、`N=1024`、`--no-distilled` 教师，15,253 决策点）经 `scripts/fit_distilled.py` 按局 5-fold CV ListNet 拟合；`wisdom_shadow` / `stamina_shadow` 留作零泄漏盲测。
 - 验收种子块：`500,000–541,999`（14 组 × 2048）与 `3,100,000–3,141,999`（独立复核），不得与定卡 / 扫参 / 基线块复用。

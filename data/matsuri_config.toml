@@ -55,6 +55,10 @@ threads = 0
 # 三类决策是否走 FlatSearch
 train = true
 advice = true
+# Race 方案下 120 候选教诲窗口启用全量粗筛两段复用（n=16 → Top-24 → Race；默认开启）
+advice_full_race = true
+# T23/T47 融合窗口离线动态转成搜索（默认关闭，按需经 --dynamic-fusion 开启）
+dynamic_fusion = false
 event = true
 # 搜索内核的 PT 偏好覆盖（省略 = 与手写档同口径，即取当前档的 [trainer].pt_favor_rate）
 # 只改搜索排序与搜索侧期望分换算；手写训练员（剪枝 / fallback / rollout 教师）不受影响。

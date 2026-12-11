@@ -703,74 +703,89 @@ class TestMergeLuck(unittest.TestCase):
 
 
 class TestFitDistilled(unittest.TestCase):
-    """测试 fit_distilled.py 端到端拟合合成 CSV 并生成合法 version = 2 TOML。"""
+    """测试 fit_distilled.py 端到端拟合合成 v3 JSONL 并生成合法 version = 3 TOML。"""
 
-    def test_end_to_end_synthetic_csv_to_valid_v2_toml(self) -> None:
-        fields = [
-            "decision_id", "seed", "turn", "deck_tag", "action_group",
-            "hand_base_score", "search_score",
-            "s0", "s1", "s2", "s3",
-            "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9",
-        ]
-        rows: list[dict] = []
+    def test_end_to_end_synthetic_jsonl_to_valid_v3_toml(self) -> None:
+        records: list[dict] = []
         dec_id = 1
-        # 构造 6 局 × 4 回合 × 3 候选，其中搜索分相对手写分对 b9 (act_slot_gap) 和 group 5 有显著正残差
-        for seed in range(1000, 1006):
+        # 构造 9 局 × 4 回合 × 3 候选，其中搜索分对非线性交互（vital_ratio × group=5 与 act_slot_gap）有显著残差
+        for seed in range(1000, 1009):
             for turn in (10, 25, 45, 60):
                 t_norm = turn / 77.0
+                vital = 0.25 if turn % 2 == 0 else 0.80
+                state = [t_norm, vital, 1.0, 0.0, 0.5, 0.4, 0.5, 0.2, 1.0, 0.0, 0.8, 0.33]
+                cands = []
                 for cand_idx, grp in enumerate((0, 5, 11)):
-                    b9 = 0.6 if grp == 5 else 0.0
-                    b0 = 0.25 if grp == 0 else 0.0
+                    gap = 0.6 if grp == 5 else 0.0
+                    c_vec = [0.0] * fit_distilled.CAND_DIM
+                    if grp == 0:
+                        c_vec[0] = 0.25
+                        c_vec[6] = -0.20
+                    elif grp == 5:
+                        c_vec[0] = 0.20
+                        c_vec[6] = -0.22
+                        c_vec[9] = 0.66
+                        c_vec[10] = gap
+                    else:
+                        c_vec[6] = 0.48
+                    c_vec[11] = -0.3 * cand_idx
+                    c_vec[12] = -0.2 * cand_idx
                     base_score = 500.0 + 30.0 * cand_idx
-                    # 真实残差：偏好 grp=5 且 b9>0
-                    true_res = 260.0 * b9 - 80.0 * (1.0 if grp == 11 else 0.0)
-                    search_score = 85000.0 + base_score + true_res
-                    rows.append({
-                        "decision_id": dec_id,
-                        "seed": seed,
-                        "turn": turn,
-                        "deck_tag": "default" if seed % 2 == 0 else "wisdom_build",
-                        "action_group": grp,
-                        "hand_base_score": f"{base_score:.4f}",
-                        "search_score": f"{search_score:.4f}",
-                        "s0": "1.0",
-                        "s1": f"{t_norm:.6f}",
-                        "s2": "0.600000",
-                        "s3": "0.400000",
-                        "b0": f"{b0:.6f}",
-                        "b1": "0.0", "b2": "0.0", "b3": "0.0", "b4": "0.0",
-                        "b5": "0.100000", "b6": "-0.150000", "b7": "0.0",
-                        "b8": "1.0" if grp == 5 else "0.0",
-                        "b9": f"{b9:.6f}",
+                    true_res = 260.0 * gap * vital - 120.0 * (1.0 if grp == 11 and vital > 0.5 else 0.0)
+                    cands.append({
+                        "group": grp,
+                        "hand_base": base_score,
+                        "search_score": 85000.0 + base_score + true_res,
+                        "cand": c_vec,
                     })
+                records.append({
+                    "decision_id": dec_id,
+                    "seed": seed,
+                    "turn": turn,
+                    "deck_tag": "default" if seed % 2 == 0 else "wisdom_build",
+                    "state": state,
+                    "candidates": cands,
+                })
                 dec_id += 1
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            csv_path = tmp_dir / "distill.csv"
-            out_toml = tmp_dir / "distilled_v2.toml"
+            jsonl_path = tmp_dir / "distill.jsonl"
+            out_toml = tmp_dir / "distilled_v3.toml"
             out_json = tmp_dir / "fit_summary.json"
-            _write_csv(csv_path, fields, rows)
+            jsonl_path.write_text(
+                "\n".join(json.dumps(r) for r in records) + "\n",
+                encoding="utf-8",
+            )
 
             buf = io.StringIO()
             with redirect_stdout(buf):
                 fit_distilled.main([
-                    str(csv_path),
+                    str(jsonl_path),
                     "--out", str(out_toml),
                     "--json", str(out_json),
                     "--folds", "3",
+                    "--hiddens", "8",
+                    "--taus", "200",
+                    "--l2s", "0.001,0.01",
+                    "--epochs", "60",
                 ])
 
             parsed_toml = tomllib.loads(out_toml.read_text(encoding="utf-8"))
             summary = json.loads(out_json.read_text(encoding="utf-8"))
 
-        self.assertEqual(parsed_toml["version"], 2)
-        self.assertEqual(len(parsed_toml["groups"]), 15)
-        self.assertTrue(all(len(row) == 4 for row in parsed_toml["groups"]))
-        self.assertEqual(len(parsed_toml["board"]), 2)
-        self.assertTrue(all(len(row) == 10 for row in parsed_toml["board"]))
-        self.assertEqual(summary["total_games"], 6)
-        self.assertEqual(summary["total_decisions"], 24)
+        self.assertEqual(parsed_toml["version"], 3)
+        self.assertEqual(parsed_toml["hidden"], 8)
+        self.assertEqual(len(parsed_toml["w_state"]), 8)
+        self.assertTrue(all(len(row) == fit_distilled.STATE_DIM for row in parsed_toml["w_state"]))
+        self.assertEqual(len(parsed_toml["w_cand"]), 8)
+        self.assertTrue(all(len(row) == fit_distilled.CAND_DIM for row in parsed_toml["w_cand"]))
+        self.assertEqual(len(parsed_toml["group_bias"]), 15)
+        self.assertTrue(all(len(row) == 8 for row in parsed_toml["group_bias"]))
+        self.assertEqual(len(parsed_toml["b1"]), 8)
+        self.assertEqual(len(parsed_toml["w2"]), 8)
+        self.assertEqual(summary["total_games"], 9)
+        self.assertEqual(summary["total_decisions"], 36)
         self.assertLess(summary["best_cv"]["oof_mean_regret"], summary["base"]["mean_regret"])
         self.assertGreater(summary["best_cv"]["oof_top1_match"], summary["base"]["top1_match"])
 

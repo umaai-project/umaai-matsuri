@@ -1150,10 +1150,10 @@ impl FlatSearchGame for MatsuriGame {
                 result
             }
             Stage::End => {
-                let result = if matches!(action, Action::AssignAdvice(_)) {
-                    Ok(())
-                } else {
-                    self.settle_advice_window(trainer, decision)
+                let result = match action {
+                    Action::AssignAdvice(_) => Ok(()),
+                    Action::ChooseFusion(_) => self.decide_advice_assignment(trainer, decision),
+                    _ => self.settle_advice_window(trainer, decision),
                 };
                 self.finish_end_tail();
                 result

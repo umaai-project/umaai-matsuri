@@ -16,6 +16,8 @@
 //! - bench allocs --turn 32 [--max-per-stage N] [--max-trainer-allocs N]  堆分配计数与红线门禁
 //! - bench baseline [--name X] [--trainer ...]     复跑基线门禁（漂移非零退出）
 //! - bench gate [--games 64] [--seed 30000000] [--search-n 128]  高收益快门禁（蒸馏正向 / 切单调 / Race+D-ARC 确定性）
+//! - bench diverge --games 32 --seed 40000000 --search-n 512 --out logs/diverge/speed  搜索 vs 手写分歧聚类与终局归因采样
+//! - bench advice-diag --games 10 --seed 42000000 --coarse-n 64 --fine-n 256 --out logs/advice_diag/default  全 120 教诲漏剪与 801 锁定诊断
 //! - bench prof <子命令> [原参数] --freq 997 --out SVG  pprof 火焰图 + 自耗时 TopN（需 `--features profile`）
 //! - bench ... --matsuri-config <完整配置>  测卡 / 扫参专用：显式载入完整
 //!   `matsuri_config.toml`（含 `[decks.*]` 变体），不读仓内默认层；玩家 CLI 不暴露该入口
@@ -43,8 +45,8 @@ use matsuri_core::{
 use matsuri_sim::baseline::judge;
 use rand::rngs::StdRng;
 use rand::{RngCore, SeedableRng};
-use umaai_core::Data;
 use umaai_core::gamedata::{EventChoice, EventData};
+use umaai_core::{Data, Ill};
 use umasim::game::{Game, Trainer};
 use umasim::search::{FlatSearch, FlatSearchGame, NoTerminal};
 
@@ -151,7 +153,17 @@ impl Env {
                             .with_context(|| {
                                 format!("回退载入蒸馏权重失败: {}", fallback.display())
                             })?;
-                        loaded.distilled = Some(policy);
+                        loaded.distilled = Some(Arc::new(policy));
+                    }
+                }
+                if loaded.advice_head.is_none() {
+                    let fallback = data_root.join(matsuri_core::ADVICE_HEAD_FILE);
+                    if fallback.exists() {
+                        let head =
+                            matsuri_core::AdviceHead::load_file(&fallback).with_context(|| {
+                                format!("回退载入教诲宏观头失败: {}", fallback.display())
+                            })?;
+                        loaded.advice_head = Some(Arc::new(head));
                     }
                 }
                 loaded
@@ -344,7 +356,7 @@ impl Trainer<MatsuriGame> for TimingTrainer {
     ) -> Result<usize> {
         let is_advice = actions
             .iter()
-            .all(|action| matches!(action, Action::AssignAdvice(_)));
+            .all(|action| matches!(action, Action::AssignAdvice(_) | Action::ChooseFusion(_)));
         let started = Instant::now();
         let chosen = self.inner.select_action(game, actions, rng)?;
         if let Ok(mut log) = self.log.lock() {
@@ -502,10 +514,12 @@ fn main() -> Result<()> {
         "allocs" => cmd_allocs(&env, &args),
         "baseline" => cmd_baseline(&env, &args),
         "gate" => cmd_gate(&env, &args),
+        "diverge" => cmd_diverge(&env, &args),
+        "advice-diag" => cmd_advice_diag(&env, &args),
         #[cfg(feature = "profile")]
         "prof" => prof::cmd_prof(&env, &args),
         other => bail!(
-            "未知子命令: {other}（可选 game / luck / distill / micro / root / trace / stages / parts / flat / allocs / baseline / gate）"
+            "未知子命令: {other}（可选 game / luck / distill / diverge / advice-diag / micro / root / trace / stages / parts / flat / allocs / baseline / gate）"
         ),
     }
 }
@@ -686,8 +700,11 @@ struct SearchRolloutCounter {
     train_rollouts: AtomicU64,
     advice_calls: AtomicU64,
     advice_rollouts: AtomicU64,
+    fusion_calls: AtomicU64,
+    fusion_rollouts: AtomicU64,
     event_calls: AtomicU64,
     event_rollouts: AtomicU64,
+    fusion_picks: Mutex<std::collections::BTreeMap<(i32, String), usize>>,
 }
 
 impl SearchRolloutCounter {
@@ -700,8 +717,11 @@ impl SearchRolloutCounter {
             train_rollouts: AtomicU64::new(0),
             advice_calls: AtomicU64::new(0),
             advice_rollouts: AtomicU64::new(0),
+            fusion_calls: AtomicU64::new(0),
+            fusion_rollouts: AtomicU64::new(0),
             event_calls: AtomicU64::new(0),
             event_rollouts: AtomicU64::new(0),
+            fusion_picks: Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -711,19 +731,54 @@ impl SearchRolloutCounter {
         let tr = self.train_rollouts.load(Ordering::Relaxed);
         let ac = self.advice_calls.load(Ordering::Relaxed);
         let ar = self.advice_rollouts.load(Ordering::Relaxed);
+        let fc = self.fusion_calls.load(Ordering::Relaxed);
+        let fr = self.fusion_rollouts.load(Ordering::Relaxed);
         let ec = self.event_calls.load(Ordering::Relaxed);
         let er = self.event_rollouts.load(Ordering::Relaxed);
-        let tot = tr + ar + er;
-        println!(
-            "# rollouts_per_game={:.1} train={:.1}({:.1}c) advice={:.1}({:.1}c) event={:.1}({:.1}c)",
-            tot as f64 / g,
-            tr as f64 / g,
-            tc as f64 / g,
-            ar as f64 / g,
-            ac as f64 / g,
-            er as f64 / g,
-            ec as f64 / g,
-        );
+        let tot = tr + ar + fr + er;
+        if fc > 0 {
+            println!(
+                "# rollouts_per_game={:.1} train={:.1}({:.1}c) advice={:.1}({:.1}c) fusion={:.1}({:.1}c) event={:.1}({:.1}c)",
+                tot as f64 / g,
+                tr as f64 / g,
+                tc as f64 / g,
+                ar as f64 / g,
+                ac as f64 / g,
+                fr as f64 / g,
+                fc as f64 / g,
+                er as f64 / g,
+                ec as f64 / g,
+            );
+            if let Ok(picks) = self.fusion_picks.lock() {
+                for turn in [23, 47] {
+                    let mut rows: Vec<(&str, usize)> = picks
+                        .iter()
+                        .filter(|((t, _), _)| *t == turn)
+                        .map(|((_, label), &cnt)| (label.as_str(), cnt))
+                        .collect();
+                    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+                    if !rows.is_empty() {
+                        let summary: Vec<String> = rows
+                            .into_iter()
+                            .take(6)
+                            .map(|(lbl, cnt)| format!("{lbl}:{cnt}"))
+                            .collect();
+                        println!("# fusion_picks T{turn}: {}", summary.join(" | "));
+                    }
+                }
+            }
+        } else {
+            println!(
+                "# rollouts_per_game={:.1} train={:.1}({:.1}c) advice={:.1}({:.1}c) event={:.1}({:.1}c)",
+                tot as f64 / g,
+                tr as f64 / g,
+                tc as f64 / g,
+                ar as f64 / g,
+                ac as f64 / g,
+                er as f64 / g,
+                ec as f64 / g,
+            );
+        }
     }
 }
 
@@ -738,9 +793,23 @@ impl Trainer<MatsuriGame> for SearchRolloutCounter {
             && actions
                 .iter()
                 .all(|action| matches!(action, Action::AssignAdvice(_)));
+        let is_fusion = !actions.is_empty()
+            && actions
+                .iter()
+                .all(|action| matches!(action, Action::ChooseFusion(_)));
         let res = self.inner.select_action(game, actions, rng)?;
+        if is_fusion
+            && let Some(Action::ChooseFusion(plan)) = actions.get(res)
+            && let Ok(mut picks) = self.fusion_picks.lock()
+        {
+            *picks.entry((game.turn(), plan.to_string())).or_insert(0) += 1;
+        }
         if let Some(health) = self.inner.last_health() {
-            if is_advice {
+            if is_fusion {
+                self.fusion_calls.fetch_add(1, Ordering::Relaxed);
+                self.fusion_rollouts
+                    .fetch_add(health.planned as u64, Ordering::Relaxed);
+            } else if is_advice {
                 self.advice_calls.fetch_add(1, Ordering::Relaxed);
                 // UCB 两段教诲 Stage 1 粗筛（<=32 × min(search_n, 256)）未挂入主 probe，此处一并计入
                 let extra = if self.scheme == SearchSchemeKind::Ucb && actions.len() > 8 {
@@ -824,6 +893,23 @@ fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
         config.search.darc = matsuri_core::DarcConfig::default();
     } else if args.iter().any(|arg| arg == "--no-darc") {
         config.search.darc = matsuri_core::DarcConfig::OFF;
+    }
+    if args.iter().any(|arg| arg == "--advice-full-race") {
+        config.search.advice_full_race = true;
+    } else if args.iter().any(|arg| arg == "--no-advice-full-race") {
+        config.search.advice_full_race = false;
+    }
+    if args.iter().any(|arg| arg == "--dynamic-fusion") {
+        config.search.dynamic_fusion = true;
+    } else if args.iter().any(|arg| arg == "--no-dynamic-fusion") {
+        config.search.dynamic_fusion = false;
+    }
+    if args.iter().any(|arg| arg == "--no-advice-head") {
+        config.advice_head = None;
+    } else if let Some(path) = parse_arg(args, "--advice-head") {
+        config.advice_head = Some(Arc::new(matsuri_core::AdviceHead::load_file(Path::new(
+            &path,
+        ))?));
     }
     if no_distilled {
         config.distilled = None;
@@ -1249,30 +1335,42 @@ fn summarize_zero_drift(
     })
 }
 
-/// 单条蒸馏采样记录（每非守门普通训练决策点的每个候选一行）
-#[derive(Debug, Clone)]
-struct DistillRow {
-    decision_id: u64,
-    turn: i32,
-    action_group: usize,
-    hand_base_score: f64,
+/// 蒸馏 v3 单候选记录（JSONL 子项）
+#[derive(serde::Serialize)]
+struct DistillCandRecord {
+    group: usize,
+    hand_base: f64,
     search_score: f64,
-    state: [f64; 4],
-    board: [f64; 10],
+    cand: [f32; matsuri_core::DISTILLED_CAND_DIM],
 }
 
-/// 蒸馏数据采样训练员：以 MCTS 驱动自博弈，并在每个非守门普通训练决策点导出 v2 特征与搜索分
+/// 蒸馏 v3 单决策点记录（一行 JSONL）
+#[derive(serde::Serialize)]
+struct DistillDecisionRecord {
+    decision_id: u64,
+    seed: u64,
+    turn: i32,
+    deck_tag: String,
+    state: [f32; matsuri_core::DISTILLED_STATE_DIM],
+    candidates: Vec<DistillCandRecord>,
+}
+
+/// 蒸馏数据采样训练员：以 MCTS 驱动自博弈，并在每个非守门普通训练决策点导出 v3 特征与搜索分
 struct DistillTrainer {
     search: MatsuriSearchTrainer,
     hand: MatsuriTrainer,
+    deck_tag: String,
+    seed: u64,
     next_decision_id: Arc<AtomicU64>,
-    rows: Mutex<Vec<DistillRow>>,
+    records: Mutex<Vec<DistillDecisionRecord>>,
 }
 
 impl DistillTrainer {
     fn new(
         config: MatsuriConfig,
         search_cfg: umasim::search::SearchConfig,
+        deck_tag: String,
+        seed: u64,
         next_decision_id: Arc<AtomicU64>,
     ) -> Result<Self> {
         let mut plain_cfg = config.clone();
@@ -1282,13 +1380,15 @@ impl DistillTrainer {
         Ok(Self {
             search,
             hand,
+            deck_tag,
+            seed,
             next_decision_id,
-            rows: Mutex::new(Vec::new()),
+            records: Mutex::new(Vec::new()),
         })
     }
 
-    fn take_rows(&self) -> Vec<DistillRow> {
-        self.rows
+    fn take_records(&self) -> Vec<DistillDecisionRecord> {
+        self.records
             .lock()
             .map(|mut rows| std::mem::take(&mut *rows))
             .unwrap_or_default()
@@ -1305,35 +1405,41 @@ impl Trainer<MatsuriGame> for DistillTrainer {
         let is_ordinary = self.hand.is_ordinary_decision(game, actions);
         let chosen = self.search.select_action(game, actions, rng)?;
         if is_ordinary && let Some(summary) = self.search.last_search() {
-            let decision_id = self.next_decision_id.fetch_add(1, Ordering::Relaxed);
-            let mut batch = Vec::with_capacity(summary.candidates.len());
-            for cand in &summary.candidates {
-                let Some(action) = actions.get(cand.index) else {
-                    continue;
-                };
-                if !cand.score.is_finite() {
+            let feats = self.hand.extract_v3_features(game, actions)?;
+            let mut candidates = Vec::with_capacity(feats.len);
+            for item in feats.as_slice() {
+                if !item.hand_base_score.is_finite() {
                     continue;
                 }
-                let Some(feat) = self.hand.extract_v2_features(game, action)? else {
+                let Some(sc) = summary
+                    .candidates
+                    .iter()
+                    .find(|cand| cand.index == item.action_index)
+                else {
                     continue;
                 };
-                if !feat.hand_base_score.is_finite() {
+                if !sc.score.is_finite() {
                     continue;
                 }
-                batch.push(DistillRow {
-                    decision_id,
-                    turn: game.turn(),
-                    action_group: feat.action_group,
-                    hand_base_score: feat.hand_base_score,
-                    search_score: cand.score,
-                    state: feat.state,
-                    board: feat.board,
+                candidates.push(DistillCandRecord {
+                    group: item.action_group,
+                    hand_base: item.hand_base_score,
+                    search_score: sc.score,
+                    cand: item.cand,
                 });
             }
-            if batch.len() >= 2
-                && let Ok(mut rows) = self.rows.lock()
+            if candidates.len() >= 2
+                && let Ok(mut records) = self.records.lock()
             {
-                rows.extend(batch);
+                let decision_id = self.next_decision_id.fetch_add(1, Ordering::Relaxed);
+                records.push(DistillDecisionRecord {
+                    decision_id,
+                    seed: self.seed,
+                    turn: game.turn(),
+                    deck_tag: self.deck_tag.clone(),
+                    state: feats.state,
+                    candidates,
+                });
             }
         }
         Ok(chosen)
@@ -1359,7 +1465,7 @@ impl Trainer<MatsuriGame> for DistillTrainer {
     }
 }
 
-/// `bench distill`：多卡组 MCTS 自博弈采样无量纲 v2 特征与搜索评分，供 `scripts/fit_distilled.py` 拟合
+/// `bench distill`：多卡组 MCTS 自博弈采样无量纲 v3 特征与搜索评分（JSONL），供 `scripts/fit_distilled.py` 拟合
 fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
     let games = parse_usize(args, "--games", 20)?;
     let seed0 = parse_usize(args, "--seed", 30_400_000)? as u64;
@@ -1399,21 +1505,15 @@ fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
         None => Box::new(BufWriter::new(io::stdout().lock())),
     };
 
-    writeln!(
-        out,
-        "decision_id,seed,turn,deck_tag,action_group,hand_base_score,search_score,s0,s1,s2,s3,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9"
-    )?;
-    out.flush()?;
-
     let started = Instant::now();
     let next_decision_id = Arc::new(AtomicU64::new(1));
     let mut completed_games = 0usize;
-    let mut total_rows = 0usize;
+    let mut total_decisions = 0usize;
 
     for index in 0..games {
         if time_limit_secs > 0 && started.elapsed().as_secs_f64() >= time_limit_secs as f64 {
             eprintln!(
-                "# distill soft_cutoff: {deck_tag} completed {completed_games} games ({total_rows} rows) in {:.1}s",
+                "# distill soft_cutoff: {deck_tag} completed {completed_games} games ({total_decisions} decisions) in {:.1}s",
                 started.elapsed().as_secs_f64()
             );
             break;
@@ -1422,45 +1522,808 @@ fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
         let trainer = DistillTrainer::new(
             config.clone(),
             env.engine.search.clone().with_search_n(search_n),
+            deck_tag.clone(),
+            seed,
             Arc::clone(&next_decision_id),
         )?;
         let _ = play(env, &config, seed, &trainer)?;
-        let rows = trainer.take_rows();
-        for r in &rows {
-            writeln!(
-                out,
-                "{},{},{},{},{},{:.4},{:.4},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
-                r.decision_id,
-                seed,
-                r.turn,
-                deck_tag,
-                r.action_group,
-                r.hand_base_score,
-                r.search_score,
-                r.state[0],
-                r.state[1],
-                r.state[2],
-                r.state[3],
-                r.board[0],
-                r.board[1],
-                r.board[2],
-                r.board[3],
-                r.board[4],
-                r.board[5],
-                r.board[6],
-                r.board[7],
-                r.board[8],
-                r.board[9],
-            )?;
+        let records = trainer.take_records();
+        for rec in &records {
+            serde_json::to_writer(&mut out, rec)?;
+            writeln!(out)?;
         }
         out.flush()?;
-        total_rows += rows.len();
+        total_decisions += records.len();
         completed_games += 1;
     }
 
     eprintln!(
-        "# distill done: deck_tag={deck_tag} games={completed_games} rows={total_rows} elapsed={:.1}s",
+        "# distill done: deck_tag={deck_tag} games={completed_games} decisions={total_decisions} elapsed={:.1}s",
         started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+/// 分歧采样单步记录（覆盖普通决策与守门 ⓪–⑤ 决策）
+struct DivergeRow {
+    turn: i32,
+    vital: i32,
+    max_vital: i32,
+    motivation: i32,
+    checkpoint_gap: i32,
+    camp: bool,
+    friend_avail: bool,
+    ill_fat: bool,
+    guardrail: &'static str,
+    hand_plain: &'static str,
+    hand_distilled: &'static str,
+    search_chosen: &'static str,
+    delta_q_plain: f64,
+    se_plain: f64,
+    delta_off_plain: f64,
+    plain_elim: bool,
+    delta_q_distilled: f64,
+    se_distilled: f64,
+    delta_off_distilled: f64,
+    distilled_elim: bool,
+}
+
+/// 单局过程统计（供管线 4 分位归因）
+#[derive(Default)]
+struct DivergeGameStats {
+    cp23_reach_turn: Option<i32>,
+    cp47_reach_turn: Option<i32>,
+    cp67_reach_turn: Option<i32>,
+    cp23_min_lv: Option<i32>,
+    cp47_min_lv: Option<i32>,
+    cp67_min_lv: Option<i32>,
+    pre_camp1_vital: Option<i32>,
+    pre_camp2_vital: Option<i32>,
+    pre_camp3_vital: Option<i32>,
+    vital_near_cap_turns: u32,
+    vital_waste_est: i32,
+    friend_turns: Vec<i32>,
+}
+
+fn action_group_label(action: &Action) -> &'static str {
+    match action {
+        Action::Train(0) => "TrainSpd",
+        Action::Train(1) => "TrainSta",
+        Action::Train(2) => "TrainPow",
+        Action::Train(3) => "TrainGut",
+        Action::Train(4) => "TrainWiz",
+        Action::Train(_) => "TrainOther",
+        Action::ActTrain(0) => "ActSpd",
+        Action::ActTrain(1) => "ActSta",
+        Action::ActTrain(2) => "ActPow",
+        Action::ActTrain(3) => "ActGut",
+        Action::ActTrain(4) => "ActWiz",
+        Action::ActTrain(_) => "ActOther",
+        Action::Race => "Race",
+        Action::Rest => "Rest",
+        Action::NormalOuting => "NormalOuting",
+        Action::FriendOuting => "FriendOuting",
+        Action::Clinic => "Clinic",
+        Action::AssignAdvice(_) => "Advice",
+        Action::ChooseFusion(_) => "Fusion",
+    }
+}
+
+fn classify_guardrail(reason: &str) -> &'static str {
+    if reason.starts_with("守门·自选比赛补足") {
+        "forced_race"
+    } else if reason.starts_with("守门·治病优先") {
+        "clinic"
+    } else if reason.starts_with("守门·合宿全练") {
+        "camp_vital"
+    } else if reason.starts_with("守门·友人外出截止") {
+        "friend_deadline"
+    } else if reason.starts_with("守门·体力危险") {
+        "low_vital_rest"
+    } else if reason.starts_with("守门·心情崩坏") {
+        "low_mood_outing"
+    } else {
+        "none"
+    }
+}
+
+fn next_checkpoint_gap(game: &MatsuriGame) -> i32 {
+    let need = if game.turn() <= 23 {
+        3
+    } else if game.turn() <= 47 {
+        5
+    } else if game.turn() <= 67 {
+        6
+    } else {
+        return 0;
+    };
+    game.acts.level.iter().map(|&lv| (need - lv).max(0)).sum()
+}
+
+/// 分歧挖掘训练员：记录每步搜索首选 vs 纯手写 / 带蒸馏手写的 CRN 遗憾与单局节奏指标
+struct DivergeTrainer {
+    search: MatsuriSearchTrainer,
+    hand_plain: MatsuriTrainer,
+    hand_distilled: MatsuriTrainer,
+    rows: Mutex<Vec<DivergeRow>>,
+    stats: Mutex<DivergeGameStats>,
+}
+
+impl DivergeTrainer {
+    fn new(config: MatsuriConfig, search_cfg: umasim::search::SearchConfig) -> Result<Self> {
+        let mut plain_cfg = config.clone();
+        plain_cfg.distilled = None;
+        let hand_plain = MatsuriTrainer::new(plain_cfg);
+        let hand_distilled = MatsuriTrainer::new(config.clone());
+        let search = MatsuriSearchTrainer::new(config, search_cfg)?;
+        Ok(Self {
+            search,
+            hand_plain,
+            hand_distilled,
+            rows: Mutex::new(Vec::new()),
+            stats: Mutex::new(DivergeGameStats::default()),
+        })
+    }
+
+    fn take_outputs(&self) -> (Vec<DivergeRow>, DivergeGameStats) {
+        let rows = self
+            .rows
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default();
+        let stats = self
+            .stats
+            .lock()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default();
+        (rows, stats)
+    }
+
+    fn observe_turn(&self, game: &MatsuriGame, chosen: &Action) {
+        let Ok(mut st) = self.stats.lock() else {
+            return;
+        };
+        let turn = game.turn();
+        let min_lv = game.acts.level.iter().copied().min().unwrap_or(0);
+        if st.cp23_reach_turn.is_none() && min_lv >= 3 {
+            st.cp23_reach_turn = Some(turn);
+        }
+        if st.cp47_reach_turn.is_none() && min_lv >= 5 {
+            st.cp47_reach_turn = Some(turn);
+        }
+        if st.cp67_reach_turn.is_none() && min_lv >= 6 {
+            st.cp67_reach_turn = Some(turn);
+        }
+        if turn == 23 {
+            st.cp23_min_lv = Some(min_lv);
+        } else if turn == 47 {
+            st.cp47_min_lv = Some(min_lv);
+        } else if turn == 67 {
+            st.cp67_min_lv = Some(min_lv);
+        }
+        let vital = game.uma().vital;
+        let max_vital = game.uma().max_vital;
+        if turn == 11 && st.pre_camp1_vital.is_none() {
+            st.pre_camp1_vital = Some(vital);
+        } else if turn == 35 && st.pre_camp2_vital.is_none() {
+            st.pre_camp2_vital = Some(vital);
+        } else if turn == 59 && st.pre_camp3_vital.is_none() {
+            st.pre_camp3_vital = Some(vital);
+        }
+        if vital >= max_vital - 5 {
+            st.vital_near_cap_turns += 1;
+        }
+        let est_rec = match chosen {
+            Action::Rest => 50,
+            Action::NormalOuting => 10,
+            Action::FriendOuting => 30,
+            Action::Clinic => 20,
+            _ => 0,
+        };
+        if est_rec > 0 {
+            st.vital_waste_est += (vital + est_rec - max_vital).max(0);
+        }
+        if matches!(chosen, Action::FriendOuting) {
+            st.friend_turns.push(turn);
+        }
+    }
+}
+
+impl Trainer<MatsuriGame> for DivergeTrainer {
+    fn select_action(
+        &self,
+        game: &MatsuriGame,
+        actions: &[Action],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        let is_advice = !actions.is_empty()
+            && actions
+                .iter()
+                .all(|action| matches!(action, Action::AssignAdvice(_) | Action::ChooseFusion(_)));
+        let chosen = self.search.select_action(game, actions, rng)?;
+        if is_advice {
+            return Ok(chosen);
+        }
+        if let Some(act) = actions.get(chosen) {
+            self.observe_turn(game, act);
+        }
+        if actions.len() < 2 {
+            return Ok(chosen);
+        }
+        let Some(summary) = self.search.last_search() else {
+            return Ok(chosen);
+        };
+        let plain_exp = self.hand_plain.explain_action(game, actions)?;
+        let dist_exp = self.hand_distilled.explain_action(game, actions)?;
+        let find_cand = |idx: usize| summary.candidates.iter().find(|c| c.index == idx);
+        let (Some(c_search), Some(c_plain), Some(c_dist)) = (
+            find_cand(chosen),
+            find_cand(plain_exp.chosen),
+            find_cand(dist_exp.chosen),
+        ) else {
+            return Ok(chosen);
+        };
+        let row = DivergeRow {
+            turn: game.turn(),
+            vital: game.uma().vital,
+            max_vital: game.uma().max_vital,
+            motivation: game.uma().motivation,
+            checkpoint_gap: next_checkpoint_gap(game),
+            camp: game.plan.camp_train(game.forced_rest),
+            friend_avail: actions.contains(&Action::FriendOuting),
+            ill_fat: game.uma().flags.ill.contains(Ill::FAT),
+            guardrail: classify_guardrail(&plain_exp.reason),
+            hand_plain: action_group_label(&actions[plain_exp.chosen]),
+            hand_distilled: action_group_label(&actions[dist_exp.chosen]),
+            search_chosen: action_group_label(&actions[chosen]),
+            delta_q_plain: c_search.score - c_plain.score,
+            se_plain: c_plain.paired_se.unwrap_or(0.0),
+            delta_off_plain: c_search.official_score - c_plain.official_score,
+            plain_elim: c_plain.eliminated,
+            delta_q_distilled: c_search.score - c_dist.score,
+            se_distilled: c_dist.paired_se.unwrap_or(0.0),
+            delta_off_distilled: c_search.official_score - c_dist.official_score,
+            distilled_elim: c_dist.eliminated,
+        };
+        if let Ok(mut rows) = self.rows.lock() {
+            rows.push(row);
+        }
+        Ok(chosen)
+    }
+
+    fn select_choice(
+        &self,
+        game: &MatsuriGame,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        self.search.select_choice(game, choices, rng)
+    }
+
+    fn select_event_choice(
+        &self,
+        game: &MatsuriGame,
+        event: &EventData,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        self.search.select_event_choice(game, event, choices, rng)
+    }
+}
+
+/// `bench diverge`：搜索 vs 手写分歧聚类与终局归因采样（落盘 `decisions.csv` + `summary.csv`）
+fn cmd_diverge(env: &Env, args: &[String]) -> Result<()> {
+    let games = parse_usize(args, "--games", 32)?;
+    let seed0 = parse_usize(args, "--seed", 40_000_000)? as u64;
+    let search_n = parse_usize(args, "--search-n", 512)?;
+    let out_dir = parse_arg(args, "--out").unwrap_or_else(|| "logs/diverge".to_string());
+    let deck_tag = parse_arg(args, "--deck-tag").unwrap_or_else(|| {
+        matsuri_core::deck_comp(&env.engine.sim.cards)
+            .map(|comp| env.config.decks.profile_name(comp).to_string())
+            .unwrap_or_else(|_| matsuri_core::DEFAULT_DECK.to_string())
+    });
+    anyhow::ensure!(search_n > 0, "--search-n 必须大于 0");
+
+    let mut config = env.config.clone();
+    config.search.search_n = search_n;
+    let out_path = PathBuf::from(&out_dir);
+    std::fs::create_dir_all(&out_path)
+        .with_context(|| format!("创建输出目录失败: {}", out_path.display()))?;
+    let mut dec_out = BufWriter::new(
+        File::create(out_path.join("decisions.csv")).context("创建 decisions.csv 失败")?,
+    );
+    let mut sum_out = BufWriter::new(
+        File::create(out_path.join("summary.csv")).context("创建 summary.csv 失败")?,
+    );
+    writeln!(
+        dec_out,
+        "seed,turn,deck_tag,vital,max_vital,motivation,checkpoint_gap,camp,friend_avail,ill_fat,guardrail,hand_plain,hand_distilled,search_chosen,delta_q_plain,se_plain,delta_off_plain,plain_elim,delta_q_distilled,se_distilled,delta_off_distilled,distilled_elim"
+    )?;
+    writeln!(
+        sum_out,
+        "seed,deck_tag,score,pt,skill_pt,turn,stat_cap_hits,stat_total,vital_near_cap_turns,vital_waste_est,cp23_reach_turn,cp47_reach_turn,cp67_reach_turn,cp23_min_lv,cp47_min_lv,cp67_min_lv,friend_used,friend_turns,pre_camp1_vital,pre_camp2_vital,pre_camp3_vital"
+    )?;
+
+    let started = Instant::now();
+    let mut total_rows = 0usize;
+    let template = env.build(&config)?;
+    for index in 0..games {
+        let seed = seed0 + index as u64;
+        let trainer = DivergeTrainer::new(
+            config.clone(),
+            env.engine.search.clone().with_search_n(search_n),
+        )?;
+        let mut game = template.clone();
+        game.record_events = false;
+        game.set_rule_master(seed);
+        let mut rng = StdRng::seed_from_u64(seed);
+        game.run_stage(&trainer, &mut rng)?;
+        while game.next() {
+            game.run_stage(&trainer, &mut rng)?;
+        }
+        game.on_simulation_end(&trainer, &mut rng)?;
+
+        let (rows, st) = trainer.take_outputs();
+        for r in &rows {
+            writeln!(
+                dec_out,
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.2},{:.2},{:.2},{}",
+                seed,
+                r.turn,
+                deck_tag,
+                r.vital,
+                r.max_vital,
+                r.motivation,
+                r.checkpoint_gap,
+                u8::from(r.camp),
+                u8::from(r.friend_avail),
+                u8::from(r.ill_fat),
+                r.guardrail,
+                r.hand_plain,
+                r.hand_distilled,
+                r.search_chosen,
+                r.delta_q_plain,
+                r.se_plain,
+                r.delta_off_plain,
+                u8::from(r.plain_elim),
+                r.delta_q_distilled,
+                r.se_distilled,
+                r.delta_off_distilled,
+                u8::from(r.distilled_elim),
+            )?;
+        }
+        total_rows += rows.len();
+
+        let uma = game.uma();
+        let score = uma.calc_score()?;
+        let pt = uma.total_pt()?;
+        let stat_cap_hits = uma
+            .five_status
+            .iter()
+            .zip(uma.five_status_limit.iter())
+            .filter(|&(&v, &lim)| v >= lim)
+            .count();
+        let stat_total: i32 = uma.five_status.iter().sum();
+        let friend_used = game.friend.out_used.iter().filter(|&&u| u).count();
+        let friend_turns: String = st
+            .friend_turns
+            .iter()
+            .map(i32::to_string)
+            .collect::<Vec<_>>()
+            .join("|");
+        writeln!(
+            sum_out,
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            seed,
+            deck_tag,
+            score,
+            pt,
+            uma.skill_pt,
+            game.turn(),
+            stat_cap_hits,
+            stat_total,
+            st.vital_near_cap_turns,
+            st.vital_waste_est,
+            st.cp23_reach_turn.unwrap_or(-1),
+            st.cp47_reach_turn.unwrap_or(-1),
+            st.cp67_reach_turn.unwrap_or(-1),
+            st.cp23_min_lv.unwrap_or(-1),
+            st.cp47_min_lv.unwrap_or(-1),
+            st.cp67_min_lv.unwrap_or(-1),
+            friend_used,
+            friend_turns,
+            st.pre_camp1_vital.unwrap_or(-1),
+            st.pre_camp2_vital.unwrap_or(-1),
+            st.pre_camp3_vital.unwrap_or(-1),
+        )?;
+        dec_out.flush()?;
+        sum_out.flush()?;
+    }
+    eprintln!(
+        "# diverge done: deck_tag={deck_tag} games={games} rows={total_rows} elapsed={:.1}s out={}",
+        started.elapsed().as_secs_f64(),
+        out_path.display()
+    );
+    Ok(())
+}
+
+/// 捕获整局 6 个教诲窗口状态的驱动训练员（搜索驱动以覆盖真实高水平局面）
+struct AdviceWindowCapture {
+    driver: MatsuriSearchTrainer,
+    captured: Mutex<Vec<(usize, i32, MatsuriGame)>>,
+}
+
+impl AdviceWindowCapture {
+    fn new(config: MatsuriConfig, search_cfg: umasim::search::SearchConfig) -> Result<Self> {
+        Ok(Self {
+            driver: MatsuriSearchTrainer::new(config, search_cfg)?,
+            captured: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn take(&self) -> Vec<(usize, i32, MatsuriGame)> {
+        self.captured
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
+    }
+}
+
+impl Trainer<MatsuriGame> for AdviceWindowCapture {
+    fn select_action(
+        &self,
+        game: &MatsuriGame,
+        actions: &[Action],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        let is_advice = !actions.is_empty()
+            && actions
+                .iter()
+                .all(|action| matches!(action, Action::AssignAdvice(_)));
+        if is_advice
+            && let Some(window) = game.plan.advice_window
+            && let Ok(mut buf) = self.captured.lock()
+        {
+            buf.push((window, game.turn(), game.clone()));
+        }
+        self.driver.select_action(game, actions, rng)
+    }
+
+    fn select_choice(
+        &self,
+        game: &MatsuriGame,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        self.driver.select_choice(game, choices, rng)
+    }
+
+    fn select_event_choice(
+        &self,
+        game: &MatsuriGame,
+        event: &EventData,
+        choices: &[Vec<EventChoice>],
+        rng: &mut StdRng,
+    ) -> Result<usize> {
+        self.driver.select_event_choice(game, event, choices, rng)
+    }
+}
+
+fn eval_advice_candidate_rollouts(
+    game: &MatsuriGame,
+    assign: matsuri_core::game::advice::AdviceAssignment,
+    rollout_seeds: &[u64],
+    trainer: &MatsuriTrainer,
+    pt_favor_rate: f64,
+) -> Result<(f64, f64)> {
+    let mut scores = Vec::with_capacity(rollout_seeds.len());
+    let root_action = Action::AssignAdvice(assign);
+    for &seed in rollout_seeds {
+        let mut sim = game.fork_for_rollout(seed);
+        let mut rng = StdRng::seed_from_u64(seed);
+        sim.apply_assignment_unconstrained(&assign)?;
+        sim.finish_root_stage(&root_action, trainer, &mut rng)?;
+        while sim.next() {
+            sim.run_stage(trainer, &mut rng)?;
+        }
+        sim.on_simulation_end(trainer, &mut rng)?;
+        scores.push(sim.search_score(pt_favor_rate)?);
+    }
+    let mean = umaai_core::stats::mean(&scores);
+    scores.sort_by(f64::total_cmp);
+    let tail_k = ((scores.len() as f64) * 0.15).ceil().max(1.0) as usize;
+    let ucvar15 = umaai_core::stats::mean(&scores[scores.len().saturating_sub(tail_k)..]);
+    Ok((mean, ucvar15))
+}
+
+fn eval_candidates_parallel(
+    game: &MatsuriGame,
+    cands: &[matsuri_core::game::advice::AdviceAssignment],
+    rollout_seeds: &[u64],
+    trainer: &MatsuriTrainer,
+    pt_favor_rate: f64,
+    threads: usize,
+) -> Result<Vec<(f64, f64)>> {
+    let n = cands.len();
+    let workers = threads.clamp(1, n.max(1));
+    let chunk = n.div_ceil(workers);
+    let mut out = vec![(f64::NEG_INFINITY, f64::NEG_INFINITY); n];
+    std::thread::scope(|scope| -> Result<()> {
+        let mut handles = Vec::with_capacity(workers);
+        for (start, slice) in out.chunks_mut(chunk).enumerate() {
+            let offset = start * chunk;
+            let cand_slice = &cands[offset..offset + slice.len()];
+            handles.push(scope.spawn(move || -> Result<()> {
+                for (i, &assign) in cand_slice.iter().enumerate() {
+                    slice[i] = eval_advice_candidate_rollouts(
+                        game,
+                        assign,
+                        rollout_seeds,
+                        trainer,
+                        pt_favor_rate,
+                    )?;
+                }
+                Ok(())
+            }));
+        }
+        for h in handles {
+            h.join()
+                .map_err(|_| anyhow::anyhow!("advice-diag 工作线程 panic"))??;
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// `bench advice-diag`：全 120 教诲漏剪诊断与 T47/T59 `801` 锁定抽检
+fn cmd_advice_diag(env: &Env, args: &[String]) -> Result<()> {
+    let games = parse_usize(args, "--games", 10)?;
+    let seed0 = parse_usize(args, "--seed", 42_000_000)? as u64;
+    let driver_n = parse_usize(args, "--driver-n", 128)?;
+    let coarse_n = parse_usize(args, "--coarse-n", 64)?;
+    let fine_n = parse_usize(args, "--fine-n", 256)?;
+    let threads = parse_usize(
+        args,
+        "--threads",
+        std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(8),
+    )?;
+    let out_dir =
+        parse_arg(args, "--out").unwrap_or_else(|| "logs/advice_diag/default".to_string());
+    let export_train = args.iter().any(|arg| arg == "--export-train");
+    let no_advice_head = args.iter().any(|arg| arg == "--no-advice-head");
+    let advice_head_path = parse_arg(args, "--advice-head");
+    let deck_tag = parse_arg(args, "--deck-tag").unwrap_or_else(|| {
+        matsuri_core::deck_comp(&env.engine.sim.cards)
+            .map(|comp| env.config.decks.profile_name(comp).to_string())
+            .unwrap_or_else(|_| matsuri_core::DEFAULT_DECK.to_string())
+    });
+    anyhow::ensure!(
+        coarse_n > 0 && fine_n >= coarse_n,
+        "需满足 0 < coarse_n <= fine_n"
+    );
+
+    let mut base_cfg = env.config.clone();
+    if no_advice_head {
+        base_cfg.advice_head = None;
+    } else if let Some(ref path) = advice_head_path {
+        base_cfg.advice_head = Some(Arc::new(matsuri_core::AdviceHead::load_file(Path::new(
+            path,
+        ))?));
+    }
+    let mut driver_cfg = base_cfg.clone();
+    driver_cfg.search.search_n = driver_n;
+    let rollout_trainer = MatsuriTrainer::new(base_cfg.clone());
+    let no_route_trainer = MatsuriTrainer::new(base_cfg.clone()).with_ignore_route_prior(true);
+    let pt_favor = base_cfg
+        .search
+        .pt_favor_rate
+        .unwrap_or(base_cfg.deck.trainer.pt_favor_rate);
+
+    let out_path = PathBuf::from(&out_dir);
+    std::fs::create_dir_all(&out_path)
+        .with_context(|| format!("创建输出目录失败: {}", out_path.display()))?;
+    let mut w_out = BufWriter::new(
+        File::create(out_path.join("windows.csv")).context("创建 windows.csv 失败")?,
+    );
+    let mut train_out = if export_train {
+        Some(BufWriter::new(
+            File::create(out_path.join("train_data.jsonl"))
+                .context("创建 train_data.jsonl 失败")?,
+        ))
+    } else {
+        None
+    };
+    writeln!(
+        w_out,
+        "seed,deck_tag,window,turn,best120_mean,best120_ucvar,best801_mean,regret_801_lock,regret_top32_route,regret_top16_route,regret_top1_route,rank_best_route,hit32_route,regret_top32_noroute,regret_top16_noroute,regret_top1_noroute,rank_best_noroute,hit32_noroute"
+    )?;
+
+    let started = Instant::now();
+    let template = env.build(&driver_cfg)?;
+    let mut total_windows = 0usize;
+
+    for idx in 0..games {
+        let seed = seed0 + idx as u64;
+        let capture = AdviceWindowCapture::new(
+            driver_cfg.clone(),
+            env.engine.search.clone().with_search_n(driver_n),
+        )?;
+        let mut game = template.clone();
+        game.record_events = false;
+        game.set_rule_master(seed);
+        let mut rng = StdRng::seed_from_u64(seed);
+        game.run_stage(&capture, &mut rng)?;
+        while game.next() {
+            game.run_stage(&capture, &mut rng)?;
+        }
+        game.on_simulation_end(&capture, &mut rng)?;
+
+        for (window, turn, wgame) in capture.take() {
+            let all = wgame.advice_assignments_unconstrained();
+            let cands: Vec<_> = all.iter().map(|&(a, _)| a).collect();
+            let respects_801: Vec<bool> = all.iter().map(|&(_, ok)| ok).collect();
+            let actions: Vec<Action> = cands.iter().copied().map(Action::AssignAdvice).collect();
+
+            // 用现行 assignment_value 分别按「有 route」和「无 route」排序全部 120 排列
+            let exp_route = rollout_trainer.explain_action(&wgame, &actions)?;
+            let exp_noroute = no_route_trainer.explain_action(&wgame, &actions)?;
+            let rank_order = |cands_scores: &[(usize, f64)]| -> Vec<usize> {
+                let mut ord: Vec<(usize, f64)> = cands_scores.to_vec();
+                ord.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                ord.into_iter().map(|(i, _)| i).collect()
+            };
+            let order_route = rank_order(&exp_route.candidates);
+            let order_noroute = rank_order(&exp_noroute.candidates);
+
+            // 生成共享 CRN 种子池：先全 120 跑 coarse_n，再对联合候选集精评至 fine_n
+            let base_seed = seed
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add((window as u64 + 1) * 0xBF58_476D_1CE4_E5B9);
+            let fine_seeds: Vec<u64> = (0..fine_n)
+                .map(|k| base_seed.wrapping_add((k as u64).wrapping_mul(0x94D0_49BB_1331_11EB)))
+                .collect();
+            let coarse_res = eval_candidates_parallel(
+                &wgame,
+                &cands,
+                &fine_seeds[..coarse_n],
+                &rollout_trainer,
+                pt_favor,
+                threads,
+            )?;
+
+            // 精评集合：coarse mean Top-20 ∪ coarse ucvar Top-8 ∪ 801 锁定 coarse Top-8
+            //           ∪ with-route Top-4 & top32 最佳 ∪ no-route Top-4 & top32 最佳
+            let mut fine_set = vec![false; cands.len()];
+            let mut by_cmean: Vec<usize> = (0..cands.len()).collect();
+            by_cmean.sort_by(|&a, &b| coarse_res[b].0.total_cmp(&coarse_res[a].0));
+            for &i in by_cmean.iter().take(20) {
+                fine_set[i] = true;
+            }
+            let mut by_cucvar: Vec<usize> = (0..cands.len()).collect();
+            by_cucvar.sort_by(|&a, &b| coarse_res[b].1.total_cmp(&coarse_res[a].1));
+            for &i in by_cucvar.iter().take(8) {
+                fine_set[i] = true;
+            }
+            for &i in by_cmean.iter().filter(|&&i| respects_801[i]).take(8) {
+                fine_set[i] = true;
+            }
+            for ord in [&order_route, &order_noroute] {
+                for &i in ord.iter().take(4) {
+                    fine_set[i] = true;
+                }
+                if let Some(&best_in_32) = ord
+                    .iter()
+                    .take(32)
+                    .max_by(|&&a, &&b| coarse_res[a].0.total_cmp(&coarse_res[b].0))
+                {
+                    fine_set[best_in_32] = true;
+                }
+                if let Some(&best_in_16) = ord
+                    .iter()
+                    .take(16)
+                    .max_by(|&&a, &&b| coarse_res[a].0.total_cmp(&coarse_res[b].0))
+                {
+                    fine_set[best_in_16] = true;
+                }
+            }
+
+            let fine_indices: Vec<usize> = (0..cands.len()).filter(|&i| fine_set[i]).collect();
+            let fine_cands: Vec<_> = fine_indices.iter().map(|&i| cands[i]).collect();
+            let fine_res = eval_candidates_parallel(
+                &wgame,
+                &fine_cands,
+                &fine_seeds,
+                &rollout_trainer,
+                pt_favor,
+                threads,
+            )?;
+            let mut mean_map = vec![f64::NEG_INFINITY; cands.len()];
+            let mut ucvar_map = vec![f64::NEG_INFINITY; cands.len()];
+            for (pos, &idx_cand) in fine_indices.iter().enumerate() {
+                mean_map[idx_cand] = fine_res[pos].0;
+                ucvar_map[idx_cand] = fine_res[pos].1;
+            }
+
+            let best120_idx = fine_indices
+                .iter()
+                .copied()
+                .max_by(|&a, &b| mean_map[a].total_cmp(&mean_map[b]))
+                .unwrap_or(0);
+            let best120_mean = mean_map[best120_idx];
+            let best120_ucvar = ucvar_map[best120_idx];
+            let best801_mean = fine_indices
+                .iter()
+                .copied()
+                .filter(|&i| respects_801[i])
+                .map(|i| mean_map[i])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let regret_801_lock = (best120_mean - best801_mean).max(0.0);
+
+            let eval_subset = |ord: &[usize], k: usize| -> f64 {
+                let best_k = ord
+                    .iter()
+                    .take(k)
+                    .map(|&i| mean_map[i])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                (best120_mean - best_k).max(0.0)
+            };
+            let rank_of = |ord: &[usize], target: usize| -> usize {
+                ord.iter().position(|&i| i == target).map_or(120, |p| p + 1)
+            };
+
+            let r32_r = eval_subset(&order_route, 32);
+            let r16_r = eval_subset(&order_route, 16);
+            let r1_r = (best120_mean - mean_map[order_route[0]]).max(0.0);
+            let rk_r = rank_of(&order_route, best120_idx);
+            let hit32_r = u8::from(rk_r <= 32);
+
+            let r32_n = eval_subset(&order_noroute, 32);
+            let r16_n = eval_subset(&order_noroute, 16);
+            let r1_n = (best120_mean - mean_map[order_noroute[0]]).max(0.0);
+            let rk_n = rank_of(&order_noroute, best120_idx);
+            let hit32_n = u8::from(rk_n <= 32);
+
+            writeln!(
+                w_out,
+                "{seed},{deck_tag},{window},{turn},{best120_mean:.2},{best120_ucvar:.2},{best801_mean:.2},{regret_801_lock:.2},{r32_r:.2},{r16_r:.2},{r1_r:.2},{rk_r},{hit32_r},{r32_n:.2},{r16_n:.2},{r1_n:.2},{rk_n},{hit32_n}"
+            )?;
+            if let Some(tout) = train_out.as_mut() {
+                let feats = rollout_trainer.extract_advice_slot_features(&wgame)?;
+                let q_all: Vec<f64> = (0..cands.len())
+                    .map(|i| {
+                        if mean_map[i].is_finite() {
+                            mean_map[i]
+                        } else {
+                            coarse_res[i].0
+                        }
+                    })
+                    .collect();
+                let perms: Vec<[u8; 5]> = cands.iter().map(|a| a.0).collect();
+                let rec = serde_json::json!({
+                    "seed": seed,
+                    "deck_tag": deck_tag,
+                    "window": window,
+                    "turn": turn,
+                    "feats": feats,
+                    "perms": perms,
+                    "respects_801": respects_801,
+                    "q_mean": q_all,
+                });
+                writeln!(tout, "{rec}")?;
+            }
+            total_windows += 1;
+        }
+        w_out.flush()?;
+        if let Some(tout) = train_out.as_mut() {
+            tout.flush()?;
+        }
+    }
+    eprintln!(
+        "# advice-diag done: deck_tag={deck_tag} games={games} windows={total_windows} elapsed={:.1}s out={}",
+        started.elapsed().as_secs_f64(),
+        out_path.display()
     );
     Ok(())
 }

@@ -10,8 +10,8 @@
 - **时间轴**：全 78 回合（`Junior` / `Classic` / `Senior`）。`turn 2` 神驹加入并启用剧本机制（0–1 回合不获取演目槽等剧本资源）；`turn 23 / 47 / 67` 为进度汇报会与午式骏大祭正式演出（门槛全演目 Lv `3 / 5 / 6`，`single_mode_15_schedule` `need_act_num = 5`）；`turn 68–71` 为正式演出后的空窗期；`turn 72–77` 为 URA 决赛（`73 / 75 / 77` 比赛、`72 / 74 / 76` 训练）。
 - **阶段机与 `TurnPlan`**：内部阶段链固定 `Begin(0) → Distribute(3) → Train(1) → AfterTrain(4) → End(2)`（对外 `StageId` 编号只增不改）。比赛、合宿、进度汇报会、正式演出、空窗期、URA 均由每回合 `Begin` 派生的 `TurnPlan` 表达，不单开阶段：
   - `Race / ActTrain / Outing` 为 `Train` 阶段动作；
-  - `T2 / T11 / T35 / T59` 教诲传授或改派在训练前 `Begin` 收尾；
-  - 进度汇报会、正式演出、合宿全演目 +1、`T23 / T47` 教诲转成与改派均在 `End` 结算。
+  - `T2` 首次教诲传授与分配在训练前 `Begin` 收尾；
+  - 进度汇报会、正式演出、合宿全演目 +1、`T11 / T35 / T59` 教诲改派与 `T23 / T47` 教诲转成改派均在 `End` 结算。
 - **骏大祭合宿与延长**：常规窗口 `turn 12–15 / 36–39 / 60–63`。从 `window.start` 起每回合 `End` 计数，目标赛与强制休息回合不计入，累计满 4 个非比赛合宿回合后结束（自动触发合宿延长）。全演目 `Lv +1` 固定在 `turn 15 / 39 / 63` `End` 结算，不随顺延推迟。
   - **合宿期训练**：5 个训练位全转为演目排练（不受演目槽是否蓄满影响），合宿排练**不提升演目 Lv、不清空演目槽**。
   - **第 1 年 vs 第 2/3 年与延长段**：第 1 年合宿（含延长）可普通/友人外出、使用普通休息、触发随机事件；第 2/3 年常规窗口禁止普通/友人外出、使用合宿版休息、抑制随机事件；第 2/3 年延长段禁止普通/友人外出，但恢复普通休息且事件轴等同正常回合。
@@ -148,11 +148,11 @@
 
 - **5 槽模型与窗口**：永远维持 5 个教诲槽（对应 5 演目），`advice_windows` 对应 `turn 2 / 11 / 23 / 35 / 47 / 59`：
   - `T2 Begin`：获得 5 个基础教诲（`101–501`）并首次分配到 5 演目（必全满，当回合生效）；
-  - `T11 / T35 / T59 Begin`：合宿直前可选 5 槽改派（或保持不变）；
+  - `T11 / T35 / T59 End`：合宿直前可选 5 槽改派（或保持不变）；
   - `T23 End`（进度汇报会后）：从 5 个基础教诲中选 2 个分别与 `601` / `701` 转成，随后 5 槽改派；
   - `T47 End`（进度汇报会后）：剩余 3 个基础教诲分别与 `801` / `901` / `1001` 转成，随后 5 槽改派。
 - **转成规则与配置**：转成消耗原基础教诲，由「升级版基础教诲（`fusion_effect`）+ 追加教诲效果」占用同一槽；`T23` 已转成槽位在 `T47` 不再转成，仍参与改派。默认融合预设与校验由 `deck_config.rs` 从 `data/matsuri_config.toml` `[decks.*.fusion]` 加载（`year2` 2 槽、`year3` 剩余 3 槽，不进搜索树），并支持深合并继承 `default`。**在线实机由玩家自选配对，帧内已融合的槽位以帧为准、不回滚不改写**；融合窗口只补当前档预设里尚未生效的目标——预设 base 若已被实机抢先融合，则由配置顺序里下一个未融合的基础教诲承接（`apply_window_fusion`，对账结果进帧提示）。
-- **决策空间**：默认融合下每个窗口为 `5! = 120` 种排列（改派窗口额外含「保持不变」），通过单步 `Action::AssignAdvice(AdviceAssignment)` 提交；每个窗口只按当前槽位效果估值，不为未来转成做铺垫。**`801` 协力硬约束**：`T47 / T59` 必须分配到演目负责人最多的演目。
+- **决策空间**：默认融合下每个窗口为 `5! = 120` 种排列（改派窗口额外含「保持不变」），通过单步 `Action::AssignAdvice(AdviceAssignment)` 提交；离线启用 `[search].dynamic_fusion = true`（默认关闭）时，在 `T23 / T47 End` 复用 `Stage::End` 先通过 `Action::ChooseFusion(FusionPlan)` 枚举全部合法融合单射（`T23` 为 $P(5,2)=20$、`T47` 为 $P(3,3)=6$），再执行 5 槽改派。**`801` 协力硬约束**：`T47 / T59` 必须分配到演目负责人最多的演目。
 
 ### 5.2 进度汇报会与午式骏大祭正式演出
 
@@ -185,7 +185,7 @@
 
 | 机制点 | 数据字段 | 阶段 / 动作 | 结算函数 | 测试落点 |
 |---|---|---|---|---|
-| 教诲转成与改派 | `[decks.*.fusion]`、`advices` | `T2/11/35/59 Begin`、`T23/47 End` | `advice.rs::apply_fusion_pairs` / `decide_advice_assignment`、`settle.rs::settle_advice_window` | `advice.rs` / `settle.rs` + `tests/mechanics.rs` |
+| 教诲转成与改派 | `[decks.*.fusion]`、`advices` | `T2 Begin`、`T11/23/35/47/59 End` | `advice.rs::apply_fusion_pairs` / `apply_fusion_plan` / `decide_advice_assignment`、`settle.rs::settle_advice_window` | `advice.rs` / `settle.rs` + `tests/mechanics.rs` |
 | 汇报会与正式演出 | `check_points`、`finals_act_effect` | `T23/47/67 End` | `mod.rs::judge_presentation`、`settle.rs::settle_check_point` | `settle.rs` + `tests/mechanics.rs` |
 | 事件管线与变胖 / 继承 | `scenario_events` / `friend_events` / `event_extras` | `Begin` / `AfterTrain` / `End` | `event.rs::begin_events` / `apply_event_extra` / `roll_fat_recovery`、`restore.rs::ill_from_effects` | `event.rs` + `tests/mechanics.rs` + `tests/restore.rs` |
 
@@ -203,12 +203,12 @@
 - **溢出与末段排练**（旋钮数值见 `data/matsuri_config.toml`）：
   - `[trainer.overflow]`：按生效上限 `five_status_limit` 与 `margin` 判定近顶轴，对非近顶轴放大 `1 + tilt × 近顶轴数 / 5`，主属性近顶时副属性与 PT 保留 `keep` 加权（仅作用于训练估值）；
   - `[trainer.endgame]`：作用于第三年合宿后至 `T71` 的普通回合，`pressure = max(0, (pending − normal_turns) / pending)`，对满槽 `ActTrain` 加 `keiko × (1 + scarcity × pressure)`、未满 `act Lv` 加 `level × min(gap, 2)`、普通 `Train` 扣 `normal_penalty × pressure`。
-- **事件与教诲决策**：`select_event_choice` 对 `17` 个 `player_select` 点统一按 `prob` 求期望（含 `ExtraStatus`、状态增删与友人加成）；`decide_advice_assignment` 对 120 排列按 `Σ(槽效果 × 演目上下文)` 排序并执行 `801` 硬约束与 `101+601` 软分数，全程确定性、不耗决策随机流。
+- **事件与教诲决策**：`select_event_choice` 对 `17` 个 `player_select` 点统一按 `prob` 求期望（含 `ExtraStatus`、状态增删与友人加成）；`decide_advice_assignment` 在数据目录存在 `advice_head.toml` 时优先用轻量 769 参宏观排序头（`advice_head.rs`，30→24→1 ReLU MLP，0 堆分配、独立于静态 `route` 先验）计算 5×5 槽价值矩阵，否则回落 `value.rs::slot_value` 与 `route` 先验，并执行 `801` 硬约束，全程确定性、不耗决策随机流。
 
 ### 6.2 搜索训练员（`MatsuriSearchTrainer`）
 
 - 支持三种搜索分配方案（`[search].scheme`）：**`race`（默认，自适应 CRN 配对 Racing + D-ARC 存活集与右尾保护）**、`ucb`（引擎原生 UCB）与 `sh`（引擎级 CRN 配对 SH / `PairedQuantileSh`）；以手写 `MatsuriTrainer` 作 fallback 与 rollout 基策（rollout 内禁用搜索防递归）；`[search].search_n` 为单候选 rollout 上限（`0` 退回手写档），`train` / `advice` / `event` 独立开关。
-- **作用面**：`train` 全候选搜索；`advice` 先按 `801` 去重，`race`/`sh` 下用手写价值矩阵剪枝至 Top-32 直入配对淘汰（`ucb` 保留 32→8..10 两段兼容路径）；`event` 应用当前选项并沿 `event_queue` / `event_cursor` 续跑至终局（后续事件由手写基策选择）。
+- **作用面**：`train` 全候选搜索；`advice` 先按 `801` 去重，`race` 默认启用 `[search].advice_full_race = true`（对 120 候选做 `n=16` 粗筛→Top-24 样本复用再入配对淘汰，关闭时与 `sh` 同走价值矩阵剪枝 Top-32；`ucb` 保留 32→8..10 两段兼容路径）；离线开启 `[search].dynamic_fusion = true`（默认关闭）时对 `T23(20) / T47(6)` 融合方案执行对称 rollout 搜索；`event` 应用当前选项并沿 `event_queue` / `event_cursor` 续跑至终局（后续事件由手写基策选择）。
 - **口径与预算**：`MatsuriGame::search_score(pt_favor_rate)` 为搜索目标；中选下标按 `weighted_mean(radical_factor)` 计算；`fork_for_rollout(seed)` 按 `(seed, turn)` 独立派生规则流，每次搜索恰好消耗决策流 1 次 `next_u64`；当前无截断 leaf hook，生产 `max_depth = 0`。
 
 ### 6.3 呈现与零漂移运气 / P90 早期重开口径
