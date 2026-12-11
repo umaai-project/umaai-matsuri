@@ -4,13 +4,12 @@
 
 ## 当前状态与接续入口
 
-剧本 HEAD 为 `1e79d64`，引擎 HEAD 与子模块指针均为 `9616942`。两仓都有未提交改动（第二轮改动了 `bench.rs`、`risk_config.rs`、`matsuri-core/src/search.rs` 与引擎 `flat_search.rs`、`flat_search/race.rs`、`objective/risk.rs`、`search/mod.rs`）；引擎的 Race 实现仍未被跟踪。新会话先在两仓各跑 `git status --short` 和 `git diff --stat`；若 HEAD 或文件状态已变，以工作树为准，不覆盖上一轮改动。
+剧本 HEAD 为 `11987a2`，引擎子模块指向 `929c4b7` 且两仓工作树有未提交改动：引擎（启动器配置接线、`luck` 迁入 `umasim`、删 `umaai-cli/src/setup.rs`、`flat_search` 单测拆分）与剧本侧改名 / 配置键同步（`DecisionSurface::Auxiliary`、`hard_quit_triggered`、`quit_on_hard_event`、`RiskGate::scenario_blocked`）。新会话先在两仓各跑 `git status --short` 和 `git diff --stat`；若 HEAD 或文件状态已变，以工作树为准，不覆盖上一轮改动。
 
 | 当前工作 | 从哪里读 |
 |---|---|
-| 启动器接线 | [剧本 `CONFIG`](../crates/matsuri-launcher/src/main.rs#L56) / [引擎 `LauncherConfig`](../umaai_next/crates/umaai-launcher/src/config.rs#L107-L166) 为入口；逐字段消费点见下节。 |
 | 模板补最小可运行接线 | [`scenario-ai`](../umaai_next/templates/umaai-scenario/crates/scenario-ai/src/lib.rs#L1-L8) 仍是骨架；接线可参照剧本 [`OnlineSession::handle_frame`](../crates/matsuri-ai/src/session.rs#L264-L284)。 |
-| 修指引里的旧描述 | [搜索默认配置](../umaai_next/crates/umasim/src/search/config.rs#L111-L114)、[引擎契约](../umaai_next/docs/scenario/contracts.md#L14)、[术语表](../umaai_next/GLOSSARY.md#L13-L14)、[引擎架构](../umaai_next/ARCHITECTURE.md#L3-L11)、[剧本架构](ARCHITECTURE.md#L8-L9)、[启动器模块清单](ARCHITECTURE.md#L66)、[模板工具注释](../umaai_next/templates/umaai-scenario/crates/scenario-tools/src/lib.rs#L3-L6)。 |
+| 修指引里的旧描述 | [搜索默认配置](../umaai_next/crates/umasim/src/search/config.rs#L111-L114)、[引擎契约](../umaai_next/docs/scenario/contracts.md#L14)、[术语表](../umaai_next/GLOSSARY.md#L13-L14)、[模板工具注释](../umaai_next/templates/umaai-scenario/crates/scenario-tools/src/lib.rs#L3-L6)。 |
 
 ## 性能：测量口径已就位（2026-12-10 第二轮）
 
@@ -21,15 +20,10 @@
 
 ## 复用边界：启动器与模板
 
-### P1｜启动器接完已声明的配置
+### P1｜启动器接线（已完成，待提交与烟测）
 
-| 接手位置 | 当前缺口与动作 |
-|---|---|
-| [剧本 `CONFIG`](../crates/matsuri-launcher/src/main.rs#L56) / [引擎 `LauncherConfig`](../umaai_next/crates/umaai-launcher/src/config.rs#L107-L166) | 从现有配置开始，先追字段到实际消费端。`program` 只有 `work_root` / `updated_env` 在启动清理生效；`run` / `validate` / `local_path` / `restart_self` / `verify_signature` / `cleanup_after_install` 仍读模块常量。`app`、`layout`、`frames`、`checks`、`channels`、`schema_manifest` 在引擎 crate 内零消费。 |
-| 数据频道 `DataChannel` / `data_schema` | `DataChannel` 是 id / 显示名 / 落地目录 / 守卫的唯一真源，但它是写死的枚举；`config.channels` 无人读。菜单与自检另抄一份顺序。改法：`&'static ChannelSpec` 取代枚举，落地目录取 `ChannelDest`，守卫按 `ChannelGuard` 泛化。 |
-| [桌面页眉](../umaai_next/crates/umaai-launcher/src/app.rs#L536)、[在线命令](../umaai_next/crates/umaai-launcher/src/app.rs#L650)、[插件与帧探测](../umaai_next/crates/umaai-launcher/src/app.rs#L421) / [帧名判定](../umaai_next/crates/umaai-launcher/src/app.rs#L769) | 标题硬编码且版本取 `CARGO_PKG_VERSION`（与窗口标题版本不一致）；`online` 子命令、`--root`、插件三层目录、`FRESH_SECS` 均硬编码。帧名属于共同协议：不要加启动器单侧开关，收敛为单一判定并与[引擎帧通道](../umaai_next/crates/umaai/src/protocol/channel.rs#L99-L115)对拍。 |
-
-验收用两套配置：现有骏大祭配置保持行为，第二套用不同频道、文件表、exe 路径和证书配置验证消费链。先扩充[现有程序更新测试](../umaai_next/crates/umaai-launcher/src/program.rs#L505)的清单与文件校验，再跑 Windows 安装、重启和清理烟测。流程见[发布说明](release.md)；本轮未跑该烟测。
+- 引擎 `LauncherConfig` 33 个字段已全部接线；`config.channels` 驱动菜单、自检与更新，`DataChannel` 枚举与写死常量已删；第二套虚构配置（onsen）单测覆盖。
+- 未做：Windows 安装 / 重启 / 清理烟测（流程见[发布说明](release.md)）。
 
 ### P2｜模板补最小可运行接线
 
@@ -38,7 +32,7 @@
 
 ## 其他工程改进
 
-- **P3｜修当前指引里的旧描述。** [搜索默认配置](../umaai_next/crates/umasim/src/search/config.rs#L111-L114) 注释仍写「代码构造默认仍走 UCB」；[引擎契约](../umaai_next/docs/scenario/contracts.md#L14) 和[术语表](../umaai_next/GLOSSARY.md#L13-L14) 仍提已删除的 Session；[引擎架构](../umaai_next/ARCHITECTURE.md#L3-L11) 写 6 crate 且拓扑缺 launcher；[剧本架构](ARCHITECTURE.md#L8-L9) 写启动器「仅依赖 umaai-update」；[启动器模块清单](ARCHITECTURE.md#L66) 写「四频道数据/程序更新」；[模板工具注释](../umaai_next/templates/umaai-scenario/crates/scenario-tools/src/lib.rs#L3-L6) 应指向 [`umaai_core::stats`](../umaai_next/crates/umaai-core/src/stats.rs#L159-L189)。各文档只写当前职责，历史留 changelog。
+- **P3｜修当前指引里的旧描述。** [搜索默认配置](../umaai_next/crates/umasim/src/search/config.rs#L111-L114) 注释仍写「代码构造默认仍走 UCB」；[引擎契约](../umaai_next/docs/scenario/contracts.md#L14) 和[术语表](../umaai_next/GLOSSARY.md#L13-L14) 仍提已删除的 Session；[模板工具注释](../umaai_next/templates/umaai-scenario/crates/scenario-tools/src/lib.rs#L3-L6) 应指向 [`umaai_core::stats`](../umaai_next/crates/umaai-core/src/stats.rs#L159-L189)。各文档只写当前职责，历史留 changelog。
 - **deslop 两条已修，但复跑受限。** `RacePrimed` / `RaceRun` 不再持有 `&FlatSearch`，批次归约与探针写出抽成 `RolloutRuntime`；`DarcConfig::set_enabled` 改为值语义 `with_override`。沙箱会拒绝 deslop-please 的 .NET 命名管道，**必须在无沙箱环境复跑**确认引擎 49→48、剧本 15→14，且不出现新的 tangle / field-leak。
 - **对照臂已透传。** `matsuri-tools` 的 `audit-arms` 直接透传 `umasim/audit-arms`；`MatsuriSearchTrainer::new` 用 `umasim::search::audit_arms_supported()` 在构造期拒绝未编入的 UCB / SH（`Ucb + use_ucb = false` 的均匀分配仍放行）。默认构建 `--scheme sh` 与 `--scheme ucb --no-darc` 在第一个 root 前报错；`--scheme ucb` 与 D-ARC 同开会打印「按均匀分配执行」提示。
 

@@ -502,7 +502,7 @@ impl OnlineSession {
                 // `isAfterTraining`。保留 `plan.advice_window` 让落位先验同口径。
                 let mut search_game = game.clone();
                 search_game.stage = online::advice_stage(&search_game);
-                self.prepare_trainer_luck(&frame, DecisionSurface::Advice);
+                self.prepare_trainer_luck(&frame, DecisionSurface::Auxiliary);
                 let select_res =
                     self.trainer
                         .as_dyn()
@@ -516,7 +516,7 @@ impl OnlineSession {
                 let luck_p90 = self.step_luck_p90(
                     &game,
                     &frame,
-                    DecisionSurface::Advice,
+                    DecisionSurface::Auxiliary,
                     &actions,
                     raw_summary.as_ref(),
                 );
@@ -953,7 +953,7 @@ impl OnlineSession {
             .unwrap_or(summary.baseline_stdev);
         let career_failed_rate = chosen_cand.map_or(0.0, |c| c.career_failed_rate);
         // `festa.check_points` 语义（`festa.rs:102`）：1 = 成功（错失大成功），2 = 大成功，0 = 未结算
-        let missed_great_success = frame
+        let hard_quit_triggered = frame
             .festa
             .check_points
             .as_ref()
@@ -965,7 +965,7 @@ impl OnlineSession {
             best_official_score,
             rollout_stdev,
             career_failed_rate,
-            missed_great_success,
+            hard_quit_triggered,
         };
         let snap = self.luck_tracker.observe_decision(input).ok()?;
         self.last_luck_p90 = Some(snap);
@@ -1375,7 +1375,7 @@ mod tests {
                 best_official_score: 80_500.0,
                 rollout_stdev: 1200.0,
                 career_failed_rate: 0.0,
-                missed_great_success: false,
+                hard_quit_triggered: false,
             })
             .expect("preview observe");
         // 按实际执行的 Train(2) (80_000) 结算：delta_luck = +500，regret = 1000
@@ -1498,7 +1498,7 @@ mod tests {
         let f1 = mk_frame(47, 1);
         let s1 = mk_summary(0, 82_000.0);
         let snap1 = session
-            .step_luck_p90(&game, &f1, DecisionSurface::Advice, &actions, Some(&s1))
+            .step_luck_p90(&game, &f1, DecisionSurface::Auxiliary, &actions, Some(&s1))
             .expect("first advice frame");
         assert_eq!(
             session.pending_decision.as_ref().map(|p| p.chosen_index()),
@@ -1508,7 +1508,7 @@ mod tests {
         let f2 = mk_frame(47, 2);
         let s2 = mk_summary(1, 82_300.0);
         let snap2 = session
-            .step_luck_p90(&game, &f2, DecisionSurface::Advice, &actions, Some(&s2))
+            .step_luck_p90(&game, &f2, DecisionSurface::Auxiliary, &actions, Some(&s2))
             .expect("second advice frame");
         assert_eq!(snap2, snap1, "同 (turn, Advice) 重复帧不应重复推进运气快照");
         assert_eq!(

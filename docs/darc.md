@@ -45,13 +45,13 @@
 
 ### 2.3 安全门控 `Gate`
 
-`Gate { early_turn, obligation_pending, checkpoint_tight, ill }` 任一字段为 `true` 时 `!gate.is_safe()`，强制压零 $\lambda$：
+`Gate { early_turn, obligation_pending, scenario_blocked, ill }` 任一字段为 `true` 时 `!gate.is_safe()`，强制压零 $\lambda$：
 
 | 字段 | 判定来源 | 说明 |
 |---|---|---|
 | `early_turn` | `game.turn() < min_turn`（默认 `12`） | 早盘保护回合未过，与 `[p90].guard_turn` 对齐，屏蔽早盘极小方差噪声 |
 | `obligation_pending` | `game.is_obligation_pending(2)`（`DARC_OBLIGATION_SLACK = 2`） | `free_race_progress()` 满足 `left <= need + 2`，自选比赛义务区间临近保护 |
-| `checkpoint_tight` | `game.is_checkpoint_tight(6)`（`DARC_GATE_HORIZON = 6`） | 未来 6 回合内有尚未达标的発表会 / 本番检查点 |
+| `scenario_blocked` | `game.is_checkpoint_tight(6)`（`DARC_GATE_HORIZON = 6`） | 未来 6 回合内有尚未达标的発表会 / 本番检查点 |
 | `ill` | `!game.uma().flags.ill.is_empty()` | 马娘存在任意异常状态 |
 
 ### 2.4 默认超参（`[search.darc]`）

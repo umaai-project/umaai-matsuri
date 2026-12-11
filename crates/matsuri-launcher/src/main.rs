@@ -18,6 +18,7 @@ const CHANNELS: [ChannelSpec; 3] = [
         dest: ChannelDest::Data,
         guard: ChannelGuard::ExactSet(&["umaDB.json", "cardDB.json", "text_data_dict.json"]),
         schema_gated: true,
+        local_version: None,
     },
     ChannelSpec {
         id: "ura_data",
@@ -25,6 +26,7 @@ const CHANNELS: [ChannelSpec; 3] = [
         dest: ChannelDest::Portable,
         guard: ChannelGuard::RootExt(".br"),
         schema_gated: false,
+        local_version: None,
     },
     ChannelSpec {
         id: "ura_plugins",
@@ -36,6 +38,7 @@ const CHANNELS: [ChannelSpec; 3] = [
             root_files: &["version.json"],
         },
         schema_gated: false,
+        local_version: Some("version.json"),
     },
 ];
 

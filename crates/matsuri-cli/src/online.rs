@@ -531,8 +531,8 @@ fn render_luck_p90(
         ),
         QuitStatus::Quit { reason } => {
             let detail = match reason {
-                QuitReason::HardFreeRaceFailed => "自选赛必败".to_string(),
-                QuitReason::HardCheckPointMissed { turn } => format!("T{turn}错失大成功"),
+                QuitReason::HardCareerFailed => "自选赛必败".to_string(),
+                QuitReason::HardEventMissed { turn } => format!("T{turn}错失大成功"),
                 QuitReason::LowP90Probability { streak } => {
                     format!("P90过低({streak}/{confirm_turns})")
                 }

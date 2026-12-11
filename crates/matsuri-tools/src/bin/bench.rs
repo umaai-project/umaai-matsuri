@@ -1138,7 +1138,7 @@ impl LuckTrainer {
             best_official_score: best_official,
             rollout_stdev,
             career_failed_rate,
-            missed_great_success: false,
+            hard_quit_triggered: false,
         };
         let snap = {
             let mut tracker = self
@@ -1151,7 +1151,7 @@ impl LuckTrainer {
         };
         let surface_label = match surface {
             DecisionSurface::Train => "train",
-            DecisionSurface::Advice => "advice",
+            DecisionSurface::Auxiliary => "advice",
             DecisionSurface::Event => "event",
         };
         let (darc_lambda, darc_gate_safe, darc_flipped) = match summary.darc {
@@ -1216,7 +1216,7 @@ impl Trainer<MatsuriGame> for LuckTrainer {
             ));
         }
         let surface = if advice {
-            DecisionSurface::Advice
+            DecisionSurface::Auxiliary
         } else {
             DecisionSurface::Train
         };

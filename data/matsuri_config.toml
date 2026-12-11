@@ -87,7 +87,7 @@ target_score = 0.0
 guard_turn = 12
 confirm_turns = 2
 prior_variance_shrink = 0.70
-quit_on_missed_great_success = true
+quit_on_hard_event = true
 restart_overhead_turns = 12.0
 optimal_yield_lambda = 0.12
 

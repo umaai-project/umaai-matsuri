@@ -239,7 +239,7 @@ impl PendingDecision {
         // T23/T47 已完成 `apply_window_fusion` 与 `enforce_advice_constraints` 硬约束换位），
         // 必须直接采用局面当前基础槽，避免与原始帧未换位槽序错配；
         // 仅当局面尚未获得教诲（单测构造态）时沿用帧内归一化槽位。
-        if surface == DecisionSurface::Advice {
+        if surface == DecisionSurface::Auxiliary {
             let game_slots = game.advice_slots();
             if game_slots.iter().any(|&id| id != 0) {
                 pre.acts_advice = game_slots;
@@ -307,7 +307,7 @@ impl PendingDecision {
     #[must_use]
     pub fn resolve_actual(&self, next_frame: &ParsedFrame) -> ActionMatch {
         match self.surface {
-            DecisionSurface::Advice => self.resolve_advice(next_frame),
+            DecisionSurface::Auxiliary => self.resolve_advice(next_frame),
             DecisionSurface::Train => self.resolve_train(next_frame),
             DecisionSurface::Event => ActionMatch {
                 index: self.chosen_index,
@@ -662,7 +662,7 @@ mod tests {
         let pending = PendingDecision::from_decision(
             &game,
             &pre,
-            DecisionSurface::Advice,
+            DecisionSurface::Auxiliary,
             &actions,
             &summary,
         );
@@ -898,7 +898,7 @@ mod tests {
         let pending = PendingDecision::from_decision(
             &game,
             &pre,
-            DecisionSurface::Advice,
+            DecisionSurface::Auxiliary,
             &actions,
             &summary,
         );
@@ -935,7 +935,7 @@ mod tests {
         let pending = PendingDecision::from_decision(
             &game,
             &pre,
-            DecisionSurface::Advice,
+            DecisionSurface::Auxiliary,
             &actions,
             &summary,
         );
@@ -1046,7 +1046,7 @@ mod tests {
                 best_official_score: 80_400.0,
                 rollout_stdev: 1000.0,
                 career_failed_rate: 0.0,
-                missed_great_success: false,
+                hard_quit_triggered: false,
             })
             .expect("t20");
         tracker.record_actual(actual).expect("record");
@@ -1097,7 +1097,7 @@ mod tests {
             best_official_score: 80_350.0,
             rollout_stdev: 1000.0,
             career_failed_rate: 0.0,
-            missed_great_success: false,
+            hard_quit_triggered: false,
         };
         let mut t_follow =
             LuckTracker::new(P90Config::default(), matsuri_core::MAX_TURN).expect("tracker");

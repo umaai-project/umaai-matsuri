@@ -259,7 +259,7 @@ impl<'a> PairedQuantileSh<'a> {
                 best_official_score: best_official,
                 rollout_stdev,
                 career_failed_rate,
-                missed_great_success: false,
+                hard_quit_triggered: false,
             };
             let (z_luck, sigma_rem) = self.trainer.preview_luck(external.as_ref(), preview_input);
             let gate = self.trainer.build_gate(self.game);
@@ -822,7 +822,7 @@ impl MatsuriSearchTrainer {
         RiskGate {
             early_turn: game.turn() < self.scope.darc.min_turn,
             obligation_pending: game.is_obligation_pending(DARC_OBLIGATION_SLACK),
-            checkpoint_tight: game.is_checkpoint_tight(DARC_GATE_HORIZON),
+            scenario_blocked: game.is_checkpoint_tight(DARC_GATE_HORIZON),
             ill: !game.uma().flags.ill.is_empty(),
         }
     }
@@ -888,7 +888,7 @@ impl MatsuriSearchTrainer {
             best_official_score: best_official,
             rollout_stdev,
             career_failed_rate,
-            missed_great_success: false,
+            hard_quit_triggered: false,
         };
         let (z_luck, sigma_rem) = self.preview_luck(external, preview_input);
         let gate = self.build_gate(game);
@@ -951,7 +951,7 @@ impl MatsuriSearchTrainer {
             best_official_score: best_official,
             rollout_stdev,
             career_failed_rate,
-            missed_great_success: false,
+            hard_quit_triggered: false,
         };
         let (z_luck, sigma_rem) = self.preview_luck(external.as_ref(), preview_input);
         let gate = self.build_gate(game);
@@ -1041,7 +1041,7 @@ impl MatsuriSearchTrainer {
             best_official_score: decision.best_official,
             rollout_stdev,
             career_failed_rate,
-            missed_great_success: false,
+            hard_quit_triggered: false,
         };
         let actual = ActualChoiceInput {
             hand_official_score: decision.hand_official,
@@ -1875,7 +1875,7 @@ impl MatsuriSearchTrainer {
                 }
                 let res = self.run_action_search(
                     game,
-                    DecisionSurface::Advice,
+                    DecisionSurface::Auxiliary,
                     &subset,
                     &map,
                     hand,
@@ -1891,7 +1891,7 @@ impl MatsuriSearchTrainer {
                 }
                 let res = self.run_action_search(
                     game,
-                    DecisionSurface::Advice,
+                    DecisionSurface::Auxiliary,
                     &subset,
                     &map,
                     hand,
@@ -1910,7 +1910,7 @@ impl MatsuriSearchTrainer {
                 return self.fallback.select_action(game, actions, rng);
             }
             let res =
-                self.run_action_search(game, DecisionSurface::Advice, &subset, &map, hand, rng)?;
+                self.run_action_search(game, DecisionSurface::Auxiliary, &subset, &map, hand, rng)?;
             ((subset, map, hand), res)
         };
         let picked = darc_decision.picked;
@@ -1918,7 +1918,7 @@ impl MatsuriSearchTrainer {
         let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
         self.commit_offline_darc_luck(
             game,
-            DecisionSurface::Advice,
+            DecisionSurface::Auxiliary,
             &out,
             &darc_decision,
             unbiased,
@@ -1992,7 +1992,7 @@ impl MatsuriSearchTrainer {
         let (out, darc_decision) = self.run_action_search_with(
             searcher,
             game,
-            DecisionSurface::Advice,
+            DecisionSurface::Auxiliary,
             actions,
             &map,
             hand_index,
@@ -2003,7 +2003,7 @@ impl MatsuriSearchTrainer {
         let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
         self.commit_offline_darc_luck(
             game,
-            DecisionSurface::Advice,
+            DecisionSurface::Auxiliary,
             &out,
             &darc_decision,
             unbiased,
@@ -2091,12 +2091,12 @@ impl MatsuriSearchTrainer {
                 extract_luck_stats(&coarse_out, &coarse_map, hand_index, None);
             let preview_input = DecisionInput {
                 turn: game.turn(),
-                surface: DecisionSurface::Advice,
+                surface: DecisionSurface::Auxiliary,
                 hand_official_score: hand_official,
                 best_official_score: best_official,
                 rollout_stdev,
                 career_failed_rate,
-                missed_great_success: false,
+                hard_quit_triggered: false,
             };
             let (z_luck, sigma_rem) = self.preview_luck(external_peek.as_ref(), preview_input);
             let gate = self.build_gate(game);
@@ -2199,7 +2199,7 @@ impl MatsuriSearchTrainer {
         )?;
         let darc_decision = self.resolve_darc_decision(
             game,
-            DecisionSurface::Advice,
+            DecisionSurface::Auxiliary,
             &fine_out,
             &fine_map,
             hand_index,
@@ -2210,7 +2210,7 @@ impl MatsuriSearchTrainer {
         let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
         self.commit_offline_darc_luck(
             game,
-            DecisionSurface::Advice,
+            DecisionSurface::Auxiliary,
             &fine_out,
             &darc_decision,
             unbiased,
@@ -3186,7 +3186,7 @@ mod tests {
                 best_official_score: best0,
                 rollout_stdev: sd0,
                 career_failed_rate: chosen0.career_failed_rate,
-                missed_great_success: false,
+                hard_quit_triggered: false,
             })
             .expect("ext observe t0");
         ext_tracker
@@ -3317,7 +3317,7 @@ mod tests {
                 best_official_score: best12,
                 rollout_stdev: sd12,
                 career_failed_rate: chosen12.career_failed_rate,
-                missed_great_success: false,
+                hard_quit_triggered: false,
             })
             .expect("ext observe t12");
         ext_tracker
@@ -3394,7 +3394,7 @@ mod tests {
                 best_official_score: best_ev,
                 rollout_stdev: sd_ev,
                 career_failed_rate: chosen_ev.career_failed_rate,
-                missed_great_success: false,
+                hard_quit_triggered: false,
             })
             .expect("ext observe t13 event");
         ext_tracker

@@ -1922,7 +1922,6 @@ dependencies = [
  "tabled",
  "umaai",
  "umaai-core",
- "umasim",
 ]
 
 [[package]]
