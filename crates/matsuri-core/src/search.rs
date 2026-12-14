@@ -213,10 +213,11 @@ impl<'a> PairedQuantileSh<'a> {
                 engine_pick_local = local;
             }
         }
-        let alive_rows: Vec<Vec<Option<f64>>> = view
+        // 只借样本行：风险排序不会改有序分，克隆整份存活集是多余拷贝
+        let alive_rows: Vec<&[Option<f64>]> = view
             .alive
             .iter()
-            .map(|&idx| view.ordered_scores[idx].clone())
+            .map(|&idx| view.ordered_scores[idx].as_slice())
             .collect();
         if let Some(picks) = risk::rank(
             &alive_rows,
