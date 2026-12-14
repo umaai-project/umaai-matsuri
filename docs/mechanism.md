@@ -39,7 +39,7 @@
 ### 2.1 担当分配与每回合分布
 
 - **担当分配（建局一次性动作）**：在 `turn 2`（第一批 5 名神驹 + 余额 1 名）及 `turn 47` 大成功（第二批 5 名神驹）生效，**不是游戏阶段，不占回合**。分配流水线：`剧本链接角色钉位 → 支援卡按类型本位（每位容量 2 张）→ 外派链 → 嘉宾每演目 1 人 → 吾妻余额补位`。吾妻自身不参与担当分配。
-- **编组检测**：建局前由 `game/deck.rs::inspect_deck` 执行校验，禁止项拒绝建局，警告项写入 `MatsuriGame::deck_warnings` / `MatsuriView.deck_warnings`：
+- **编组检测**：建局时由 `game/roster.rs::init_roster` 先调 `game/deck.rs::inspect_deck` 做编成校验（禁止项拒绝建局），再完成担当分配并追加依赖分配结果的 `W1` / `W3`；警告项写入 `MatsuriGame::deck_warnings` / `MatsuriView.deck_warnings`：
   - **禁止项**：`E1` 未带 SSR 吾妻；`E2` 友人卡 >1 张；`E3` 带 SSR 吾妻以外的友人卡；`E4` 不满足 6 张卡（5 普通 + 1 友人、无重复人物、不含育成马娘、拒绝团队卡）。
   - **警告项**：`W1` 剧本链接卡类型与固定演目不一致；`W2` 同类型卡 ≥3 张；`W3` 卡被外派到非本职演目；`W4` 支援卡类型 <5 种（含友人）；`W10` 各演目「卡 + 第一批嘉宾」人数极差 ≥2。
 - **每回合分布（`Distribute`）**：
@@ -58,10 +58,10 @@
 
 | 机制点 | 数据字段 | 阶段 / 动作 | 结算函数 | 测试落点 |
 |---|---|---|---|---|
-| 演目槽 / Lv 账本 | `acts` / `rules` / `schedule` | `game/mod.rs::ActLedger` | `gain_lowest_act_gauge` / `gain_act_gauge` / `gain_training_gauge` / `do_race` / `do_rest` | `game/mod.rs` + `tests/mechanics.rs` |
+| 演目槽 / Lv 账本 | `acts` / `rules` / `schedule` | `game/mod.rs::ActLedger` | `gain_lowest_act_gauge` / `gain_act_gauge` / `gain_training_gauge` / `game/settle.rs::{do_race, do_rest}` | `game/mod.rs` + `tests/mechanics.rs` |
 | 每回合分布 | `distribution` / `absent_weight` | `Distribute` | `game/distribute.rs::distribute_round` 等 | `distribute.rs` + `tests/mechanics.rs` |
 | 人头与担当分配 | `acts`、编组卡组 | 建局 / T2 / T47 | `game/person.rs::MatsuriPerson`、`game/roster.rs::init_roster` 等 | `roster.rs` + `tests/mechanics.rs` |
-| 编组检测与视图 | `limits.support_num`、`outing` | 建局 / 视图投影 | `game/deck.rs::inspect_deck`、`game/view.rs::MatsuriView` | `tests/mechanics.rs` |
+| 编组检测与视图 | `limits.support_num`、`outing` | 建局 / 视图投影 | `game/deck.rs::inspect_deck`（校验）、`game/roster.rs::init_roster`（分配 + W1/W3）、`game/view.rs::MatsuriView` | `tests/mechanics.rs` |
 
 ## 3. 训练与加成
 
@@ -199,11 +199,11 @@
 - **目标函数**：`官方评分 = Σ status_point(夹取后) + PT × pt_score_rate`；训练员对 PT 施加 `[decks.*.trainer].pt_favor_rate`（当前默认值与各卡组档参数见 `data/matsuri_config.toml`），所有动作、事件与教诲分配折算到同一量纲。
 - **动作打分（`Trainer::select_action`）**：
   1. 候选数为 1 直接选；全为教诲排列时交价值矩阵择优；生病/不擅长（不含仅变胖）且可治病时优先治病；
-  2. 其余候选按 `成功收益 × (1 − 失败率) + 失败惩罚 × 失败率` 与资源期望打分，内部常数集中于 `value.rs`，策略旋钮由 `config.deck.trainer` 注入。
+  2. 其余候选按 `成功收益 × (1 − 失败率) + 失败惩罚 × 失败率` 与资源期望打分，内部常数集中于 `value/model.rs`，策略旋钮由 `config.deck.trainer` 注入。
 - **溢出与末段排练**（旋钮数值见 `data/matsuri_config.toml`）：
   - `[trainer.overflow]`：按生效上限 `five_status_limit` 与 `margin` 判定近顶轴，对非近顶轴放大 `1 + tilt × 近顶轴数 / 5`，主属性近顶时副属性与 PT 保留 `keep` 加权（仅作用于训练估值）；
   - `[trainer.endgame]`：作用于第三年合宿后至 `T71` 的普通回合，`pressure = max(0, (pending − normal_turns) / pending)`，对满槽 `ActTrain` 加 `keiko × (1 + scarcity × pressure)`、未满 `act Lv` 加 `level × min(gap, 2)`、普通 `Train` 扣 `normal_penalty × pressure`。
-- **事件与教诲决策**：`select_event_choice` 对 `17` 个 `player_select` 点统一按 `prob` 求期望（含 `ExtraStatus`、状态增删与友人加成）；`decide_advice_assignment` 在数据目录存在 `advice_head.toml` 时优先用轻量 769 参宏观排序头（`advice_head.rs`，30→24→1 ReLU MLP，0 堆分配、独立于静态 `route` 先验）计算 5×5 槽价值矩阵，否则回落 `value.rs::slot_value` 与 `route` 先验，并执行 `801` 硬约束，全程确定性、不耗决策随机流。
+- **事件与教诲决策**：`select_event_choice` 对 `17` 个 `player_select` 点统一按 `prob` 求期望（含 `ExtraStatus`、状态增删与友人加成）；`decide_advice_assignment` 在数据目录存在 `advice_head.toml` 时优先用轻量 769 参宏观排序头（`advice_head.rs`，30→24→1 ReLU MLP，0 堆分配、独立于静态 `route` 先验）计算 5×5 槽价值矩阵，否则回落 `value/model.rs::slot_value` 与 `route` 先验，并执行 `801` 硬约束，全程确定性、不耗决策随机流。
 
 ### 6.2 搜索训练员（`MatsuriSearchTrainer`）
 
@@ -229,7 +229,7 @@
 
 | 机制点 | 数据字段 | 结算 / 呈现函数 | 测试落点 |
 |---|---|---|---|
-| 手写与搜索训练员 | `[decks.*.trainer]`、`[search]` | `trainer.rs::select_action` / `select_event_choice`、`value.rs`、`search.rs` | `trainer.rs` / `value.rs` / `search.rs` + `tests/` |
+| 手写与搜索训练员 | `[decks.*.trainer]`、`[search]` | `trainer.rs::select_action` / `select_event_choice`、`value/model.rs`、`search/trainer.rs` | `trainer.rs` / `value/model.rs` / `search/tests*.rs` + `tests/` |
 | 卡组配置解析与合并 | `data/matsuri_config.toml` `[decks.*]` | `deck_config.rs` | `deck_config.rs` |
 | 零漂移运气与 P90 早期重开 | `data/matsuri_config.toml` `[p90]` | `matsuri-core/src/luck.rs`、`matsuri-ai/src/{actual_action.rs,session.rs}`、`matsuri-cli/src/online.rs::render_luck_p90` | `luck.rs` / `actual_action.rs` / `session.rs` / `online.rs` 单测 |
 | 在线投影与面板 | `data/ai_config.toml` `[record]` | `matsuri-ai/src/output.rs::projected_summary`、`matsuri-cli/src/panel.rs` | `matsuri-ai` / `matsuri-cli` 单测 |

@@ -16,7 +16,7 @@
 
 - [ ] **搜索蒸馏收尾**：搜索档教师带蒸馏后的 10 局配对验收（vs `--no-distilled`）与训练 / 评估种子块隔离复核（拟合脚本 `scripts/fit_distilled.py` 与单测已入库）。
 
-- [ ] **教诲估值窗口级 horizon**：`value.rs` 改用 9–12 回合窗口级 horizon 与合宿感知 `slot_value`，先做全 120 vs Top-16 召回率/遗漏收益对照。
+- [ ] **教诲估值窗口级 horizon**：`value/model.rs` 改用 9–12 回合窗口级 horizon 与合宿感知 `slot_value`，先做全 120 vs Top-16 召回率/遗漏收益对照。
 - [ ] **`advice.route` 先验与终局边际重扫**：下调过强先验并评估 `pt_favor_rate` 退火，重录基线。
 - [ ] **锁位 CRN 余项**：只剩「有稽古 vs 无稽古」的结构差异——友人补位与访客落位走不同规则；要继续闭合需改规则本身。
 - [ ] **hint 产出偏差**：搜索档 H 420.4/412.4 vs 真机 393/363；`hint_efficiency` 0.84 可对齐 6341 卡组、6342 仍 +24，待更多真机局再定是否调整。
@@ -29,7 +29,7 @@
 ## 3. 在线、插件与启动器
 
 - [ ] **启动器边缘扩展（待议）**（原 `release_launcher.md`）：离线模拟菜单与进阶参数透传（`--explain` / `--deck-profile`）、图标与快捷方式、`matsuri-tools` 是否进 `bin/`。
-- [ ] **模块环与字段泄漏收敛（[ADR-0011](adr/提议中/0011-提议中-模块环与字段泄漏收敛方案.md)，提议中）**：deslop-please 剩 11 条（3 module-cycle + 1 tangle + 7 field-leak），已在 CI 以 `continue-on-error: true` 告警；收敛到 0 后恢复为阻断门禁（未拍板前不动代码）。
+deslop-please 剩 3 条（2 module-cycle：五模块环、`game` 内部环；1 tangle：`MatsuriGame ↔ MatsuriTrainer ↔ Model ↔ Action` 固有环）；2026-12-14 拍板暂不动。
 
 ## 4. 复盘工具链（原 `review_tool_plan_2026-11-13.md`）
 

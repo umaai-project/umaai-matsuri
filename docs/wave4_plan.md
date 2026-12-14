@@ -101,7 +101,7 @@ matsuri-core  (单向无环、零外部神经网络依赖)
 
 - **4B.1 特征与采数**：
   - `crates/matsuri-core/src/features.rs`：在「`Stage::Begin` 结束、`Stage::Distribute` 开始前」提取定长零堆分配 `AfterstateFeatures`（全局 58 维 + 5 槽 × 22 维 = 168 维，附 `FEATURE_LAYOUT_HASH`；不含 `pt_favor_rate`）；
-  - [`bench.rs`](../crates/matsuri-tools/src/bin/bench.rs) 新增 `bench quantile-data`：多构筑矩阵采 2,000–5,000 局（80% 主力 + 20% 探索），落盘无 $r$ 绑定双分量 `(final_official_score, final_pt_score, r_beh)` `.qdata`，按 `game_id` 严格划分 Train / Val / Test-OOD（含未见卡组/种马/转成）。
+  - [`bench/`](../crates/matsuri-tools/src/bin/bench/) 新增 `bench quantile-data`：多构筑矩阵采 2,000–5,000 局（80% 主力 + 20% 探索），落盘无 $r$ 绑定双分量 `(final_official_score, final_pt_score, r_beh)` `.qdata`，按 `game_id` 严格划分 Train / Val / Test-OOD（含未见卡组/种马/转成）。
 - **4B.2 训练与纯 Rust 推理**：
   - `scripts/train_quantile_critic.py`：Slot-Equivariant 编码 + 3 层 Pre-LN SiLU ResNet + FiLM $r$ 调制 + 严格单调 32 分位输出（Quantile Huber Loss，batch 动态采样 $r$），导出自描述 `data/quantile_critic.bin`（`MQCRITIC` + `FEATURE_LAYOUT_HASH`）；
   - `crates/matsuri-core/src/critic.rs`：纯 Rust 零依赖 `f32` 前向 `QuantileCritic` 与 `QuantileDist`（`degenerate`/`mean`/`median`/`ucvar`/`mix_equal`）。
@@ -143,7 +143,7 @@ matsuri-core  (单向无环、零外部神经网络依赖)
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --offline -- -D warnings
 cargo test --workspace --offline
-deslop-please
+deslop-please --allow .deslop-please.allow
 python -m unittest scripts/test_verify_tools.py -v   # 涉及 scripts/ 改动时
 ```
 

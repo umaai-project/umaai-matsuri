@@ -17,6 +17,17 @@ field-leak matsuri_core::data::MatsuriData::rules
 field-leak matsuri_core::data::MatsuriData::scenario_events
 field-leak matsuri_core::data::MatsuriData::schedule
 field-leak matsuri_core::data::MatsuriData::training
+# MatsuriGame 状态与底座访问面：训练员、宿主与工具需要直接读局面状态，
+# 收窄为值语义接口的改动面覆盖 game/search/trainer/tools（2026-12-14 拍板按 allow 兜底）。
+field-leak matsuri_core::game::MatsuriGame::acts
+field-leak matsuri_core::game::MatsuriGame::base
+field-leak matsuri_core::game::MatsuriGame::check_points
+field-leak matsuri_core::game::MatsuriGame::deck_warnings
+field-leak matsuri_core::game::MatsuriGame::event_cursor
+field-leak matsuri_core::game::MatsuriGame::event_log
+field-leak matsuri_core::game::MatsuriGame::plan
+field-leak matsuri_core::game::MatsuriGame::record_events
+field-leak matsuri_core::game::MatsuriGame::stage
 field-leak matsuri_core::game::MatsuriGame::config
 field-leak matsuri_core::game::MatsuriGame::data
 field-leak matsuri_sim::baseline::Case::records

@@ -6,14 +6,13 @@
 //!
 //! 宿主可在建局前先调 [`inspect_deck`] 自查（用 `SupportCard::new(idrank)` 构造卡组）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Display;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use umasim::game::SupportCard;
 
-use super::roster::assign_card_acts;
 use crate::data::MatsuriData;
 
 /// 演目 / 训练位名称（0–4：速 / 耐 / 力 / 毅 / 智）
@@ -147,8 +146,6 @@ pub struct DeckReport {
     pub errors: Vec<DeckError>,
     /// 警告项（不阻止建局）
     pub warnings: Vec<DeckWarning>,
-    /// 卡侧担当分配结果（与 deck 同序；友人卡 `None`）——建局复用，避免重复计算
-    pub(crate) card_acts: Vec<Option<usize>>,
 }
 
 impl DeckReport {
@@ -169,11 +166,12 @@ impl DeckReport {
     }
 }
 
-/// 检查一套编成：返回禁止项 / 警告项 / 卡侧担当分配结果
+/// 检查一套编成：返回禁止项 / 警告项
 ///
 /// `trained_chara` 是育成马娘的角色 id（`uma_id / 100`），用于「不含担当马娘」校验。
-/// 「神驹顶替」（link = 固定演目 / 育成马娘是 link）属合理情况，本函数不警告；
-/// 分布失衡（`UnevenActPersons`）在名单构建（含 NPC 余额）后由 `roster` 追加。
+/// 「神驹顶替」（link = 固定演目 / 育成马娘是 link）属合理情况，本函数不警告。
+/// 担当分配与依赖分配结果的警告（`LinkTypeMismatch` / `CardDispatched`、
+/// `UnevenActPersons`）在名单构建时由 `roster` 追加。
 pub fn inspect_deck(
     deck: &[SupportCard],
     data: &MatsuriData,
@@ -229,22 +227,8 @@ pub fn inspect_deck(
         return Ok(DeckReport {
             errors,
             warnings: Vec::new(),
-            card_acts: vec![None; deck.len()],
         });
     }
-    // 卡侧担当分配（①②③）
-    let card_types: Vec<i32> = deck.iter().map(|card| card.card_type).collect();
-    let link_act_of: HashMap<u32, usize> = data
-        .acts
-        .iter()
-        .enumerate()
-        .map(|(act, info)| (info.npc_chara_id, act))
-        .collect();
-    let link_acts: Vec<Option<usize>> = deck
-        .iter()
-        .map(|card| link_act_of.get(&card.data.chara_id).copied())
-        .collect();
-    let card_acts = assign_card_acts(&card_types, &link_acts)?;
     // 警告项
     let mut warnings: Vec<DeckWarning> = Vec::new();
     // W4：编成支援卡类型少于 5 种（含友人；演目 Lv 的「5 种卡」列）
@@ -267,35 +251,7 @@ pub fn inspect_deck(
             });
         }
     }
-    // W1：link 卡类型与固定演目不一致；W3：卡被外派到非本职演目
-    for (index, card) in deck.iter().enumerate() {
-        if card.card_type >= 5 {
-            continue;
-        }
-        let Some(act) = card_acts[index] else {
-            continue;
-        };
-        if link_acts[index].is_some() {
-            if card.card_type != act as i32 {
-                warnings.push(DeckWarning::LinkTypeMismatch {
-                    card_id: card.data.card_id,
-                    card_type: card.card_type,
-                    act,
-                });
-            }
-        } else if card.card_type != act as i32 {
-            warnings.push(DeckWarning::CardDispatched {
-                card_id: card.data.card_id,
-                card_type: card.card_type,
-                act,
-            });
-        }
-    }
-    Ok(DeckReport {
-        errors,
-        warnings,
-        card_acts,
-    })
+    Ok(DeckReport { errors, warnings })
 }
 
 /// 去重禁止项（保留首次出现顺序）

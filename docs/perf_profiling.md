@@ -5,7 +5,7 @@
 
 ## 1. 工具：matsuri-tools `bench`
 
-入口源码位于 [`crates/matsuri-tools/src/bin/bench.rs`](../crates/matsuri-tools/src/bin/bench.rs)（支持 `--uma` / `--qie` / `--shield` / `--deck-profile` 覆盖）：
+入口源码位于 [`crates/matsuri-tools/src/bin/bench/main.rs`](../crates/matsuri-tools/src/bin/bench/main.rs)（支持 `--uma` / `--qie` / `--shield` / `--deck-profile` 覆盖）：
 
 | 子命令 | 用途 | 输出 |
 |---|---|---|

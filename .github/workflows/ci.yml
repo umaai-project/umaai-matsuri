@@ -63,9 +63,9 @@ jobs:
       - name: Install deslop-please
         run: cargo binstall -y deslop-please
 
-      # 存量债务走仓根 allow 清单（22 条）；剩 11 条架构债（ADR-0011 提议中）未收敛，
-      # 暂设为仅告警（continue-on-error）：不阻塞合并，但仍输出错误明细供跟踪。
-      # 收敛到 0 后删掉 continue-on-error，恢复为门禁。
+      # 存量债务走仓根 allow 清单（31 条：只读数据表 / 在线会话字段 / MatsuriGame 状态与底座）；
+      # 剩 6 条架构债（ADR-0011 已采纳）未收敛，暂设为仅告警（continue-on-error）：
+      # 不阻塞合并，但仍输出错误明细供跟踪。收敛到 0 后删掉 continue-on-error，恢复为门禁。
       - name: deslop-please
         continue-on-error: true
         run: deslop-please --allow .deslop-please.allow

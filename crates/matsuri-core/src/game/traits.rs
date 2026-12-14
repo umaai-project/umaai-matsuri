@@ -9,8 +9,9 @@ use rand::Rng;
 use rand::rngs::StdRng;
 use umaai_core::gamedata::{ActionValue, EventData};
 use umaai_core::{Array6, AttributeArray, Ill};
+use umasim::game::base::BaseAction;
 use umasim::game::{
-    CardTrainingEffect, Game, Person, PersonType, StageId, SupportCard, Trainer,
+    ActionEnum, CardTrainingEffect, Game, Person, PersonType, StageId, SupportCard, Trainer,
     TrainingBasicTable, TrainingValueSource, Uma, base_training_failure_rate,
     training_value_from_row,
 };
@@ -1226,6 +1227,37 @@ impl MatsuriGame {
             total,
             cfg.mode
         );
+    }
+}
+
+impl ActionEnum for Action {
+    type Game = MatsuriGame;
+
+    fn apply(&self, game: &mut Self::Game, rng: &mut impl Rng) -> Result<()> {
+        match self {
+            Self::Train(train) => game.do_train(*train as usize, rng),
+            Self::ActTrain(act) => game.do_act_train(*act as usize, rng),
+            Self::Race => game.do_race(),
+            Self::Rest => game.do_rest(rng),
+            Self::NormalOuting => game.do_normal_outing(rng),
+            Self::FriendOuting => game.do_friend_outing(rng),
+            Self::Clinic => game.do_clinic(rng),
+            Self::AssignAdvice(assign) => game.apply_assignment(assign),
+            Self::ChooseFusion(plan) => game.apply_fusion_plan(plan),
+        }
+    }
+
+    fn as_base_action(&self) -> Option<BaseAction> {
+        match self {
+            Self::Train(train) => Some(BaseAction::Train(i32::from(*train))),
+            Self::Race => Some(BaseAction::Race),
+            Self::Rest => Some(BaseAction::Sleep),
+            Self::NormalOuting => Some(BaseAction::NormalOuting),
+            Self::FriendOuting => Some(BaseAction::FriendOuting),
+            Self::Clinic => Some(BaseAction::Clinic),
+            // 演目稽古 / 教诲分配 / 动态融合没有等价的基础动作
+            Self::ActTrain(_) | Self::AssignAdvice(_) | Self::ChooseFusion(_) => None,
+        }
     }
 }
 

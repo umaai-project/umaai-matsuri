@@ -9,7 +9,7 @@
 
 | crate | 测试位置 | 定位与职责 |
 |---|---|---|
-| `matsuri-core` | 内联单测 + `tests/{data,mechanics,diag,search,restore}.rs` | L1 单元、L2 仓内资产/配置、全流程机制集成、诊断静默、搜索与还原层守门 |
+| `matsuri-core` | 内联单测（含 `search/tests.rs` / `search/tests_extra.rs`、`value/model.rs`）+ `tests/{data,mechanics,diag,search,restore}.rs` | L1 单元、L2 仓内资产/配置、全流程机制集成、诊断静默、搜索与还原层守门 |
 | `matsuri-sim` | `src/baseline.rs` 内联单测 | 基线 JSON 自检与合并标准误 × 相对容差判定（复跑入口在 `bench baseline`） |
 | `matsuri-cli` | 内联单测 + `tests/{manual,explain,search}_smoke.rs` | 面板呈现纯函数 + 手动/解释/搜索三档冒烟 |
 | `matsuri-ai` | 内联单测 | 帧解析（`charaEffects` / `storyId`）、按帧卡组选档、路由边界、回放顺序；原 `tests/{replay,advice_boundary,w2,layers,diag_advice_shift,diag_npc_roster}.rs` 只读仓外真机散帧，2026-11-16 删除 |

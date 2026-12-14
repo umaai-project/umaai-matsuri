@@ -10,7 +10,7 @@ publish.workspace = true
 # 性能测量入口：手写档整局 / 决策链分段 / 搜索固定根
 [[bin]]
 name = "bench"
-path = "src/bin/bench.rs"
+path = "src/bin/bench/main.rs"
 
 # 开局预设扫参：blue_count × extra_count 枚举 / 评估
 [[bin]]

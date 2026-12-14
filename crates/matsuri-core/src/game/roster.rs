@@ -7,7 +7,7 @@
 //! 第一个满足条件者（非剧本 link / 非育成马娘 / 未出现过）。**同 `chara_id` 不允许两个人头**
 //! （同 chara 只能是 distribution 里的分身占位）。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use anyhow::{Result, anyhow, bail, ensure};
@@ -159,8 +159,46 @@ impl MatsuriGame {
         // 编成检测：禁止项拒绝建局；警告项随局面 / View 下发（宿主负责展示）
         let report = inspect_deck(&self.deck, &self.data, trained_chara)?;
         ensure!(report.is_ok(), "编成不合规：{}", report.error_message());
-        self.deck_warnings = report.warnings;
-        let card_acts = report.card_acts;
+        let mut warnings = report.warnings;
+        // 卡侧担当分配（①②③）：校验通过后由名单构建就地完成
+        let card_types: Vec<i32> = self.deck.iter().map(|card| card.card_type).collect();
+        let link_act_of: HashMap<u32, usize> = self
+            .data
+            .acts
+            .iter()
+            .enumerate()
+            .map(|(act, info)| (info.npc_chara_id, act))
+            .collect();
+        let link_acts: Vec<Option<usize>> = self
+            .deck
+            .iter()
+            .map(|card| link_act_of.get(&card.data.chara_id).copied())
+            .collect();
+        let card_acts = assign_card_acts(&card_types, &link_acts)?;
+        // W1：link 卡类型与固定演目不一致；W3：卡被外派到非本职演目
+        for (index, card) in self.deck.iter().enumerate() {
+            if card.card_type >= 5 {
+                continue;
+            }
+            let Some(act) = card_acts[index] else {
+                continue;
+            };
+            if link_acts[index].is_some() {
+                if card.card_type != act as i32 {
+                    warnings.push(DeckWarning::LinkTypeMismatch {
+                        card_id: card.data.card_id,
+                        card_type: card.card_type,
+                        act,
+                    });
+                }
+            } else if card.card_type != act as i32 {
+                warnings.push(DeckWarning::CardDispatched {
+                    card_id: card.data.card_id,
+                    card_type: card.card_type,
+                    act,
+                });
+            }
+        }
         let link_chars = self.link_chara_ids();
         // ① 卡组人头（含友人卡；契约布局要求前缀与 deck 同序）
         let mut persons = Vec::with_capacity(self.deck.len() + 13);
@@ -221,9 +259,9 @@ impl MatsuriGame {
         let min = persons_per_act.iter().copied().min().unwrap_or(0);
         let max = persons_per_act.iter().copied().max().unwrap_or(0);
         if max >= min + 2 {
-            self.deck_warnings
-                .push(DeckWarning::UnevenActPersons { min, max });
+            warnings.push(DeckWarning::UnevenActPersons { min, max });
         }
+        self.deck_warnings = warnings;
         // ⑤ 第 2 批：Classic 進捗発表会大成功时 +5（每演目 1 人），可用回合 48
         for act in 0..ACT_COUNT {
             let chara = pick_guest_chara(&used, trained_chara, &link_chars)?;

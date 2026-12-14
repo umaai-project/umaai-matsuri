@@ -184,21 +184,21 @@ event = true
 
 | 文件 | 改动 |
 |---|---|
-| `crates/umasim/src/search/config.rs` | 新增 `SearchScheme` + SH 参数（serde default 保持旧配置可解析） |
-| `crates/umasim/src/search/flat_search.rs` | 新增 `search_sh`；`search_ucb` 保留；按 `scheme` 分发 |
-| `crates/umasim/src/search/flat_search.rs` | SH 内部保留按种子原始分（配对终局）；每轮存活集与 planned 计数进 probe |
-| `crates/umasim/src/search/result.rs` | 终局 best 支持「只在存活集 / 同 n 候选」里取；默认路径不变 |
-| `crates/umasim/src/search/mod.rs` | 导出新枚举与构造入口 |
+| `umaai_next/crates/umasim/src/search/config.rs` | 新增 `SearchScheme` + SH 参数（serde default 保持旧配置可解析） |
+| `umaai_next/crates/umasim/src/search/flat_search.rs` | 新增 `search_sh`；`search_ucb` 保留；按 `scheme` 分发 |
+| `umaai_next/crates/umasim/src/search/flat_search.rs` | SH 内部保留按种子原始分（配对终局）；每轮存活集与 planned 计数进 probe |
+| `umaai_next/crates/umasim/src/search/result.rs` | 终局 best 支持「只在存活集 / 同 n 候选」里取；默认路径不变 |
+| `umaai_next/crates/umasim/src/search/mod.rs` | 导出新枚举与构造入口 |
 | 引擎测试 | 轮次/预算公式、同轮同 offset、终局同 n、并行确定性、`Ucb` 默认档 golden 不变 |
 
 ### 6.2 剧本 `umaai-matsuri`（只做接线与审计）
 
 | 文件 | 改动 |
 |---|---|
-| `crates/matsuri-core/src/search.rs` | `MatsuriSearchTrainer::new` 设 `scheme=Sh`、`target_n=search_n`；日志口径改为「target/存活数」 |
+| `crates/matsuri-core/src/search/trainer.rs` | `MatsuriSearchTrainer::new` 设 `scheme=Sh`、`target_n=search_n`；日志口径改为「target/存活数」 |
 | `crates/matsuri-core/src/config.rs` | `search_n` 语义与校验；默认 4096 |
 | `data/matsuri_config.toml`、`data/ai_config.toml` | 默认值与注释；惰性字段标注 |
-| `crates/matsuri-tools/src/bin/audit_search.rs` | 新增 SH 模式；输出每轮分配、早轮误杀率、终局翻转率；沿用 `gap/indep_se/counts` |
+| `crates/matsuri-tools/src/bin/audit_search.rs`（已于 2026-12-07 随冗余工具清理删除） | 新增 SH 模式；输出每轮分配、早轮误杀率、终局翻转率；沿用 `gap/indep_se/counts` |
 | `benchmark/baselines/`、`README.md`、`docs/changelog.md` | 新分配下重录基线与决策记录 |
 
 `ADVICE_TOPK = 16` 的候选剪枝仍留在 matsuri（属剧本决策面）；引擎只接收剪枝后的候选。
@@ -221,6 +221,8 @@ event = true
 - 默认档：`scheme=Ucb` 与改动前逐位一致（旧基线可复现）。
 
 ### 7.2 搜索审计
+
+> 注：`audit_search` 已于 2026-12-07 随冗余工具清理删除，以下命令仅作历史记录。
 
 - `audit_search --turns 32,47 --seeds 20`（T32 为 8 候选，教诲窗口补 16 候选固定根审计）。
 - 指标：

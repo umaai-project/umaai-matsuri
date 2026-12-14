@@ -1,44 +1,37 @@
 # 会话交接
 
-> 更新：2026-12-10（第二轮：性能测量与 deslop 收口）。本文记录引擎 review 的接续入口、未决工作和验收口径。剧本功能待办见 [todo.md](todo.md)。
+> 更新：2026-12-14。只留接续入口、未完成项与坑；剧本功能待办见 [todo.md](todo.md)，deslop 架构债见 [收敛方案](../../review/deslop_architecture_plan_2026-12-14.md)。
 
-## 当前状态与接续入口
+## 当前状态
 
-剧本 HEAD 为 `11987a2`，引擎子模块指向 `929c4b7` 且两仓工作树有未提交改动：引擎（启动器配置接线、`luck` 迁入 `umasim`、删 `umaai-cli/src/setup.rs`、`flat_search` 单测拆分）与剧本侧改名 / 配置键同步（`DecisionSurface::Auxiliary`、`hard_quit_triggered`、`quit_on_hard_event`、`RiskGate::scenario_blocked`）。新会话先在两仓各跑 `git status --short` 和 `git diff --stat`；若 HEAD 或文件状态已变，以工作树为准，不覆盖上一轮改动。
+剧本 HEAD `0d9d2df`（origin/main 前 1 个提交：SH 风险排序借用 + `StrategyRng::for_turn`），引擎子模块指向 `a4ed30d`（origin/main 前 2 个提交：模板在线闭环 + RiskConfig 反序列化 + 文档修正）。两仓工作树干净、未推送。新会话先在两仓各跑 `git status --short` 与 `git log --oneline -3`。
 
-| 当前工作 | 从哪里读 |
-|---|---|
-| 模板补最小可运行接线 | [`scenario-ai`](../umaai_next/templates/umaai-scenario/crates/scenario-ai/src/lib.rs#L1-L8) 仍是骨架；接线可参照剧本 [`OnlineSession::handle_frame`](../crates/matsuri-ai/src/session.rs#L264-L284)。 |
-| 修指引里的旧描述 | [搜索默认配置](../umaai_next/crates/umasim/src/search/config.rs#L111-L114)、[引擎契约](../umaai_next/docs/scenario/contracts.md#L14)、[术语表](../umaai_next/GLOSSARY.md#L13-L14)、[模板工具注释](../umaai_next/templates/umaai-scenario/crates/scenario-tools/src/lib.rs#L3-L6)。 |
+上一轮已收口、不在本文重复：启动器 33 字段接线、`luck` 迁入 `umasim`、`flat_search` 按策略拆 sh/ucb、模板在线闭环（`ScenarioGame::from_frame` / `scenario_ai::decide_frame` / `scenario-cli online`）、引擎旧文档修正（Session / umaai-tools / crate 数 / ADR 指针）。历史见两仓 `docs/changelog.md`。
 
-## 性能：测量口径已就位（2026-12-10 第二轮）
+## 未完成
 
-- `bench allocs` 已改为全程开窗并按「状态 fork / 根动作 / `finish_root_stage` / 后续模拟」四段回报 us、分配次数与字节；`--max-per-stage` 仍只统计后续模拟段，旧门禁语义不变。T32 实测：fork 3.6 μs / 11 次、root 14.1 μs / 10 次、finish 0.1 μs / 0 次、模拟 132.4 μs / 522 次。`bench stages` 同步增加 finish 列。注意 `finish_root_stage` 对 Train 根是空实现，补调用只为对齐引擎 `simulate_common_extract` 的顺序。
-- `bench root --production` 新增 `--luck-z <z> [--luck-sigma-rem <s>]`：每轮构造训练员后注入 `ExternalLuck::Resolved`，默认不注入、行为不变。T32 训练根 z = 2.5 得 λ = 0.3456，同参数两轮 decision / ordered / next_rng 逐位一致。注入档 `is_external = true`，离线 luck 不再推进，只能与注入档自己比，不能与默认基线混比。
-- `rank_risk` 改为借用存活候选的样本行（不再整行克隆），`risk::rank` 放宽为 `R: AsRef<[Option<f64>]>`，λ = 0 时只求均值、不收集有限样本副本。`ucvar_alpha` 的部分选择未做：`bench flat` 对 `bench root`（1 线程、T32、2048 / 128 样本）中位数 111.8 μs 对 111.5 μs，归约与分桶开销在噪声内，暂无证据支持再改。
-- 验收：umasim 105 测试全绿；matsuri-core 全绿；引擎 `baseline` 通过；剧本四行基线 delta 0.0。
+### U1｜启动器 Windows 烟测
 
-## 复用边界：启动器与模板
+配置接线已提交，Windows 安装 / 重启 / 清理与两套配置（matsuri + 虚构档）未实跑，流程见 [发布说明](release.md)。单测与配置接线通过不等于烟测完成。
 
-### P1｜启动器接线（已完成，待提交与烟测）
+### U2｜deslop 架构债
 
-- 引擎 `LauncherConfig` 33 个字段已全部接线；`config.channels` 驱动菜单、自检与更新，`DataChannel` 枚举与写死常量已删；第二套虚构配置（onsen）单测覆盖。
-- 未做：Windows 安装 / 重启 / 清理烟测（流程见[发布说明](release.md)）。
+剧本剩 3 条（2 module-cycle：五模块环、`game` 内部环；1 tangle：`MatsuriGame ↔ MatsuriTrainer ↔ Model ↔ Action` 固有环，拍板暂不动）；
 
-### P2｜模板补最小可运行接线
+### U3｜剧本功能未决
 
-- [`scenario-ai`](../umaai_next/templates/umaai-scenario/crates/scenario-ai/src/lib.rs#L1-L8) 现为骨架。补「宿主自喂帧 → 剧本还原 → 引擎输出信封」样例，用模板自有数据，接线可参照剧本 [`OnlineSession::handle_frame`](../crates/matsuri-ai/src/session.rs#L264-L284)。不用恢复通用 Session；阶段机、候选编排、风险信号、真机还原和宿主落盘继续留剧本。静态数据是硬前置：`BaseStatus::to_base_game` 走 `Data::get()`，模板 `data/` 需先补齐六张表。
-- 裁剪档：接上依赖后把模板 `[workspace.dependencies]` 的 `umaai` / `umasim` 改 `default-features = false`，用 `cargo tree -e normal` 核对无 `rayon` / `notify`。Web / Android 暂无目标与 CI，本轮不承诺。
+以 [todo.md](todo.md) 为准：PR#7 饱和标定、真机灵感效率、T65 迁移、report 主图 T(n)、运气常驻写入、搜索失败重试、发布同步。
 
-## 其他工程改进
+## 坑
 
-- **P3｜修当前指引里的旧描述。** [搜索默认配置](../umaai_next/crates/umasim/src/search/config.rs#L111-L114) 注释仍写「代码构造默认仍走 UCB」；[引擎契约](../umaai_next/docs/scenario/contracts.md#L14) 和[术语表](../umaai_next/GLOSSARY.md#L13-L14) 仍提已删除的 Session；[模板工具注释](../umaai_next/templates/umaai-scenario/crates/scenario-tools/src/lib.rs#L3-L6) 应指向 [`umaai_core::stats`](../umaai_next/crates/umaai-core/src/stats.rs#L159-L189)。各文档只写当前职责，历史留 changelog。
-- **deslop 两条已修，但复跑受限。** `RacePrimed` / `RaceRun` 不再持有 `&FlatSearch`，批次归约与探针写出抽成 `RolloutRuntime`；`DarcConfig::set_enabled` 改为值语义 `with_override`。沙箱会拒绝 deslop-please 的 .NET 命名管道，**必须在无沙箱环境复跑**确认引擎 49→48、剧本 15→14，且不出现新的 tangle / field-leak。
-- **对照臂已透传。** `matsuri-tools` 的 `audit-arms` 直接透传 `umasim/audit-arms`；`MatsuriSearchTrainer::new` 用 `umasim::search::audit_arms_supported()` 在构造期拒绝未编入的 UCB / SH（`Ucb + use_ucb = false` 的均匀分配仍放行）。默认构建 `--scheme sh` 与 `--scheme ucb --no-darc` 在第一个 root 前报错；`--scheme ucb` 与 D-ARC 同开会打印「按均匀分配执行」提示。
+`danger-full-access` 会话里可直接跑；`workspace-write` 下才需要提权。stdout/stderr 重定向到 `temp/` 再解析。
+- **Cargo 与 deslop 共用 `target/` 锁**：同一 target 上顺序执行，不并发。
+- **沙箱拒绝 PowerShell 捕获子进程输出**：改用文件重定向（`1> file 2> file`），不要 `| Out-String`。
+- **ACL 拒绝写 `target/test-tmp`**：仅在该环境下跳过 `test_overlay_file_convention`、`test_manifest_version_gate`，正常环境照跑。
 
 ## 接续验证
 
-- 从剧本仓根运行，先设 `CARGO_TARGET_DIR` 为工作区 `temp/matsuri_target`。以下是已用过的固定根复现命令；每个入口按 1 / 8 线程各跑，T32 另跑一遍 `--no-darc`：
+- 从剧本仓根运行，先设 `CARGO_TARGET_DIR` 为工作区 `temp/matsuri_target`；引擎与模板分别用 `temp/umaai_next_target`、`temp/umai_template_target`。以下固定根命令按 1 / 8 线程各跑，T32 另跑一遍 `--no-darc`：
 
 ```powershell
 $env:RAYON_NUM_THREADS = '1'
@@ -48,6 +41,5 @@ cargo run --offline --locked --release -p matsuri-tools --bin bench -- root --pr
 cargo run --offline --locked --release -p matsuri-tools --bin bench -- root --production --scheme race --turn 0 --through-turn 20 --surface event --search-n 128 --repeat 2 --seed 61444 --search-seed 61444 --darc
 ```
 
-- 新旧对拍先保留旧版可执行件，再改接线。比 `decision`、`main_rollouts`、`ordered`、`samples` 和 `next_rng`，排除 `cost` 行；性能另做同机 A/B。Windows 沙箱若拒绝 PowerShell 捕获子进程输出，改用直接文件重定向。
-- 整局：剧本仓跑 `cargo run --offline --locked --release -p matsuri-tools --bin bench -- baseline`；引擎仓跑 `cargo test --offline --locked --release -p umaai-tests --test baseline`。完整回归按各 workspace 规则跑 fmt、Clippy 与 Release 测试。引擎和模板分别用工作区 `temp/umaai_next_target`、`temp/umai_template_target`；同一 target 上 Cargo 和 deslop 串行。
-- 本机 ACL 拒绝写 `target/test-tmp` 时才跳过 `test_overlay_file_convention`、`test_manifest_version_gate`；正常环境照跑。引擎运行 `deslop-please`，剧本运行 `deslop-please --allow .deslop-please.allow`；沙箱内 deslop 因 .NET 管道被拒跑不了，需在无沙箱环境复跑。
+- 新旧对拍先保留旧版可执行件再改接线：比 `decision`、`main_rollouts`、`ordered`、`samples`、`next_rng`，排除 `cost`。
+- 整局：剧本仓 `cargo run --offline --locked --release -p matsuri-tools --bin bench -- baseline`；引擎仓 `cargo test --offline --locked --release -p umaai-tests --test baseline`。完整回归按各 workspace 规则跑 fmt、Clippy 与 Release 测试。

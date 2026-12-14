@@ -468,9 +468,9 @@ pub struct FusionOutcome {
     pub substituted: Vec<(i32, i32, i32)>,
 }
 
-/// 基础教诲 `base` 当前所在的**未融合**槽位
-fn unfused_act_of(game: &MatsuriGame, base: i32) -> Option<usize> {
-    (0..5).find(|act| game.advice.slots[*act] == base && game.advice.fused[*act] == 0)
+/// 基础教诲 `base` 当前所在的**未融合**槽位（纯函数：只读槽位与融合位，不吃局面）
+fn unfused_act_of(slots: &[i32; 5], fused: &[i32; 5], base: i32) -> Option<usize> {
+    (0..5).find(|act| slots[*act] == base && fused[*act] == 0)
 }
 
 impl MatsuriGame {
@@ -720,7 +720,9 @@ impl MatsuriGame {
         let mut used: Vec<i32> = Vec::new();
         let mut chosen: Vec<Option<i32>> = vec![None; pending.len()];
         for (index, pair) in pending.iter().enumerate() {
-            if unfused_act_of(self, pair.base).is_some() && !used.contains(&pair.base) {
+            if unfused_act_of(&self.advice.slots, &self.advice.fused, pair.base).is_some()
+                && !used.contains(&pair.base)
+            {
                 chosen[index] = Some(pair.base);
                 used.push(pair.base);
             }
@@ -730,11 +732,10 @@ impl MatsuriGame {
             if chosen[index].is_some() {
                 continue;
             }
-            let Some(base) = order
-                .iter()
-                .copied()
-                .find(|base| unfused_act_of(self, *base).is_some() && !used.contains(base))
-            else {
+            let Some(base) = order.iter().copied().find(|base| {
+                unfused_act_of(&self.advice.slots, &self.advice.fused, *base).is_some()
+                    && !used.contains(base)
+            }) else {
                 bail!(
                     "融合窗口 {window} 落地失败：预设剩 {} 个目标，但未融合槽位只有 {} 个（fused={:?}）",
                     pending.len(),
