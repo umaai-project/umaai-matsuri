@@ -64,8 +64,7 @@ jobs:
         run: cargo binstall -y deslop-please
 
       # 存量债务走仓根 allow 清单（31 条：只读数据表 / 在线会话字段 / MatsuriGame 状态与底座）；
-      # 剩 6 条架构债（ADR-0011 已采纳）未收敛，暂设为仅告警（continue-on-error）：
-      # 不阻塞合并，但仍输出错误明细供跟踪。收敛到 0 后删掉 continue-on-error，恢复为门禁。
+      # 剩 2 条（ADR-0011：game 内部环 2026-12-15 拍板不拆；固有 tangle）；按 2026-12-14 拍板 CI 保持仅告警（continue-on-error）。
       - name: deslop-please
         continue-on-error: true
         run: deslop-please --allow .deslop-please.allow

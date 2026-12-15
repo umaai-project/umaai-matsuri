@@ -10,12 +10,12 @@
 //! - 数据与配置由宿主注入，本 crate 不写死路径；搜索分支只经 `fork_for_rollout` 建；
 //! - 回合信息一律经 `MatsuriGame::view()` 取；诊断日志统一走 `diag!`。
 
-pub mod advice_head;
+mod advice_effect;
 pub mod config;
 pub mod data;
 pub mod deck_config;
-pub mod distilled_head;
 pub mod game;
+mod heads;
 pub mod luck;
 pub mod risk_config;
 pub mod search;
@@ -23,14 +23,9 @@ pub mod testing;
 pub mod trainer;
 mod value;
 
-pub use advice_head::{ADVICE_FEAT_DIM, ADVICE_HEAD_FILE, AdviceHead};
 pub use config::{MatsuriConfig, Qie, SearchSchemeKind};
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};
-pub use distilled_head::{
-    DISTILLED_CAND_DIM, DISTILLED_FILE, DISTILLED_GROUPS, DISTILLED_HIDDEN_DIM,
-    DISTILLED_STATE_DIM, DISTILLED_VERSION, DistilledPolicy,
-};
 pub use game::{
     ActLedger, Action, AdviceLedger, BoardView, CampState, CampView, CheckPointNeed,
     DISPLAY_HALF_FROM_STATUS, DeckError, DeckReport, DeckWarning, EVENT_LOG_CAPACITY, EventRecord,
@@ -39,6 +34,11 @@ pub use game::{
     ScheduleView, SelfRace, Stage, TrainingBreakdown, TrainingLayers, TrainingPreview, TurnPlan,
     TurnView, URA_START_TURN, UmaView, build_game, build_game_with_aptitude,
     restore_displayed_gain,
+};
+pub use heads::advice_head::{self, ADVICE_FEAT_DIM, ADVICE_HEAD_FILE, AdviceHead};
+pub use heads::distilled_head::{
+    self, DISTILLED_CAND_DIM, DISTILLED_FILE, DISTILLED_GROUPS, DISTILLED_HIDDEN_DIM,
+    DISTILLED_STATE_DIM, DISTILLED_VERSION, DistilledPolicy,
 };
 pub use luck::{
     ActualChoiceInput, DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker, P90Config,

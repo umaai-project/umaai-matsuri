@@ -29,7 +29,7 @@
 ## 3. 在线、插件与启动器
 
 - [ ] **启动器边缘扩展（待议）**（原 `release_launcher.md`）：离线模拟菜单与进阶参数透传（`--explain` / `--deck-profile`）、图标与快捷方式、`matsuri-tools` 是否进 `bin/`。
-deslop-please 剩 3 条（2 module-cycle：五模块环、`game` 内部环；1 tangle：`MatsuriGame ↔ MatsuriTrainer ↔ Model ↔ Action` 固有环）；2026-12-14 拍板暂不动。
+deslop-please 剩 2 条（1 module-cycle：`game` 内部环，2026-12-15 拍板不拆（见 ADR-0011）；1 tangle：`MatsuriGame ↔ MatsuriTrainer ↔ Model ↔ Action` 固有环）；五模块环 2026-12-15 已修（`FlatSearchGame` impl → `search/game.rs`、`AdviceSlotEffect` → `advice_effect.rs`）；引擎仓 module-cycle 2026-12-15 已清零（data↔gamedata / manifest↔source / frontend↔runner / SupportCard 效果计算归位 / BaseAction 类型归位与去 ActionEnum 实现；引擎 deslop 7 → 3，剩 2 tangle + 1 shallow-module）。
 
 ## 4. 复盘工具链（原 `review_tool_plan_2026-11-13.md`）
 

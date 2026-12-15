@@ -237,6 +237,7 @@ pub struct MatsuriSearchTrainer {
 }
 
 mod darc;
+mod game;
 mod luck;
 mod trainer;
 

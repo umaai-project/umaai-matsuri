@@ -1,22 +1,18 @@
 # 会话交接
 
-> 更新：2026-12-14。只留接续入口、未完成项与坑；剧本功能待办见 [todo.md](todo.md)，deslop 架构债见 [收敛方案](../../review/deslop_architecture_plan_2026-12-14.md)。
+> 更新：2026-12-15。只留接续入口、未完成项与坑；剧本功能待办见 [todo.md](todo.md)，deslop 架构债口径见 [ADR-0011](adr/已采纳/0011-已采纳-模块环与字段泄漏收敛方案.md)。
 
 ## 当前状态
 
-剧本 HEAD `0d9d2df`（origin/main 前 1 个提交：SH 风险排序借用 + `StrategyRng::for_turn`），引擎子模块指向 `a4ed30d`（origin/main 前 2 个提交：模板在线闭环 + RiskConfig 反序列化 + 文档修正）。两仓工作树干净、未推送。新会话先在两仓各跑 `git status --short` 与 `git log --oneline -3`。
+剧本 HEAD 为 2026-12-15 模块环收敛提交（五模块环按最小割修复 + 引擎子模块同步），引擎子模块指向 `717e333`（引擎数据/协议/契约层 module-cycle 收敛，ADR-0008/0009）。两仓工作树干净、未推送。新会话先在两仓各跑 `git status --short` 与 `git log --oneline -3`。
 
-上一轮已收口、不在本文重复：启动器 33 字段接线、`luck` 迁入 `umasim`、`flat_search` 按策略拆 sh/ucb、模板在线闭环（`ScenarioGame::from_frame` / `scenario_ai::decide_frame` / `scenario-cli online`）、引擎旧文档修正（Session / umaai-tools / crate 数 / ADR 指针）。历史见两仓 `docs/changelog.md`。
+上一轮已收口、不在本文重复：deslop 模块环收敛（五模块环修复、`game` 内部 10 模块环拍板不拆；引擎 4 条 module-cycle 清零；剩余 `game` 内部环与固有 tangle 为 ADR-0011 已知项）、启动器 33 字段接线、`luck` 迁入 `umasim`、`flat_search` 按策略拆 sh/ucb、模板在线闭环（`ScenarioGame::from_frame` / `scenario_ai::decide_frame` / `scenario-cli online`）、引擎旧文档修正（Session / umaai-tools / crate 数 / ADR 指针）。历史见两仓 `docs/changelog.md`。
 
 ## 未完成
 
 ### U1｜启动器 Windows 烟测
 
 配置接线已提交，Windows 安装 / 重启 / 清理与两套配置（matsuri + 虚构档）未实跑，流程见 [发布说明](release.md)。单测与配置接线通过不等于烟测完成。
-
-### U2｜deslop 架构债
-
-剧本剩 3 条（2 module-cycle：五模块环、`game` 内部环；1 tangle：`MatsuriGame ↔ MatsuriTrainer ↔ Model ↔ Action` 固有环，拍板暂不动）；
 
 ### U3｜剧本功能未决
 
@@ -28,6 +24,7 @@
 - **Cargo 与 deslop 共用 `target/` 锁**：同一 target 上顺序执行，不并发。
 - **沙箱拒绝 PowerShell 捕获子进程输出**：改用文件重定向（`1> file 2> file`），不要 `| Out-String`。
 - **ACL 拒绝写 `target/test-tmp`**：仅在该环境下跳过 `test_overlay_file_convention`、`test_manifest_version_gate`，正常环境照跑。
+- **cargo test 子进程写系统 TEMP 报 os error 5**（如 `matsuri-cli` 的 `ai_trace` 写入用例）：跑全量测试时把 `TEMP`/`TMP` 指到工作区 `temp` 即可通过，非代码问题。
 
 ## 接续验证
 

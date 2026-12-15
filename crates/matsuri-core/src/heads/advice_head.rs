@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-use crate::game::advice::AdviceSlotEffect;
+use crate::advice_effect::AdviceSlotEffect;
 
 /// 教诲宏观排序头默认文件名（与 `matsuri_config.toml` 同目录；存在才加载）
 pub const ADVICE_HEAD_FILE: &str = "advice_head.toml";

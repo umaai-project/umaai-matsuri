@@ -30,16 +30,17 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 - **局面与阶段（`src/game/`）**：
   - `mod.rs`：`MatsuriGame` 状态、演目槽/等级账本、`build_game` 建局入口与预览。
   - `stage.rs`：`Stage` 五阶段状态机（对引擎只投影显式赋号的 `StageId`）与事件队列 `run_event_queue`。
-  - `traits.rs`：引擎契约 `impl`（`Game` / `TrainingValueSource` / `FlatSearchGame`）。
+  - `traits.rs`：引擎契约 `impl`（`Game` / `TrainingValueSource` / `ActionEnum`）；`FlatSearchGame` 搜索契约 impl 在 `search/game.rs`。
   - `action.rs`：`Action` 枚举与显示（决策标签）；比赛 / 休息 / 出行 / 治病的结算入口在 `settle.rs`，`ActionEnum` 契约 impl 在 `traits.rs`。
   - `view.rs` / `diag.rs`：只读回合快照 `MatsuriView` 与 `diag!` 状态快照辅助。
   - **机制子域**：`distribute.rs`（训练分布与社交人头落位）、`train.rs`（常规训练与演目排练）、`advice.rs`（教诲传授/改派/转成与效果）、`festa.rs`（进度汇报会、合宿与午式骏大祭演出）、`event.rs`（剧本与友人事件）、`settle.rs`（回合末结算）、`person.rs` / `roster.rs` / `deck.rs`（角色、担当分配与卡组）、`restore.rs`（在线帧还原）、`race_table.rs`（按马娘适性合并比赛等级表）。
 - **AI 决策与估值**：
   - `value/`：训练员估值层（官方评分边际、`pt_favor` 与动作/事件折算）——`mod.rs` 放 `Model` 与上下文结构，`model.rs` 放估值方法与单测。
-  - `advice_head.rs`：纯栈 769 参教诲宏观排序头（`30→24→1` ReLU MLP，无环叶模块，支持按演目预计算偏置、0 堆分配，载入 `advice_head.toml`）。
-  - `distilled_head.rs`：纯栈 1,009 参 v3 动作残差头（`State 12 + Cand 13 + group_bias[15][24] → ReLU(24) → clamp(±1500)`，无环叶模块，预计算状态隐藏层 + 无分支 SIMD 累加、0 堆分配，载入 `distilled.toml`）。
+  - `advice_effect.rs`：教诲槽效果纯值类型（`AdviceSlotEffect`，`game/advice.rs` 计算、教诲特征头与估值共用，不依赖 `game`）。
+  - `heads/advice_head.rs`：纯栈 769 参教诲宏观排序头（`30→24→1` ReLU MLP，无环叶模块，支持按演目预计算偏置、0 堆分配，载入 `advice_head.toml`）。
+  - `heads/distilled_head.rs`：纯栈 1,009 参 v3 动作残差头（`State 12 + Cand 13 + group_bias[15][24] → ReLU(24) → clamp(±1500)`，无环叶模块，预计算状态隐藏层 + 无分支 SIMD 累加、0 堆分配，载入 `distilled.toml`）。
   - `trainer.rs`：手写训练员（守门链、打分表、教诲分配/融合基线与 rollout 基策）。
-  - `search/`：搜索面按职责分文件——`mod.rs`（公共类型、常量与 `MatsuriSearchTrainer` 结构）、`trainer.rs`（搜索执行与 `Trainer` 契约）、`darc.rs`（D-ARC 排序中间结构）、`luck.rs`（在线运气注入与零漂移状态）、`tests.rs` / `tests_extra.rs`（单测）。Race 的首轮采样与续跑均在引擎；剧本在首轮归约后提供固定风险上下文，并负责候选（含全 120 教诲两阶段调引擎粗筛）、结果解释与运气结算。
+  - `search.rs` + `search/`：搜索面按职责分文件——`search.rs`（公共类型、常量与 `MatsuriSearchTrainer` 结构）、`trainer.rs`（搜索执行与 `Trainer` 契约）、`game.rs`（`FlatSearchGame` 契约适配）、`darc.rs`（D-ARC 排序中间结构）、`luck.rs`（在线运气注入与零漂移状态）、`tests.rs` / `tests_extra.rs`（单测）。Race 的首轮采样与续跑均在引擎；剧本在首轮归约后提供固定风险上下文，并负责候选（含全 120 教诲两阶段调引擎粗筛）、结果解释与运气结算。
 
 ### `crates/matsuri-sim`（离线模拟 lib）
 
@@ -75,15 +76,15 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 | 教诲传授 / 改派 / 转成与数值效果 | `matsuri-core/src/game/advice.rs`、`matsuri-core/src/data.rs` |
 | 合宿、进度汇报会、URA 回合与回合末结算 | `matsuri-core/src/game/{stage.rs, festa.rs, settle.rs}` |
 | 担当分配、神驹 / 吾妻 / 理事长记者分布 | `matsuri-core/src/game/{person.rs, roster.rs, distribute.rs}` |
-| 引擎契约接缝（`Game` / `FlatSearchGame`） | `matsuri-core/src/game/traits.rs` |
-| 搜索逻辑、打分与叶节点估值 | `matsuri-core/src/trainer.rs`、`matsuri-core/src/search/{mod.rs, trainer.rs}`、`matsuri-core/src/value/model.rs` |
+| 引擎契约接缝（`Game` / `FlatSearchGame`） | `matsuri-core/src/game/traits.rs`（`Game`）、`matsuri-core/src/search/game.rs`（`FlatSearchGame`） |
+| 搜索逻辑、打分与叶节点估值 | `matsuri-core/src/trainer.rs`、`matsuri-core/src/search.rs`、`matsuri-core/src/search/trainer.rs`、`matsuri-core/src/value/model.rs` |
 | 在线帧解析与局面还原偏差 | `matsuri-ai/src/{frame.rs, session.rs}`、`matsuri-core/src/game/restore.rs` |
 | 自选赛可选赛程 / 比赛等级表 / 适性过滤 | `matsuri-core/src/game/mod.rs`、`matsuri-core/src/deck_config.rs`、`matsuri-ai/src/{frame.rs, session.rs}`、引擎 `umaai-core/src/race_grades.rs` |
 | 手动核对面板或终端输出格式 | `matsuri-cli/src/{manual.rs, panel.rs, explain.rs}` |
 
 ## 5. 架构硬约束
 
-- **契约 trait impl 不可拆文件**：同一个 trait（如 `Game`）的 `impl` 必须整体落在同一文件（`traits.rs`）。
+- **契约 trait impl 不可拆文件**：同一个 trait 的 `impl` 必须整体落在同一文件——`Game` / `TrainingValueSource` / `ActionEnum` 在 `game/traits.rs`，`FlatSearchGame` 在 `search/game.rs`。
 - **`Deref` 底座不得与契约同名**：`BaseGame` 的公开方法不得与 `Game` 契约方法同名。
 - **可见性分级**：crate 内跨模块调用标 `pub(crate)`；跨 crate 消费面标 `pub`。
 - **数据与配置注入**：lib 侧不写死路径（`MatsuriData::load` / `MatsuriConfig::load*` / `Data::init` 的根由调用方注入）；bin 数据根为代码级常量（`matsuri-cli/src/main.rs` 的 `DATA_ROOT`），工作目录存在同名 `ai_config.toml` / `matsuri_config.toml` 时覆盖合并；未知键严格报错。 目录宿主将已加载的引擎卡表经 `MatsuriData::with_card_skills` 注入；单独加载或解析剧本资产时使用全局灵感上限。

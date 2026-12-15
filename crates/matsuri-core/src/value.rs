@@ -17,12 +17,13 @@ use umaai_core::gamedata::{ActionValue, EventChoice, EventData, ExtraStatus, Gam
 use umaai_core::{Data, Ill, UmaFlags};
 use umasim::game::{Game, UmaFlagsExt};
 
+use crate::advice_effect::AdviceSlotEffect;
 use crate::advice_head::{
     ADVICE_FEAT_DIM, AdviceActInputs, AdviceHead, AdviceSlotInputs, extract_act_features,
     extract_effect_features, extract_slot_features,
 };
 use crate::deck_config::{AdviceWeights, TrainerConfig, ValueWeights};
-use crate::game::advice::{AdviceAssignment, AdviceSlotEffect};
+use crate::game::advice::AdviceAssignment;
 use crate::game::event::{EXTRA_TRAIN_EVENT_ID, KENSAN_EVENT_ID};
 use crate::game::{Action, MatsuriGame, PersonOrigin};
 
