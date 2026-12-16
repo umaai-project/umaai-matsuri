@@ -1,6 +1,6 @@
 # ADR-0012: RACE+SAU 作为最终搜索范式
 
-- **状态**：已采纳（阶段 A 已实现，默认层 `[search.sau]` 关闭；5 卡组 16 局冒烟完成，正式对照、独立种子复核与 `B`/`T_sm` 扫描待跑）
+- **状态**：已采纳（阶段 A 已实现，默认层 `[search.sau]` 关闭；5 卡组 16 局冒烟与 5 卡组 × 100 局正式主对照完成，聚合正向但单卡组不稳；独立种子复核与 `B`/`T_sm` 扫描待跑）
 - **日期**：2026-12-15
 - **关联**：`matsuri-core`（`search`）、`matsuri-sim`、[race_sau.md](../../race_sau.md)、[mechanism.md](../../mechanism.md)、[调研报告](../../reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx)
 
@@ -18,6 +18,6 @@
 ## 影响（Consequences）
 
 - 决策目标从 P99/BoN 转为 `P(R_T ≥ τ)` + 过线后条件均值；D-ARC 的右尾收益不再是默认目标。
-- 需标定 `B` / `c_q` / `T_sm` 与 τ，并在 5 卡组同种子 CRN 上验证；阶段 A 已给出 16 局冒烟标定与冒烟结果（[race_sau.md](../../race_sau.md) §6.3），正式 100 局对照、独立种子复核与 `B`/`T_sm` 扫描待跑；默认层 `[search.sau]` 保持关闭，默认搜索路径不变（`[p90] mode = conservative`）。
+- 需标定 `B` / `c_q` / `T_sm` 与 τ，并在 5 卡组同种子 CRN 上验证；阶段 A 已给出 16 局冒烟（[race_sau.md](../../race_sau.md) §6.3）与 5 卡组 × 100 局正式主对照（§6.4）：500 对局过线 50→68，配对差 +3.6pp（95% CI +0.4~+6.8pp），但仅 wisdom_build 单档显著、stamina_build −1.0pp，尚不足以切换默认层；独立种子复核与 `B`/`T_sm` 扫描待跑，默认层 `[search.sau]` 保持关闭，默认搜索路径不变（`[p90] mode = conservative`）。
 - 不取代 [ADR-0008](0008-已采纳-FlatSearch搜索范式与无叶估基策.md) 的 FlatSearch 与 `radical_factor_max = 0` 约束：RACE 仍走 `FlatSearch`，SAU 只改终端效用与目标。
 - 调研报告原件归档于 [docs/reports/](../../reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx)；SAU 定义来自用户 2026-12-15 补充，不在报告原文中，公式以 [race_sau.md](../../race_sau.md) 为准。

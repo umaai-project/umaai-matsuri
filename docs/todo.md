@@ -14,7 +14,7 @@
 
 ## 2. 剧本估值、随机流与引擎接缝
 
-- [ ] **RACE+SAU 阶段 A 正式对照与收尾**（[ADR-0012](adr/已采纳/0012-已采纳-RACE+SAU最终搜索范式.md)、[race_sau.md](race_sau.md)）：阶段 A 已实现（`[search.sau]` 默认关闭，rollout/教诲粗筛接入 U_τ，5 卡组 16 局冒烟结果见 race_sau §6.3）。剩余：用 100 局基线重标各卡组 τ；5 卡组 × 100 局同种子 CRN 对照；独立种子块复核；扫描 `B` / `T_sm`。主判据 `P(R_T≥τ)` 的 95% CI 不跨零、盲测卡组同向后再拍板是否开默认层 `[search.sau]`；`[p90]` 已切 conservative。
+- [ ] **RACE+SAU 阶段 A 独立种子复核与参数收尾**（[ADR-0012](adr/已采纳/0012-已采纳-RACE+SAU最终搜索范式.md)、[race_sau.md](race_sau.md)、[阶段 A 报告](../benchmark/_local/race_sau_formal/RACE+SAU阶段A正式对照与调参建议.md)）：阶段 A 已实现（`[search.sau]` 默认关闭，rollout/教诲粗筛接入 U_τ）；5 卡组 × 16 局冒烟（§6.3）与 5 卡组 × 100 局同种子正式主对照（§6.4）已完成：500 对局过线 50→68，配对差 +3.6pp（95% CI +0.4~+6.8pp），均值 5 档全升、过线后条件均值 1 升 4 降，但仅 wisdom_build 单档 CI 不跨零、stamina_build −1.0pp；独立种子复核与参数扫描未做，默认层不切换。剩余：先分配并登记独立种子块复核当前参数（不能复用 30000000..30000099）；扫描 `B` / `T_sm` / `eps`（非盲测档扫描、盲测档 100 局确认；建议网格见报告）；满足判据后再拍板默认层 `[search.sau]`（`[p90]` 已切 conservative）。
 
 - [ ] **搜索蒸馏收尾**：搜索档教师带蒸馏后的 10 局配对验收（vs `--no-distilled`）与训练 / 评估种子块隔离复核（拟合脚本 `scripts/fit_distilled.py` 与单测已入库）。
 

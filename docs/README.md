@@ -7,7 +7,8 @@
 | 文档 | 职责 | 触发条件（何时读/改） |
 |---|---|---|
 | [`mechanism.md`](mechanism.md) | 当前生效的机制公式、流程、实现落点与测试对应（含 `[decks.*]` 与外部评分参考） | 核对或修改剧本机制与估值口径时 |
-| [`race_sau.md`](race_sau.md) | RACE+SAU 最终搜索方案：终端效用、口径、实现落点、验证与未决项（阶段 A 已实现、默认关闭；5 卡组 16 局冒烟完成，正式对照待跑） | 实施或复核 RACE+SAU、核对终端效用与预算时 |
+| [`race_sau.md`](race_sau.md) | RACE+SAU 最终搜索方案：终端效用、口径、实现落点、验证与未决项（阶段 A 已实现、默认关闭；5 卡组 16 局冒烟与 5 卡组 × 100 局正式主对照完成，聚合正向但单卡组不稳；独立种子复核与参数扫描待跑） | 实施或复核 RACE+SAU、核对终端效用与预算时 |
+| [RACE+SAU 阶段 A 正式对照报告](../benchmark/_local/race_sau_formal/RACE+SAU阶段A正式对照与调参建议.md) | 2026-12-16 正式主对照的换手、分箱、条件均值与 B/T_sm/eps 调参建议（默认层关闭） | 规划独立种子复核、参数扫描或复核正式对照结论时 |
 | [`darc.md`](darc.md) | D-ARC 阶段 1 分布排序器数学定义、零滞后 `LuckTracker` 门控、可观测性与 1-ply 边界 | 调整 `[search.darc]` 参数、排查风险预算/门控或扩展后续阶段时 |
 | [调研报告原件](reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx) | 2026-12-15 RACE/D-ARC 冲顶算法深度调研报告（docx 原件；SAU 为后续补充，不在报告内） | 追溯报告原文、P0–P3 路线与数据时 |
 | [`online_protocol.md`](online_protocol.md) | 在线帧协议（`festa` / `baseGame`）、还原规则与 `--verify-training` 验算口径 | 修改在线监听、帧解析或面板契约时 |
