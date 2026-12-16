@@ -1108,3 +1108,242 @@ fn dynamic_fusion_search_completes_cleanly_on_t23_and_t47() {
         "终局 5 槽应全部完成融合"
     );
 }
+
+/// SAU 关闭时 Race 与直接走引擎 `simulate_common_extract` 的结果逐位一致（回归基线）
+#[test]
+fn sau_disabled_race_matches_direct_engine_reference() {
+    let mut game = crate::testing::sample_game();
+    game.turn = 32;
+    game.stage = Stage::Train;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    game.base.distribution = vec![Vec::new(); 5];
+    let actions = vec![
+        Action::Train(0),
+        Action::Train(1),
+        Action::Train(2),
+        Action::Rest,
+    ];
+    let mut cfg = game.config.clone();
+    cfg.search.scheme = SearchSchemeKind::Race;
+    cfg.search.search_n = 32;
+    cfg.search.darc.enabled = false;
+    cfg.search.sau.enabled = false;
+    let trainer =
+        MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(32)).expect("trainer");
+
+    let mut ref_rng = StdRng::seed_from_u64(9901);
+    let reference = trainer
+        .search
+        .search_indices_with_terminal(&game, actions.len(), &mut ref_rng, |g, index, seed| {
+            trainer.search.simulate_common_extract(
+                g,
+                &actions[index],
+                seed,
+                seed,
+                MatsuriTerminal::of,
+            )
+        })
+        .expect("engine reference");
+
+    let mut rng = StdRng::seed_from_u64(9901);
+    let chosen = trainer
+        .select_action(&game, &actions, &mut rng)
+        .expect("race train");
+    assert_eq!(chosen, reference.best_action_idx);
+    let summary = trainer.last_search().expect("summary");
+    assert_eq!(summary.chosen, chosen);
+    assert_eq!(summary.candidates.len(), actions.len());
+    for (pos, cand) in summary.candidates.iter().enumerate() {
+        let expected = reference.action_results[pos].weighted_mean(reference.radical_factor);
+        assert!(
+            (cand.score - expected).abs() < 1e-9,
+            "SAU 关闭时候选分必须与引擎参考一致：pos={pos} got={} expected={expected}",
+            cand.score
+        );
+        assert_eq!(
+            cand.official_score,
+            reference.terminal_results[pos].official_score.mean()
+        );
+    }
+}
+
+/// SAU 开启时 rollout 分被覆写为 `U_τ(official_score)`，radical=0、pt_favor=1、D-ARC 不入场
+#[test]
+fn sau_enabled_scores_are_utility_and_summary_keeps_official_scale() {
+    let mut game = crate::testing::sample_game();
+    game.turn = 32;
+    game.stage = Stage::Train;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    game.base.distribution = vec![Vec::new(); 5];
+    let actions = vec![
+        Action::Train(0),
+        Action::Train(1),
+        Action::Train(2),
+        Action::Rest,
+    ];
+    let mut cfg = game.config.clone();
+    cfg.search.scheme = SearchSchemeKind::Race;
+    cfg.search.search_n = 8;
+    cfg.search.darc.enabled = false;
+    cfg.search.sau.enabled = true;
+    cfg.search.sau.target_score = 9000.0;
+    let trainer = MatsuriSearchTrainer::new(cfg.clone(), SearchConfig::default().with_search_n(8))
+        .expect("sau trainer");
+    assert_eq!(trainer.search.config().radical_factor_max, 0.0);
+    assert_eq!(trainer.search.config().pt_favor_rate, 1.0);
+    assert!(
+        trainer.unbiased_eval.is_none(),
+        "SAU 下不构造 D-ARC 无偏重估"
+    );
+
+    // 合成恒定 rollout：所有候选每局得分相同，加权均值应严格等于 U_τ(official)
+    let official = MatsuriTerminal::of(&game).official_score;
+    let expected_u = cfg.search.sau.utility(official);
+    let mut syn_rng = StdRng::seed_from_u64(9902);
+    let out = trainer
+        .run_race_search(
+            &trainer.search,
+            &game,
+            &actions,
+            &mut syn_rng,
+            |g, _a, _seed| {
+                Ok(RolloutOutcome {
+                    score: 123_456.0,
+                    terminal: MatsuriTerminal::of(g),
+                })
+            },
+        )
+        .expect("synthetic race");
+    for result in &out.action_results {
+        let mean = result.weighted_mean(out.radical_factor);
+        assert!(
+            (mean - expected_u).abs() < 1e-9,
+            "rollout 分数应覆写为效用：got={mean} expected={expected_u}"
+        );
+    }
+
+    let mut rng = StdRng::seed_from_u64(9903);
+    let chosen = trainer
+        .select_action(&game, &actions, &mut rng)
+        .expect("sau train");
+    let summary = trainer.last_search().expect("summary");
+    assert_eq!(summary.chosen, chosen);
+    assert!(summary.darc.is_none(), "SAU 下不应产生 D-ARC trace");
+    let expected_official_mean = umaai::decision::weighted_baseline(
+        &summary
+            .candidates
+            .iter()
+            .map(|c| (c.official_score, c.n))
+            .collect::<Vec<_>>(),
+    );
+    assert!((summary.expected_score - expected_official_mean).abs() < 1e-9);
+    let expected_u_mean = umaai::decision::weighted_baseline(
+        &summary
+            .candidates
+            .iter()
+            .map(|c| (c.score, c.n))
+            .collect::<Vec<_>>(),
+    );
+    assert!((summary.baseline - expected_u_mean).abs() < 1e-9);
+    let expected_sd = pooled_official_stdev(&summary.candidates);
+    assert!((summary.baseline_stdev - expected_sd).abs() < 1e-9);
+}
+
+/// SAU 教诲粗筛返回 Top-48 影子集合，正式 Race 候选（扣除 hand 保送）全部落在影子里
+#[test]
+fn sau_advice_coarse_exposes_shadow_top48() {
+    let mut game = crate::testing::sample_game();
+    game.turn = 23;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    game.apply_window_fusion(2).expect("year2 fusion");
+    let actions: Vec<Action> = game
+        .assignment_candidates()
+        .into_iter()
+        .map(Action::AssignAdvice)
+        .take(60)
+        .collect();
+    let mut cfg = game.config.clone();
+    cfg.search.scheme = SearchSchemeKind::Race;
+    cfg.search.advice_full_race = true;
+    cfg.search.search_n = 17;
+    cfg.search.darc.enabled = false;
+    cfg.search.sau.enabled = true;
+    cfg.search.sau.target_score = 9000.0;
+    let trainer =
+        MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(17)).expect("trainer");
+    let coarse = trainer
+        .advice_full_coarse
+        .as_ref()
+        .expect("coarse searcher");
+    let hand_index = 0usize;
+    let mut rng = StdRng::seed_from_u64(9904);
+    let (subset, map, shadow) = trainer
+        .coarse_filter_advice_full(coarse, &game, &actions, hand_index, &mut rng)
+        .expect("coarse filter");
+    let shadow = shadow.expect("SAU 粗筛必须返回影子集合");
+    assert!(shadow.len() <= ADVICE_RACE_COARSE_SHADOW);
+    assert_eq!(shadow.len(), actions.len().min(ADVICE_RACE_COARSE_SHADOW));
+    assert!(subset.len() <= ADVICE_RACE_COARSE_KEEP + 1);
+    assert_eq!(subset.len(), map.len());
+    for &index in &map {
+        assert!(
+            index == hand_index || shadow.contains(&index),
+            "正式 Race 候选（非 hand 保送）必须落在 Top48 影子集合内: {index}"
+        );
+    }
+}
+
+/// SAU 事件面同样使用效用分，且 `display_baseline` 不混入口径（置空）
+#[test]
+fn sau_event_uses_utility_and_clears_display_baseline() {
+    let mut event_game = crate::testing::sample_game();
+    event_game.stage = Stage::Begin;
+    event_game.plan = event_game.derive_plan();
+    let event = EventData {
+        id: 999_005,
+        name: "SAU 事件测试".to_string(),
+        choices: vec![
+            vec![EventChoice {
+                value: umaai_core::gamedata::ActionValue {
+                    status_pt: [20, 0, 0, 0, 0, 10],
+                    ..umaai_core::gamedata::ActionValue::default()
+                },
+                ..EventChoice::default()
+            }],
+            vec![EventChoice {
+                value: umaai_core::gamedata::ActionValue {
+                    vital: 20,
+                    ..umaai_core::gamedata::ActionValue::default()
+                },
+                ..EventChoice::default()
+            }],
+        ],
+        ..EventData::default()
+    };
+    event_game.set_pending_events(vec![event.clone()]);
+    let mut cfg = event_game.config.clone();
+    cfg.search.scheme = SearchSchemeKind::Race;
+    cfg.search.search_n = 8;
+    cfg.search.darc.enabled = false;
+    cfg.search.sau.enabled = true;
+    cfg.search.sau.target_score = 9000.0;
+    let trainer =
+        MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(8)).expect("trainer");
+    let mut rng = StdRng::seed_from_u64(9905);
+    let chosen = trainer
+        .select_event_choice(&event_game, &event, &event.choices, &mut rng)
+        .expect("sau event");
+    let summary = trainer.last_search().expect("event summary");
+    assert_eq!(summary.chosen, chosen);
+    assert_eq!(summary.candidates.len(), 2);
+    assert!(summary.darc.is_none());
+    assert!(
+        summary.display_baseline.is_none(),
+        "SAU 下事件展示基线不混用效用口径"
+    );
+    let expected_sd = pooled_official_stdev(&summary.candidates);
+    assert!((summary.baseline_stdev - expected_sd).abs() < 1e-9);
+}

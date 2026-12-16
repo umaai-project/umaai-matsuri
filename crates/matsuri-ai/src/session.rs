@@ -400,7 +400,13 @@ impl OnlineSession {
                     summary
                         .candidates
                         .iter()
-                        .map(|candidate| (candidate.index, candidate.score, candidate.n))
+                        .map(|candidate| {
+                            (
+                                candidate.index,
+                                summary.display_score(candidate),
+                                candidate.n,
+                            )
+                        })
                         .collect()
                 });
                 let search_backed = scores.is_some();
@@ -526,7 +532,7 @@ impl OnlineSession {
                     summary
                         .candidates
                         .iter()
-                        .map(|candidate| (candidate.index, candidate.score))
+                        .map(|candidate| (candidate.index, summary.display_score(candidate)))
                         .collect()
                 });
                 // 展示口径 = 本窗口目标的实际配对（含帧内已融合、本次未再写入的部分）
@@ -611,7 +617,9 @@ impl OnlineSession {
                             let candidates: Vec<(usize, f64)> = summary
                                 .candidates
                                 .iter()
-                                .map(|candidate| (candidate.index, candidate.score))
+                                .map(|candidate| {
+                                    (candidate.index, summary.display_score(candidate))
+                                })
                                 .collect();
                             let counts: Vec<u32> = summary
                                 .candidates
@@ -1219,6 +1227,7 @@ mod tests {
             expected_rank: String::new(),
             display_baseline: None,
             darc: None,
+            score_is_utility: false,
         };
 
         // 1. T0 首次观测 -> mid_entry = false
@@ -1339,6 +1348,7 @@ mod tests {
             expected_rank: String::new(),
             display_baseline: None,
             darc: None,
+            score_is_utility: false,
         };
 
         // T0: AI 推荐 Train(0) (Q=81000)，次选 Train(2) (Q=80000)
@@ -1493,6 +1503,7 @@ mod tests {
             expected_rank: String::new(),
             display_baseline: None,
             darc: None,
+            score_is_utility: false,
         };
 
         let f1 = mk_frame(47, 1);

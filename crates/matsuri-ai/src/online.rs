@@ -303,7 +303,7 @@ pub fn advice_record(
             .iter()
             .map(|candidate| Candidate {
                 description: candidate.description.clone(),
-                score: Some(candidate.score),
+                score: Some(summary.display_score(candidate)),
                 n: candidate.n,
                 index: Some(candidate.index),
                 paired_se: candidate.paired_se,

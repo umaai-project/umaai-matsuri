@@ -14,6 +14,8 @@
 
 ## 2. 剧本估值、随机流与引擎接缝
 
+- [ ] **RACE+SAU 阶段 A 正式对照与收尾**（[ADR-0012](adr/已采纳/0012-已采纳-RACE+SAU最终搜索范式.md)、[race_sau.md](race_sau.md)）：阶段 A 已实现（`[search.sau]` 默认关闭，rollout/教诲粗筛接入 U_τ，5 卡组 16 局冒烟结果见 race_sau §6.3）。剩余：用 100 局基线重标各卡组 τ；5 卡组 × 100 局同种子 CRN 对照；独立种子块复核；扫描 `B` / `T_sm`。主判据 `P(R_T≥τ)` 的 95% CI 不跨零、盲测卡组同向后再拍板是否开默认层 `[search.sau]`；`[p90]` 已切 conservative。
+
 - [ ] **搜索蒸馏收尾**：搜索档教师带蒸馏后的 10 局配对验收（vs `--no-distilled`）与训练 / 评估种子块隔离复核（拟合脚本 `scripts/fit_distilled.py` 与单测已入库）。
 
 - [ ] **教诲估值窗口级 horizon**：`value/model.rs` 改用 9–12 回合窗口级 horizon 与合宿感知 `slot_value`，先做全 120 vs Top-16 召回率/遗漏收益对照。

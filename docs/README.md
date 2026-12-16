@@ -7,7 +7,9 @@
 | 文档 | 职责 | 触发条件（何时读/改） |
 |---|---|---|
 | [`mechanism.md`](mechanism.md) | 当前生效的机制公式、流程、实现落点与测试对应（含 `[decks.*]` 与外部评分参考） | 核对或修改剧本机制与估值口径时 |
+| [`race_sau.md`](race_sau.md) | RACE+SAU 最终搜索方案：终端效用、口径、实现落点、验证与未决项（阶段 A 已实现、默认关闭；5 卡组 16 局冒烟完成，正式对照待跑） | 实施或复核 RACE+SAU、核对终端效用与预算时 |
 | [`darc.md`](darc.md) | D-ARC 阶段 1 分布排序器数学定义、零滞后 `LuckTracker` 门控、可观测性与 1-ply 边界 | 调整 `[search.darc]` 参数、排查风险预算/门控或扩展后续阶段时 |
+| [调研报告原件](reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx) | 2026-12-15 RACE/D-ARC 冲顶算法深度调研报告（docx 原件；SAU 为后续补充，不在报告内） | 追溯报告原文、P0–P3 路线与数据时 |
 | [`online_protocol.md`](online_protocol.md) | 在线帧协议（`festa` / `baseGame`）、还原规则与 `--verify-training` 验算口径 | 修改在线监听、帧解析或面板契约时 |
 | [`release.md`](release.md) | 发布启动器（`matsuri-ai`）目录布局、四频道更新与签名发版流程 | 变更启动器菜单、更新频道或打包发布时 |
 | [`adr/`](adr/) | 架构与核心算法范式决策记录，按状态分目录（`提议中` / `已采纳` / `已废弃` / `已取代`；规范见 [`agents/domain.md`](agents/domain.md)） | 探索架构边界、评估或推翻架构/算法范式决策时 |

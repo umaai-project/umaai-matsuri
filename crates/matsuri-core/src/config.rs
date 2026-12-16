@@ -104,6 +104,9 @@ pub struct SearchScopeConfig {
     /// D-ARC 阶段 1 分布风险控制配置（默认开启；关闭时走引擎原生快路径）
     #[serde(default)]
     pub darc: DarcConfig,
+    /// SAU 平滑效用排序配置（默认关闭；开启后要求 `scheme = race` 且关闭 D-ARC）
+    #[serde(default)]
+    pub sau: SauConfig,
 }
 
 impl Default for SearchScopeConfig {
@@ -120,7 +123,84 @@ impl Default for SearchScopeConfig {
             event: true,
             pt_favor_rate: None,
             darc: DarcConfig::default(),
+            sau: SauConfig::default(),
         }
+    }
+}
+
+/// SAU（Smooth Asymmetric Utility）平滑效用配置（`[search.sau]`）
+///
+/// 终局平滑效用 `U_τ(R_T)` 把「是否达到目标分 τ」的阶跃收益换成温度 `T_sm` 的平滑
+/// sigmoid 收益，`R_T` 取官方终局分（`MatsuriTerminal.official_score`）；各字段共同定义
+/// 效用曲线，具体公式见 [`crate::search::sau`]。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SauConfig {
+    /// 是否启用 SAU 排序（默认 `false`；开启后必须 `scheme = race` 且 `darc.enabled = false`）
+    pub enabled: bool,
+    /// 目标分 τ：效用拐点（`enabled = true` 时须 > 0；与 `[p90].target_score` 独立）
+    pub target_score: f64,
+    /// 过线收益 B ≥ 0（默认 `200.0`）
+    pub pass_bonus: f64,
+    /// 超高分段凸收益系数 c_q ≥ 0（默认 `0.0`）
+    pub upside_c: f64,
+    /// 线性底噪斜率 ε ≥ 0（默认 `0.05`）
+    pub eps: f64,
+    /// 平滑温度 T_sm > 0（默认 `250.0`）
+    pub smooth_temperature: f64,
+}
+
+impl Default for SauConfig {
+    /// 与仓内默认层 `[search.sau]` 段同值（默认关闭）
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            target_score: 0.0,
+            pass_bonus: 200.0,
+            upside_c: 0.0,
+            eps: 0.05,
+            smooth_temperature: 250.0,
+        }
+    }
+}
+
+impl SauConfig {
+    /// 是否启用 SAU 排序
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// 校验字段有限性与取值范围；启用时额外要求目标分 τ > 0
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.target_score.is_finite() || self.target_score < 0.0 {
+            return Err(format!(
+                "target_score 应为非负有限数（当前 {}）",
+                self.target_score
+            ));
+        }
+        if self.enabled && self.target_score <= 0.0 {
+            return Err("enabled = true 时 target_score 必须大于 0".to_string());
+        }
+        if !self.pass_bonus.is_finite() || self.pass_bonus < 0.0 {
+            return Err(format!(
+                "pass_bonus 应为非负有限数（当前 {}）",
+                self.pass_bonus
+            ));
+        }
+        if !self.upside_c.is_finite() || self.upside_c < 0.0 {
+            return Err(format!("upside_c 应为非负有限数（当前 {}）", self.upside_c));
+        }
+        if !self.eps.is_finite() || self.eps < 0.0 {
+            return Err(format!("eps 应为非负有限数（当前 {}）", self.eps));
+        }
+        if !self.smooth_temperature.is_finite() || self.smooth_temperature <= 0.0 {
+            return Err(format!(
+                "smooth_temperature 应为正有限数（当前 {}）",
+                self.smooth_temperature
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -327,6 +407,10 @@ impl MatsuriConfig {
             .darc
             .validate()
             .map_err(|msg| anyhow::anyhow!("search.darc 配置非法: {msg}"))?;
+        self.search
+            .sau
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("search.sau 配置非法: {msg}"))?;
         if let Some(policy) = &self.distilled {
             policy.validate()?;
         }
@@ -339,6 +423,24 @@ impl MatsuriConfig {
                 "search.pt_favor_rate 应为正数（当前 {}）",
                 rate
             );
+        }
+        if self.search.sau.is_enabled() {
+            ensure!(
+                self.search.scheme == SearchSchemeKind::Race,
+                "search.sau 仅支持 scheme = \"race\"（当前 {:?}）",
+                self.search.scheme
+            );
+            ensure!(
+                !self.search.darc.is_enabled(),
+                "search.sau 要求关闭 D-ARC（[search.darc] enabled = false）"
+            );
+            if let Some(rate) = self.search.pt_favor_rate {
+                ensure!(
+                    rate <= 1.0,
+                    "启用 search.sau 时 search.pt_favor_rate 不得大于 1.0（当前 {}）",
+                    rate
+                );
+            }
         }
         let inherit = &self.pre.inherit;
         ensure!(
@@ -558,6 +660,79 @@ mod tests {
         assert!(
             MatsuriConfig::parse(&repo_text(), Some(bad_scheme)).is_err(),
             "未知 scheme 必须被拒绝"
+        );
+    }
+
+    /// `[search.sau]` 默认关闭、字段与默认层同值；开启须满足 scheme=race / D-ARC 关闭 / pt_favor_rate<=1
+    #[test]
+    fn search_sau_default_overlay_and_validation() {
+        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
+        assert!(!cfg.search.sau.enabled, "默认层 SAU 关闭");
+        assert_eq!(cfg.search.sau, SauConfig::default());
+        assert_eq!(cfg.search.sau.pass_bonus, 200.0);
+        assert_eq!(cfg.search.sau.upside_c, 0.0);
+        assert_eq!(cfg.search.sau.eps, 0.05);
+        assert_eq!(cfg.search.sau.smooth_temperature, 250.0);
+        assert_eq!(
+            cfg.p90.mode,
+            crate::luck::P90Mode::Conservative,
+            "阶段 A 默认保守档"
+        );
+
+        let overlay = "[search]\nsearch_n = 64\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\npass_bonus = 150.0\nupside_c = 0.25\neps = 0.03\nsmooth_temperature = 200.0\n";
+        let merged = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("SAU 覆盖层应可合并");
+        assert!(merged.search.sau.enabled);
+        assert_eq!(merged.search.sau.target_score, 9000.0);
+        assert_eq!(merged.search.sau.pass_bonus, 150.0);
+        assert_eq!(merged.search.sau.upside_c, 0.25);
+        assert_eq!(merged.search.sau.eps, 0.03);
+        assert_eq!(merged.search.sau.smooth_temperature, 200.0);
+
+        let base =
+            "[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
+        let bad_target = base.replace("target_score = 9000.0", "target_score = 0.0");
+        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_target)).is_err());
+        let bad_neg_target = base.replace("target_score = 9000.0", "target_score = -1.0");
+        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_neg_target)).is_err());
+        let bad_bonus = base.replace(
+            "target_score = 9000.0",
+            "target_score = 9000.0\npass_bonus = -1.0",
+        );
+        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_bonus)).is_err());
+        let bad_c = base.replace(
+            "target_score = 9000.0",
+            "target_score = 9000.0\nupside_c = -0.1",
+        );
+        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_c)).is_err());
+        let bad_eps = base.replace(
+            "target_score = 9000.0",
+            "target_score = 9000.0\neps = -0.01",
+        );
+        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_eps)).is_err());
+        let bad_temp = base.replace(
+            "target_score = 9000.0",
+            "target_score = 9000.0\nsmooth_temperature = 0.0",
+        );
+        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_temp)).is_err());
+        let darc_on = "[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some(darc_on)).is_err(),
+            "SAU 开启必须关闭 D-ARC"
+        );
+        let sh = "[search]\nscheme = \"sh\"\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some(sh)).is_err(),
+            "SAU 仅支持 race"
+        );
+        let pt = "[search]\npt_favor_rate = 5.0\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some(pt)).is_err(),
+            "SAU 下 pt_favor_rate 不得大于 1"
+        );
+        let unknown = "[search.sau]\nfoo = 1\n";
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some(unknown)).is_err(),
+            "未知键必须被拒绝"
         );
     }
 }

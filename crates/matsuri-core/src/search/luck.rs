@@ -189,6 +189,22 @@ pub(crate) fn pooled_stdev(candidates: &[SearchCandidate]) -> f64 {
     (variance / total_n).sqrt()
 }
 
+/// **单局官方终局分的标准差**（同 `pooled_stdev` 口径，但用官方评分列）
+///
+/// SAU 下 `SearchCandidate.score`/`stdev` 是效用尺度，展示与运气追踪必须继续使用
+/// 官方口径；非 SAU 与 `pooled_stdev` 数值相同。
+pub(crate) fn pooled_official_stdev(candidates: &[SearchCandidate]) -> f64 {
+    let total_n: f64 = candidates.iter().map(|c| f64::from(c.n)).sum();
+    if candidates.is_empty() || total_n <= 0.0 {
+        return 0.0;
+    }
+    let variance: f64 = candidates
+        .iter()
+        .map(|c| f64::from(c.n) * c.official_stdev * c.official_stdev)
+        .sum();
+    (variance / total_n).sqrt()
+}
+
 /// 终局 PT 数（原始值，非分数）的样本数加权均值——官方口径换算用
 pub(crate) fn weighted_pt(candidates: &[SearchCandidate]) -> f64 {
     let total_n: f64 = candidates.iter().map(|c| f64::from(c.n)).sum();

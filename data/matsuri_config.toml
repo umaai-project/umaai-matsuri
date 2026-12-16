@@ -79,10 +79,23 @@ delta_floor = 150.0
 mu = 0.0
 min_turn = 12
 
+# SAU 平滑效用搜索（阶段 A：默认关闭；开启需 scheme = "race" 且关闭 D-ARC）
+# U_τ(R_T) = eps·(R_T - target_score) + g(x)·[pass_bonus + h(x) + upside_c·h(x)²]
+# x = R_T - target_score, g = sigmoid(x/T), h = T·softplus(x/T), T = smooth_temperature
+# target_score (τ) 需按目标线显式设定（enabled 时必须 > 0）；pass_bonus 为过线奖励
+[search.sau]
+enabled = false
+target_score = 0.0
+pass_bonus = 200.0
+upside_c = 0.0
+eps = 0.05
+smooth_temperature = 250.0
+
 # 零漂移运气追踪与 P90 早期重开策略（置于本文件以保留引擎 ai_config.toml 的严格未知键校验）
 [p90]
 enabled = true
-mode = "balanced"
+# 阶段 A 档位：SAU 目标改为稳产 P90 + 追高 + 低重开，P90 风险用 conservative
+mode = "conservative"
 target_score = 0.0
 guard_turn = 12
 confirm_turns = 2

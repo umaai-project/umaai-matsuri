@@ -647,6 +647,7 @@ mod tests {
             expected_rank: String::new(),
             display_baseline: None,
             darc: None,
+            score_is_utility: false,
         }
     }
 

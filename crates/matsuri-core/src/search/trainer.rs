@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// 教诲两阶段粗筛结果：候选子集、原下标映射、SAU 审计用 Top-48 影子集合（非 SAU 为 None）
+type AdviceCoarseFilter = (Vec<Action>, Vec<usize>, Option<Vec<usize>>);
+
 impl MatsuriSearchTrainer {
     /// 用剧本配置 + 引擎搜索参数构造；`[search].search_n = 0` / `max_depth > 0` 直接拒绝
     ///
@@ -16,18 +19,35 @@ impl MatsuriSearchTrainer {
         if search.max_depth != 0 {
             bail!("叶子估值器接口已预留，截断搜索未接；max_depth 必须为 0");
         }
+        let sau_enabled = config.search.sau.is_enabled();
+        if sau_enabled {
+            if config.search.scheme != SearchSchemeKind::Race {
+                bail!(
+                    "search.sau 仅支持 scheme = race（当前 {:?}）",
+                    config.search.scheme
+                );
+            }
+            if config.search.darc.is_enabled() {
+                bail!("search.sau 要求关闭 D-ARC（[search.darc] enabled = false）");
+            }
+        }
         search.search_n = config.search.search_n;
         // 只改搜索排序口径：剧本 [search].pt_favor_rate 缺省时与手写档同值（手写逻辑不受此处影响）
-        search.pt_favor_rate = config
-            .search
-            .pt_favor_rate
-            .unwrap_or(config.deck.trainer.pt_favor_rate);
+        search.pt_favor_rate = if sau_enabled {
+            1.0
+        } else {
+            config
+                .search
+                .pt_favor_rate
+                .unwrap_or(config.deck.trainer.pt_favor_rate)
+        };
         let darc_enabled = config.search.darc.is_enabled();
+        let radical_forced = darc_enabled || sau_enabled;
         match config.search.scheme {
             SearchSchemeKind::Ucb => {
                 // 引擎分发必须与剧本配置一致；未编入 audit-arms 时引擎会明确报错
                 search.scheme = SearchScheme::Ucb;
-                if darc_enabled {
+                if radical_forced {
                     search.radical_factor_max = 0.0;
                     search.use_ucb = false;
                     search.record_ordered_rollouts = true;
@@ -39,14 +59,14 @@ impl MatsuriSearchTrainer {
                 search.scheme = SearchScheme::sh(config.search.search_n);
                 search.search_group_size = SH_GROUP_ALIGN;
                 search.record_ordered_rollouts = true;
-                if darc_enabled {
+                if radical_forced {
                     search.radical_factor_max = 0.0;
                 }
             }
             SearchSchemeKind::Race => {
                 search.scheme = SearchScheme::Race;
                 search.record_ordered_rollouts = true;
-                if darc_enabled {
+                if radical_forced {
                     search.radical_factor_max = 0.0;
                 }
             }
@@ -64,7 +84,10 @@ impl MatsuriSearchTrainer {
             }
         }
         let pt_favor_rate = search.pt_favor_rate;
-        let scope = config.search.clone();
+        let mut scope = config.search.clone();
+        if sau_enabled {
+            scope.pt_favor_rate = Some(1.0);
+        }
         let fallback = MatsuriTrainer::new(config.clone());
         let probe = Arc::new(Mutex::new(Vec::new()));
         let searcher = FlatSearch::<MatsuriGame>::new(search.clone())
@@ -786,16 +809,32 @@ impl MatsuriSearchTrainer {
                 .map(|c| (c.score, c.n))
                 .collect::<Vec<_>>(),
         );
-        let baseline_stdev = pooled_stdev(&candidates);
-        // 官方口径期望分：搜索分把 PT 项乘了 `pt_favor_rate`（`parts.pt` 已含 ×2.0 与切者 / 小切因子），
-        // 扣掉放大差额即回到与终局得分同量纲的分数
-        let pt_mean = weighted_pt(&candidates);
+        // SAU 下候选分存的是效用值：`baseline` 留在效用口径（与候选分差同空间），
+        // `baseline_stdev` 与 `expected_score` 保持官方口径，避免下游 P90 / 面板把效用值当评分点。
+        let sau_enabled = self.scope.sau.is_enabled();
+        let baseline_stdev = if sau_enabled {
+            pooled_official_stdev(&candidates)
+        } else {
+            pooled_stdev(&candidates)
+        };
         let data = Data::get().ok();
-        let pt_rate = data
-            .as_ref()
-            .map_or(2.0, |data| f64::from(data.consts.pt_score_rate));
-        let pt_factor = f64::from(game.uma().flags.pt_score_rate_factor());
-        let expected_score = baseline - pt_mean * pt_rate * pt_factor * (self.pt_favor_rate - 1.0);
+        let expected_score = if sau_enabled {
+            umaai::decision::weighted_baseline(
+                &candidates
+                    .iter()
+                    .map(|c| (c.official_score, c.n))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            // 官方口径期望分：搜索分把 PT 项乘了 `pt_favor_rate`（`parts.pt` 已含 ×2.0 与切者 / 小切因子），
+            // 扣掉放大差额即回到与终局得分同量纲的分数
+            let pt_mean = weighted_pt(&candidates);
+            let pt_rate = data
+                .as_ref()
+                .map_or(2.0, |data| f64::from(data.consts.pt_score_rate));
+            let pt_factor = f64::from(game.uma().flags.pt_score_rate_factor());
+            baseline - pt_mean * pt_rate * pt_factor * (self.pt_favor_rate - 1.0)
+        };
         // 期望分 → 评价档次（呈现用；`rank_names` 空表时 `get_rank_name` 会给兜底名）
         let expected_rank = data
             .map(|data| {
@@ -818,6 +857,7 @@ impl MatsuriSearchTrainer {
             expected_rank,
             darc: meta.darc,
             display_baseline: meta.display_baseline,
+            score_is_utility: sau_enabled,
         }
     }
 
@@ -946,9 +986,44 @@ impl MatsuriSearchTrainer {
     {
         let out =
             searcher.search_indices_with_terminal(game, actions.len(), rng, |g, index, seed| {
-                rollout(g, &actions[index], seed)
+                let out = rollout(g, &actions[index], seed)?;
+                Ok(self.with_sau_score(out))
             })?;
         Ok(with_actions(out, actions.to_vec()))
+    }
+
+    /// SAU 启用时把 rollout 的搜索分覆写为平滑效用 `U_τ(official_score)`；关闭时原样返回
+    fn with_sau_score(
+        &self,
+        mut out: RolloutOutcome<MatsuriTerminal>,
+    ) -> RolloutOutcome<MatsuriTerminal> {
+        if self.scope.sau.is_enabled() {
+            out.score = self.scope.sau.utility(out.terminal.official_score);
+        }
+        out
+    }
+
+    /// SAU 诊断后缀：打印 τ、中选效用均值与官方终局均分，便于日志复算
+    fn sau_diag_suffix<A>(
+        &self,
+        out: &SearchOutput<A, MatsuriTerminalStats>,
+        picked: usize,
+    ) -> String {
+        if !self.scope.sau.is_enabled() {
+            return String::new();
+        }
+        let mean = out
+            .action_results
+            .get(picked)
+            .map_or(f64::NAN, |r| r.weighted_mean(out.radical_factor));
+        let official = out
+            .terminal_results
+            .get(picked)
+            .map_or(f64::NAN, |t| t.official_score.mean());
+        format!(
+            " sau[τ={:.0} U={:.2} R={:.1}]",
+            self.scope.sau.target_score, mean, official
+        )
     }
 
     /// 对给定根局面与候选动作执行单次底层搜索并返回输出与成本探针（供评测工具复用）
@@ -1095,7 +1170,11 @@ impl MatsuriSearchTrainer {
         let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
         self.commit_offline_darc_luck(game, DecisionSurface::Train, &out, &darc_decision, unbiased);
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
-        let darc_suffix = darc_diag_suffix(darc_decision.trace);
+        let diag_suffix = format!(
+            "{}{}",
+            darc_diag_suffix(darc_decision.trace),
+            self.sau_diag_suffix(&out, picked)
+        );
         self.finish_search(
             game,
             &out,
@@ -1120,7 +1199,7 @@ impl MatsuriSearchTrainer {
                 actions[chosen],
                 mean,
                 started.elapsed().as_millis(),
-                darc_suffix
+                diag_suffix
             ),
             SearchSchemeKind::Sh => diag!(
                 "【搜索】T{} Train SH target={} 候选 {} → #{} {} 均值={:.0} 耗时={}ms{}",
@@ -1131,7 +1210,7 @@ impl MatsuriSearchTrainer {
                 actions[chosen],
                 mean,
                 started.elapsed().as_millis(),
-                darc_suffix
+                diag_suffix
             ),
             SearchSchemeKind::Race => diag!(
                 "【搜索】T{} Train Race target={} 候选 {} → #{} {} 均值={:.0} 耗时={}ms{}",
@@ -1142,7 +1221,7 @@ impl MatsuriSearchTrainer {
                 actions[chosen],
                 mean,
                 started.elapsed().as_millis(),
-                darc_suffix
+                diag_suffix
             ),
         }
         Ok(chosen)
@@ -1151,34 +1230,64 @@ impl MatsuriSearchTrainer {
     /// 全 120 教诲两阶段引擎 Race 阶段 1：以 `search_n = 16` 均匀粗筛全部候选，
     /// 保留加权均值 Top-24 并强制保送 `hand_index`，供阶段 2 引擎 Race 精筛。
     pub(crate) fn coarse_filter_advice_full(
+        &self,
         coarse: &FlatSearch<MatsuriGame>,
         game: &MatsuriGame,
         actions: &[Action],
         hand_index: usize,
         rng: &mut StdRng,
-    ) -> Result<(Vec<Action>, Vec<usize>)> {
-        let out = coarse.search_with(game, actions, rng, |g, a, seed| {
-            coarse.simulate_common(g, a, seed)
-        })?;
-        let mut alive: Vec<usize> = (0..actions.len())
-            .filter(|&idx| out.action_results[idx].count() > 0)
-            .collect();
-        if alive.is_empty() {
-            bail!("全 120 粗筛阶段所有候选 rollout 均失败，搜索结果不可用");
+    ) -> Result<AdviceCoarseFilter> {
+        let sau_enabled = self.scope.sau.is_enabled();
+        let mut alive: Vec<usize>;
+        let shadow: Option<Vec<usize>>;
+        let hand_ok: bool;
+        if sau_enabled {
+            let out = coarse.search_with_terminal(game, actions, rng, |g, a, seed| {
+                let out = coarse.simulate_common_extract(g, a, seed, seed, MatsuriTerminal::of)?;
+                Ok(self.with_sau_score(out))
+            })?;
+            alive = (0..actions.len())
+                .filter(|&idx| out.action_results[idx].count() > 0)
+                .collect();
+            if alive.is_empty() {
+                bail!("全 120 粗筛阶段所有候选 rollout 均失败，搜索结果不可用");
+            }
+            sort_alive_by_score(&out, &mut alive);
+            shadow = Some(
+                alive
+                    .iter()
+                    .take(ADVICE_RACE_COARSE_SHADOW)
+                    .copied()
+                    .collect(),
+            );
+            hand_ok = out
+                .action_results
+                .get(hand_index)
+                .is_some_and(|result| result.count() > 0);
+        } else {
+            let out = coarse.search_with(game, actions, rng, |g, a, seed| {
+                coarse.simulate_common(g, a, seed)
+            })?;
+            alive = (0..actions.len())
+                .filter(|&idx| out.action_results[idx].count() > 0)
+                .collect();
+            if alive.is_empty() {
+                bail!("全 120 粗筛阶段所有候选 rollout 均失败，搜索结果不可用");
+            }
+            sort_alive_by_score(&out, &mut alive);
+            shadow = None;
+            hand_ok = out
+                .action_results
+                .get(hand_index)
+                .is_some_and(|result| result.count() > 0);
         }
-        alive.sort_by(|&a, &b| {
-            out.action_results[b]
-                .weighted_mean(out.radical_factor)
-                .total_cmp(&out.action_results[a].weighted_mean(out.radical_factor))
-                .then_with(|| a.cmp(&b))
-        });
         alive.truncate(ADVICE_RACE_COARSE_KEEP);
-        if out.action_results[hand_index].count() > 0 && !alive.contains(&hand_index) {
+        if hand_ok && !alive.contains(&hand_index) {
             alive.push(hand_index);
         }
         alive.sort_unstable();
         let subset = alive.iter().map(|&idx| actions[idx].clone()).collect();
-        Ok((subset, alive))
+        Ok((subset, alive, shadow))
     }
 
     /// 教诲分配搜索：`Race` 且启用 `advice_full_race` 时两阶段调引擎（`n=16` 全扫 → Top-24 → 引擎 Race）；
@@ -1193,7 +1302,7 @@ impl MatsuriSearchTrainer {
             return self.search_advice_two_stage(&self.coarse_advice, game, actions, rng);
         }
         let started = Instant::now();
-        let ((subset, map, hand_index), (out, darc_decision)) = if self.scope.scheme
+        let ((subset, map, hand_index, shadow), (out, darc_decision)) = if self.scope.scheme
             == SearchSchemeKind::Race
             && self.scope.advice_full_race
             && actions.len() > ADVICE_COARSE_TOPK
@@ -1208,8 +1317,8 @@ impl MatsuriSearchTrainer {
                 let base_seed = rng.next_u64();
                 let mut coarse_rng = StdRng::seed_from_u64(base_seed ^ 0x517C_C1B7_2722_0A95);
                 let mut fine_rng = StdRng::seed_from_u64(base_seed ^ 0x94D0_49BB_1331_11EB);
-                let (subset, map) =
-                    Self::coarse_filter_advice_full(coarse, game, actions, hand, &mut coarse_rng)?;
+                let (subset, map, shadow) =
+                    self.coarse_filter_advice_full(coarse, game, actions, hand, &mut coarse_rng)?;
                 if subset.len() < 2 {
                     self.set_external_luck(None);
                     return self.fallback.select_action(game, actions, rng);
@@ -1222,7 +1331,7 @@ impl MatsuriSearchTrainer {
                     hand,
                     &mut fine_rng,
                 )?;
-                ((subset, map, hand), res)
+                ((subset, map, hand, shadow), res)
             } else {
                 let subset = actions.to_vec();
                 let map: Vec<usize> = (0..actions.len()).collect();
@@ -1238,7 +1347,7 @@ impl MatsuriSearchTrainer {
                     hand,
                     rng,
                 )?;
-                ((subset, map, hand), res)
+                ((subset, map, hand, None), res)
             }
         } else {
             let topk = match self.scope.scheme {
@@ -1252,7 +1361,7 @@ impl MatsuriSearchTrainer {
             }
             let res =
                 self.run_action_search(game, DecisionSurface::Auxiliary, &subset, &map, hand, rng)?;
-            ((subset, map, hand), res)
+            ((subset, map, hand, None), res)
         };
         let picked = darc_decision.picked;
         let chosen = map[picked];
@@ -1266,6 +1375,24 @@ impl MatsuriSearchTrainer {
         );
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
         let darc_suffix = darc_diag_suffix(darc_decision.trace);
+        if let Some(shadow) = &shadow {
+            diag!(
+                "【搜索】T{} 教诲粗筛 SAU Top48 影子集合={:?}，最终中选 {} 命中={}",
+                game.turn(),
+                shadow,
+                chosen,
+                shadow.contains(&chosen)
+            );
+        }
+        let diag_suffix = format!(
+            "{}{}{}",
+            darc_suffix,
+            self.sau_diag_suffix(&out, picked),
+            shadow.map_or_else(String::new, |shadow| format!(
+                " 影子Top48命中={}",
+                shadow.contains(&chosen)
+            ))
+        );
         self.finish_search(
             game,
             &out,
@@ -1290,7 +1417,7 @@ impl MatsuriSearchTrainer {
                 chosen,
                 mean,
                 started.elapsed().as_millis(),
-                darc_suffix
+                diag_suffix
             ),
             SearchSchemeKind::Sh => diag!(
                 "【搜索】T{} 教诲 SH target={} 候选 {}→{} → 方案{} 均值={:.0} 耗时={}ms{}",
@@ -1301,7 +1428,7 @@ impl MatsuriSearchTrainer {
                 chosen,
                 mean,
                 started.elapsed().as_millis(),
-                darc_suffix
+                diag_suffix
             ),
             SearchSchemeKind::Race => diag!(
                 "【搜索】T{} 教诲 Race target={} 候选 {}→{} → 方案{} 均值={:.0} 耗时={}ms{}",
@@ -1312,7 +1439,7 @@ impl MatsuriSearchTrainer {
                 chosen,
                 mean,
                 started.elapsed().as_millis(),
-                darc_suffix
+                diag_suffix
             ),
         }
         Ok(chosen)
@@ -1350,7 +1477,11 @@ impl MatsuriSearchTrainer {
             unbiased,
         );
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
-        let darc_suffix = darc_diag_suffix(darc_decision.trace);
+        let diag_suffix = format!(
+            "{}{}",
+            darc_diag_suffix(darc_decision.trace),
+            self.sau_diag_suffix(&out, picked)
+        );
         self.finish_search(
             game,
             &out,
@@ -1373,7 +1504,7 @@ impl MatsuriSearchTrainer {
             actions[chosen].decision_label(),
             mean,
             started.elapsed().as_millis(),
-            darc_suffix
+            diag_suffix
         );
         Ok(chosen)
     }
@@ -1606,7 +1737,10 @@ impl MatsuriSearchTrainer {
             game,
             choices.len(),
             rng,
-            |g, index, seed| self.run_event_rollout(g, event, index, seed),
+            |g, index, seed| {
+                let out = self.run_event_rollout(g, event, index, seed)?;
+                Ok(self.with_sau_score(out))
+            },
         )?;
         let picked = out.best_action_idx;
         let unbiased = self.eval_event_unbiased(game, event, picked, rng)?;
@@ -1630,10 +1764,14 @@ impl MatsuriSearchTrainer {
             );
         }
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
-        let display_baseline = out.ordered_rollouts.as_ref().and_then(|ordered| {
-            let chosen_scores = ordered.per_candidate.get(picked)?;
-            self.compute_event_noop_baseline(game, ordered.root_seed, chosen_scores, mean)
-        });
+        let display_baseline = if self.scope.sau.is_enabled() {
+            None
+        } else {
+            out.ordered_rollouts.as_ref().and_then(|ordered| {
+                let chosen_scores = ordered.per_candidate.get(picked)?;
+                self.compute_event_noop_baseline(game, ordered.root_seed, chosen_scores, mean)
+            })
+        };
         self.finish_search(
             game,
             &out,
@@ -1648,9 +1786,10 @@ impl MatsuriSearchTrainer {
                 extra_candidate: None,
             },
         );
+        let diag_suffix = self.sau_diag_suffix(&out, picked);
         match self.scope.scheme {
             SearchSchemeKind::Ucb => diag!(
-                "【搜索】T{} 事件#{} {} 选项{} × {} → 第{}项 均值={:.0} 耗时={}ms",
+                "【搜索】T{} 事件#{} {} 选项{} × {} → 第{}项 均值={:.0} 耗时={}ms{}",
                 game.turn(),
                 event.id,
                 event.name,
@@ -1658,10 +1797,11 @@ impl MatsuriSearchTrainer {
                 self.search.config().search_n,
                 picked,
                 mean,
-                started.elapsed().as_millis()
+                started.elapsed().as_millis(),
+                diag_suffix
             ),
             SearchSchemeKind::Sh => diag!(
-                "【搜索】T{} 事件#{} {} SH target={} 选项{} → 第{}项 均值={:.0} 耗时={}ms",
+                "【搜索】T{} 事件#{} {} SH target={} 选项{} → 第{}项 均值={:.0} 耗时={}ms{}",
                 game.turn(),
                 event.id,
                 event.name,
@@ -1669,10 +1809,11 @@ impl MatsuriSearchTrainer {
                 choices.len(),
                 picked,
                 mean,
-                started.elapsed().as_millis()
+                started.elapsed().as_millis(),
+                diag_suffix
             ),
             SearchSchemeKind::Race => diag!(
-                "【搜索】T{} 事件#{} {} Race target={} 选项{} → 第{}项 均值={:.0} 耗时={}ms",
+                "【搜索】T{} 事件#{} {} Race target={} 选项{} → 第{}项 均值={:.0} 耗时={}ms{}",
                 game.turn(),
                 event.id,
                 event.name,
@@ -1680,11 +1821,22 @@ impl MatsuriSearchTrainer {
                 choices.len(),
                 picked,
                 mean,
-                started.elapsed().as_millis()
+                started.elapsed().as_millis(),
+                diag_suffix
             ),
         }
         Ok(picked)
     }
+}
+
+/// 按搜索分（SAU 下即效用值）降序排列存活候选；同分按原下标升序
+fn sort_alive_by_score<S>(out: &SearchOutput<Action, S>, alive: &mut [usize]) {
+    alive.sort_by(|&a, &b| {
+        out.action_results[b]
+            .weighted_mean(out.radical_factor)
+            .total_cmp(&out.action_results[a].weighted_mean(out.radical_factor))
+            .then_with(|| a.cmp(&b))
+    });
 }
 
 impl Trainer<MatsuriGame> for MatsuriSearchTrainer {

@@ -57,6 +57,8 @@ const RACE_INIT_N: usize = 64;
 const ADVICE_RACE_COARSE_N: usize = 16;
 /// 全 120 教诲两阶段引擎 Race 粗筛后保留进入正式 Race 的候选上限
 const ADVICE_RACE_COARSE_KEEP: usize = 24;
+/// SAU 教诲粗筛审计用影子 Top-48（对照正式 Race 中选是否落在其中）
+const ADVICE_RACE_COARSE_SHADOW: usize = 48;
 
 umasim::define_terminal_record!(
     /// 一次 rollout 的终局五维 / PT / 官方评分（只做观测展示，不参与搜索排序）
@@ -166,6 +168,40 @@ pub struct SearchSummary {
     pub darc: Option<DarcTrace>,
     /// 展示层专用分差基线（事件搜索时为无事件 no-op CRN 推算基准；其余决策面为 `None`，回落 `baseline`）
     pub display_baseline: Option<f64>,
+    /// 候选分与基线是否处于 SAU 效用尺度（`true` = `candidates[].score` / `baseline` 为 `U_τ`，
+    /// 面板与记录须改用 `official_score` / `expected_score`）
+    pub score_is_utility: bool,
+}
+
+impl SearchSummary {
+    /// 候选的展示/记录分：SAU 效用尺度下返回官方评分均值，其余返回搜索分
+    #[must_use]
+    pub fn display_score(&self, candidate: &SearchCandidate) -> f64 {
+        if self.score_is_utility {
+            candidate.official_score
+        } else {
+            candidate.score
+        }
+    }
+
+    /// 展示/记录用基线：SAU 下为按样本数加权的官方评分均值（无样本时回落 `expected_score`），
+    /// 其余沿用 `display_baseline` / `baseline`
+    #[must_use]
+    pub fn display_score_baseline(&self) -> f64 {
+        if !self.score_is_utility {
+            return self.display_baseline.unwrap_or(self.baseline);
+        }
+        let total_n: u64 = self.candidates.iter().map(|c| u64::from(c.n)).sum();
+        if total_n == 0 {
+            return self.expected_score;
+        }
+        let weighted: f64 = self
+            .candidates
+            .iter()
+            .map(|c| c.official_score * f64::from(c.n))
+            .sum();
+        weighted / total_n as f64
+    }
 }
 
 /// 一次搜索的 rollout 健康度（在线告警 / eval 样本可信度）
@@ -239,6 +275,7 @@ pub struct MatsuriSearchTrainer {
 mod darc;
 mod game;
 mod luck;
+pub mod sau;
 mod trainer;
 
 #[cfg(test)]

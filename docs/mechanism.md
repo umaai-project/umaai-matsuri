@@ -210,6 +210,7 @@
 - 支持三种搜索分配方案（`[search].scheme`）：**`race`（默认，自适应 CRN 配对 Racing + D-ARC 存活集与右尾保护）**、`ucb`（引擎原生 UCB）与 `sh`（引擎级 CRN 配对 SH / `PairedQuantileSh`）；以手写 `MatsuriTrainer` 作 fallback 与 rollout 基策（rollout 内禁用搜索防递归）；`[search].search_n` 为单候选 rollout 上限（`0` 退回手写档），`train` / `advice` / `event` 独立开关。
 - **作用面**：`train` 全候选搜索；`advice` 先按 `801` 去重，`race` 默认启用 `[search].advice_full_race = true`（对 120 候选做 `n=16` 粗筛→Top-24 样本复用再入配对淘汰，关闭时与 `sh` 同走价值矩阵剪枝 Top-32；`ucb` 保留 32→8..10 两段兼容路径）；离线开启 `[search].dynamic_fusion = true`（默认关闭）时对 `T23(20) / T47(6)` 融合方案执行对称 rollout 搜索；`event` 应用当前选项并沿 `event_queue` / `event_cursor` 续跑至终局（后续事件由手写基策选择）。
 - **口径与预算**：`MatsuriGame::search_score(pt_favor_rate)` 为搜索目标；中选下标按 `weighted_mean(radical_factor)` 计算；`fork_for_rollout(seed)` 按 `(seed, turn)` 独立派生规则流，每次搜索恰好消耗决策流 1 次 `next_u64`；当前无截断 leaf hook，生产 `max_depth = 0`。
+- **SAU 终端效用**（`[search.sau]`，默认关闭）：`enabled = true` 要求 `scheme = "race"` 且 `[search.darc] enabled = false`，且 `pt_favor_rate <= 1.0`；构造搜索时仍强制 `pt_favor_rate = 1.0`、`radical_factor_max = 0.0`。所有搜索面（Train / Advice / Fusion / Event，含教诲 120 候选粗筛与阶段 2）的 rollout `score` 都覆写为 `U_τ(official_score)`，官方终局分只取 `MatsuriTerminal.official_score`。`SearchSummary.score_is_utility` 标记候选分与 `baseline` 为效用尺度；CLI 与记录层经 `display_score` / `display_score_baseline` 回落到 `official_score` / 加权官方均分，`expected_score` 与 `baseline_stdev` 在 SAU 下本身就是官方口径。
 
 ### 6.3 呈现与零漂移运气 / P90 早期重开口径
 

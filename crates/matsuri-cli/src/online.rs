@@ -379,8 +379,9 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
         else {
             return Ok(());
         };
-        let display_base = summary.display_baseline.unwrap_or(summary.baseline);
-        let top_delta = chosen.score - display_base;
+        let display_base = summary.display_score_baseline();
+        let chosen_display = summary.display_score(chosen);
+        let top_delta = chosen_display - display_base;
         writeln!(
             stdout,
             "[回合 {} {}]{}",
@@ -406,11 +407,17 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
             if rank > DECISION_TOP_N || !seen.insert(candidate.description.clone()) {
                 continue;
             }
-            let diff = candidate.score - display_base;
+            let candidate_display = summary.display_score(candidate);
+            let diff = candidate_display - display_base;
+            let resolution = if summary.score_is_utility {
+                resolution_official(chosen, candidate)
+            } else {
+                resolution(chosen, candidate)
+            };
             let code = candidate_color(
-                chosen.score,
-                candidate.score,
-                resolution(chosen, candidate),
+                chosen_display,
+                candidate_display,
+                resolution,
                 candidate.eliminated,
             );
             let line = format!(
@@ -582,6 +589,19 @@ fn resolution(chosen: &SearchCandidate, other: &SearchCandidate) -> f64 {
             0.0
         } else {
             candidate.stdev / f64::from(candidate.n).sqrt()
+        }
+    };
+    1.96 * se(chosen).hypot(se(other))
+}
+
+/// SAU 效用尺度下的展示分辨率：配对差与 `stdev` 都是效用尺度，
+/// 改用官方评分标准差按独立标准误合成
+fn resolution_official(chosen: &SearchCandidate, other: &SearchCandidate) -> f64 {
+    let se = |candidate: &SearchCandidate| {
+        if candidate.n <= 1 {
+            0.0
+        } else {
+            candidate.official_stdev / f64::from(candidate.n).sqrt()
         }
     };
     1.96 * se(chosen).hypot(se(other))
@@ -868,6 +888,7 @@ mod tests {
                     expected_rank: "LG9".to_string(),
                     display_baseline,
                     darc: None,
+                    score_is_utility: false,
                 };
                 OnlineTurnOutput {
                     turn: 15,
@@ -914,6 +935,79 @@ mod tests {
         let text = String::from_utf8(out).expect("utf8");
         assert!(text.contains("首选：选项1 +100"), "回落基线首选: {text}");
         assert!(text.contains("#2: 选项2 -100"), "回落基线次选: {text}");
+    }
+
+    #[test]
+    fn render_decision_uses_official_scores_in_sau_mode() {
+        use matsuri_core::SearchSummary;
+
+        let mk_cand = |index: usize, desc: &str, utility: f64, official: f64| SearchCandidate {
+            index,
+            description: desc.to_string(),
+            score: utility,
+            stdev: 0.5,
+            n: 128,
+            five: [0.0; 5],
+            pt: 0.0,
+            official_score: official,
+            official_stdev: 1000.0,
+            career_failed_rate: 0.0,
+            paired_se: Some(0.02),
+            eliminated: false,
+        };
+        let game = matsuri_core::testing::sample_game();
+        let view = game.view();
+        let record = umaai::DecisionRecord {
+            kind: "event".to_string(),
+            action_index: 0,
+            action_desc: "选项1".to_string(),
+            candidates: Vec::new(),
+            extra: None,
+        };
+        let summary = SearchSummary {
+            candidates: vec![
+                mk_cand(0, "选项1", 120.0, 80_200.0),
+                mk_cand(1, "选项2", 110.0, 80_100.0),
+            ],
+            chosen: 0,
+            hand_index: 0,
+            chosen_unbiased_official_score: None,
+            baseline: 115.0,
+            baseline_stdev: 1000.0,
+            expected_score: 80_150.0,
+            expected_rank: "LG9".to_string(),
+            display_baseline: None,
+            darc: None,
+            score_is_utility: true,
+        };
+        let output = OnlineTurnOutput {
+            turn: 15,
+            epoch: 1,
+            scenario: "matsuri".to_string(),
+            frame_digest: 1,
+            story_id: None,
+            story_options: Vec::new(),
+            kind: TurnKind::Decision,
+            record: Some(record),
+            skip_reason: None,
+            notes: Vec::new(),
+            view,
+            search_backed: true,
+            verify: None,
+            game,
+            actions: Vec::new(),
+            candidate_scores: Vec::new(),
+            summary: Some(summary),
+            luck_p90: None,
+        };
+        let mut out = Vec::new();
+        render_decision(&mut out, &output, false).expect("render sau");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(
+            text.contains("首选：选项1 +50"),
+            "SAU 首选按官方分差: {text}"
+        );
+        assert!(text.contains("#2: 选项2 -50"), "SAU 次选按官方分差: {text}");
     }
 
     #[test]
