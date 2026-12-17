@@ -1,6 +1,6 @@
 # 会话交接
 
-> 更新：2026-12-16。只留接续入口、未完成项与坑；剧本功能待办见 [todo.md](todo.md)，deslop 架构债口径见 [ADR-0011](adr/已采纳/0011-已采纳-模块环与字段泄漏收敛方案.md)。
+> 更新：2026-12-17。只留接续入口、未完成项与坑；剧本功能待办见 [todo.md](todo.md)，deslop 架构债口径见 [ADR-0011](adr/已采纳/0011-已采纳-模块环与字段泄漏收敛方案.md)。
 
 ## 当前状态
 
@@ -18,19 +18,20 @@
 
 以 [todo.md](todo.md) 为准：PR#7 饱和标定、真机灵感效率、T65 迁移、report 主图 T(n)、运气常驻写入、搜索失败重试、发布同步。
 
-### U4｜RACE+SAU 阶段 A 正式主对照完成，独立种子复核待跑
+### U4｜RACE+SAU 阶段 A：N=1024 对照未过判据；调参 20 局试点趋势未改善
 
-2026-12-16：阶段 A 已落地，默认层 `[search.sau] enabled = false`、`[p90] mode = "conservative"`。代码入口：`crates/matsuri-core/src/search/sau.rs`（平滑 U 与单测）、`search/trainer.rs`（`with_sau_score` / `sau_diag_suffix` / 教诲粗筛 `coarse_filter_advice_full` 阴影 Top-48）、`config.rs`（`SauConfig` 与校验）、`matsuri-cli/src/online.rs`（官方分展示口径）。方案与结果见 [race_sau.md](race_sau.md)（§6.3 冒烟、§6.4 正式对照），决策见 [ADR-0012](adr/已采纳/0012-已采纳-RACE+SAU最终搜索范式.md)。完整发现与调参建议见 [阶段 A 正式对照报告](../benchmark/_local/race_sau_formal/RACE+SAU阶段A正式对照与调参建议.md)。
+2026-12-17：N=1024 的 5 卡组 × 500 局基线（§6.5）与同种子 SAU 臂对照（§6.6）均已完成。基线 τ 见 `benchmark/_local/race_sau_n1024/tau.json`，对照结果在 `analysis_sau_vs_baseline_n1024.json`，报告见 [N=1024 同种子对照报告](../benchmark/_local/race_sau_n1024/RACE+SAU_N1024同种子对照报告.md)。主指标过线 250→261（10.00%→10.44%，+0.44pp，95% CI −0.91~+1.79pp，跨零）；单档仅 stamina_shadow +4.80pp [+1.54, +8.06] 显著，两盲测档方向相反（stamina_shadow 正、wisdom_shadow −1.00pp）；2500 对局配对均值 +61.3（95% CI +3.9~+118.7），单档 CI 全跨零；决策 rollout 等权 +7.4%，SAU 臂墙钟 4938→4084 ms/局；两臂各 2500 局均 77 回合、零重开。按 §6.2 主指标与盲测两条判据均未过，不进入 `B` / `T_sm` / `eps` 扫描；默认层保持 `[search.sau] enabled=false`、`[p90] mode="conservative"`。8192 正式主对照（历史：5 卡组 × 100 局，过线 50→68，+3.6pp，95% CI +0.4~+6.8pp，仅 wisdom_build 显著）的独立种子复核仍未做；若继续 SAU，先由用户拍板是否回 8192 做独立种子复核或调整设计。产物脚本在仓外工作区 `temp/run_race_sau_n1024_sau.ps1`、`temp/race_sau_stage_a.py`；8192 口径见 `race_sau.md` §6.3–§6.4 与 [阶段 A 正式对照报告](../benchmark/_local/race_sau_formal/RACE+SAU阶段A正式对照与调参建议.md)。
 
-正式主对照：5 卡组 × 100 局，`N = 8192`、`B = 200`、`c_q = 0`、`T_sm = 250`，同种子 CRN，τ 用 100 局基线重标。500 对局过线 50→68（10.0%→13.6%），配对差 +3.6pp（se 1.6pp，95% CI +0.4~+6.8pp）；单卡组仅 wisdom_build 显著（+9.0pp），stamina_build −1.0pp，default +1.0pp，stamina_shadow +6.0pp、wisdom_shadow +3.0pp（CI 均跨零）；均值 5 档全升（配对均值合计 +127.3，[+6.9,+247.7]）；rollout +7.5%~+14.2%，墙钟 +7.4%~+15.7%，500 局无重开。结论：聚合主指标 CI 不跨零、两个影子档同向，但幅度小、单卡组不稳；独立种子复核与参数扫描未做，默认层不切换。数据归档 `benchmark/_local/race_sau_formal/`（`analysis_formal.json`、`tau.json`）。
+2026-12-17 17:45–17:49 按用户要求（“调高参数后 先跑20局看一下趋势”）做了 `B=400`、`T_sm=150`、`eps=0.05`、`c_q=0` 的三非盲测档 × 20 局试点（种子 30000100..30000119，同种子 baseline/旧 SAU 对照）：合计 60 局过线 baseline 6、旧 SAU 8、新 SAU 5；新 SAU 均值 86183.0 对 baseline 86287.9（配对差 −104.9，描述性 95% CI −412.2~+209.8），P90 88100.0 对 88024.9、旧 SAU 88528.6，P95/P99 低于旧 SAU；样本过小不能判定，但趋势未改善，不支持把该点扩到 300–500 局。报告见 [调参试点报告](../benchmark/_local/race_sau_n1024/tune_b400_t150_eps005/README.md)，配置与原始输出同目录，复现脚本 `temp/run_race_sau_tune20.ps1`、`temp/sau_tune20_analyze.py`。
 
-下一步：先用新分配的独立种子块复核当前参数（需在 benchmark/README 登记，不能复用 `30000000..30000099`）；再扫描 `B` / `T_sm` / `eps`（非盲测档粗扫、盲测档 100 局确认）；满足 race_sau §6.2 判据后再拍板默认层开关。原始调研报告已存 [docs/reports/](reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx)。
+下一步：由用户拍板换温和参数再试点、回 8192 做独立种子复核或收尾；默认层保持 `[search.sau] enabled=false`、`[p90] mode="conservative"`。
 
 ## 坑
 
 `danger-full-access` 会话里可直接跑；`workspace-write` 下才需要提权。stdout/stderr 重定向到 `temp/` 再解析。
 - **Cargo 与 deslop 共用 `target/` 锁**：同一 target 上顺序执行，不并发。
 - **沙箱拒绝 PowerShell 捕获子进程输出**：改用文件重定向（`1> file 2> file`），不要 `| Out-String`。
+- **bench.exe 经 pwsh 管道/重定向会报 dotnet 命名管道拒绝**：直接 `& bench.exe ... *> file` 报 `Access to the path '\\.\pipe\LOCAL\dotnet_*' is denied` 且输出为空；改用 `Start-Process -FilePath ... -ArgumentList @(...) -RedirectStandardOutput out -RedirectStandardError err -NoNewWindow -Wait`，样例见 `temp/run_race_sau_n1024_baseline.ps1`。
 - **ACL 拒绝写 `target/test-tmp`**：仅在该环境下跳过 `test_overlay_file_convention`、`test_manifest_version_gate`，正常环境照跑。
 - **cargo test 子进程写系统 TEMP 报 os error 5**（如 `matsuri-cli` 的 `ai_trace` 写入用例）：跑全量测试时把 `TEMP`/`TMP` 指到工作区 `temp` 即可通过，非代码问题。
 
