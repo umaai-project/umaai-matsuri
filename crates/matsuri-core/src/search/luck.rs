@@ -41,6 +41,15 @@ impl OfflineLuckState {
         cloned
     }
 
+    /// 只读查询当前局的实时运气 Z 值（若已切入新局则视作未观测返回 `None`，不修改状态）
+    pub(crate) fn current_z_luck(&self, turn: i32) -> Option<f64> {
+        if turn == 0 || self.last_turn.is_some_and(|prev| turn < prev) {
+            None
+        } else {
+            self.tracker.z_luck()
+        }
+    }
+
     pub(crate) fn commit_selfplay(&mut self, decision: DecisionInput, actual: ActualChoiceInput) {
         if decision.turn == 0 || self.last_turn.is_some_and(|prev| decision.turn < prev) {
             self.tracker.reset();

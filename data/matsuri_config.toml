@@ -91,6 +91,23 @@ upside_c = 0.0
 eps = 0.05
 smooth_temperature = 250.0
 
+# APEX 指数效用排序（默认关闭；开启需 scheme = "race" 且关闭 D-ARC 与 SAU）
+# U(S) = exp(clamp((S - ref_score) / temperature, -50, 50))，S 保留当前 pt_favor_rate 口径
+# ref_score 省略时按 pt_favor_rate 自动推导（85000 + (pt_favor_rate - 1) * 26000）
+[search.apex]
+enabled = false
+temperature = 3000.0
+# ref_score = 109230.0
+
+# 120 候选教诲两阶段粗筛增强（默认关闭；开启需 advice_full_race = true）
+# 先按手写打分预剪至 prefilter_topk，再以 coarse_n 次 CRN rollout 按 UCB / IF-UCB 筛出 keep_topk
+[search.advice_coarse]
+enabled = false
+prefilter_topk = 48
+coarse_n = 40
+keep_topk = 24
+ucb_z = 1.0
+
 # 零漂移运气追踪与 P90 早期重开策略（置于本文件以保留引擎 ai_config.toml 的严格未知键校验）
 [p90]
 enabled = true

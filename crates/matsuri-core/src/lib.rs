@@ -23,7 +23,7 @@ pub mod testing;
 pub mod trainer;
 mod value;
 
-pub use config::{MatsuriConfig, Qie, SauConfig, SearchSchemeKind};
+pub use config::{AdviceCoarseConfig, ApexConfig, MatsuriConfig, Qie, SauConfig, SearchSchemeKind};
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};
 pub use game::{

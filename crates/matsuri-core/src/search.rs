@@ -168,13 +168,13 @@ pub struct SearchSummary {
     pub darc: Option<DarcTrace>,
     /// 展示层专用分差基线（事件搜索时为无事件 no-op CRN 推算基准；其余决策面为 `None`，回落 `baseline`）
     pub display_baseline: Option<f64>,
-    /// 候选分与基线是否处于 SAU 效用尺度（`true` = `candidates[].score` / `baseline` 为 `U_τ`，
-    /// 面板与记录须改用 `official_score` / `expected_score`）
+    /// 候选分与基线是否处于终局效用尺度（SAU / APEX：`true` 时 `candidates[].score` / `baseline`
+    /// 为效用值，面板与记录须改用 `official_score` / `expected_score`）
     pub score_is_utility: bool,
 }
 
 impl SearchSummary {
-    /// 候选的展示/记录分：SAU 效用尺度下返回官方评分均值，其余返回搜索分
+    /// 候选的展示/记录分：SAU / APEX 效用尺度下返回官方评分均值，其余返回搜索分
     #[must_use]
     pub fn display_score(&self, candidate: &SearchCandidate) -> f64 {
         if self.score_is_utility {
@@ -184,7 +184,7 @@ impl SearchSummary {
         }
     }
 
-    /// 展示/记录用基线：SAU 下为按样本数加权的官方评分均值（无样本时回落 `expected_score`），
+    /// 展示/记录用基线：SAU / APEX 下为按样本数加权的官方评分均值（无样本时回落 `expected_score`），
     /// 其余沿用 `display_baseline` / `baseline`
     #[must_use]
     pub fn display_score_baseline(&self) -> f64 {
@@ -258,6 +258,8 @@ pub struct MatsuriSearchTrainer {
     scope: SearchScopeConfig,
     /// 搜索排序的 PT 偏好（与手写剪枝同口径）
     pt_favor_rate: f64,
+    /// APEX 指数效用平稳化参考分（由生效 `pt_favor_rate` 在构造期确定）
+    apex_ref_score: f64,
     /// 最近一次搜索摘要（在线档取候选分；`None` = 本次走了手写 fallback）
     last: Mutex<Option<SearchSummary>>,
     /// 引擎探针输出（每次搜索 push 一条；取最后一条算 rollout 健康度）
@@ -272,6 +274,60 @@ pub struct MatsuriSearchTrainer {
     external_luck: Mutex<Option<ExternalLuck>>,
 }
 
+impl MatsuriSearchTrainer {
+    /// 只读克隆外部运气上下文（供两段教诲 Stage 1 粗筛试算，不提前消费）
+    pub(crate) fn peek_external_luck(&self) -> Option<ExternalLuck> {
+        self.external_luck
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 只读读取当前局面的实时 `z_luck`（不消费外部上下文、不修改内部追踪器）
+    pub(crate) fn peek_current_z_luck(&self, turn: i32) -> Option<f64> {
+        match self.peek_external_luck() {
+            Some(ExternalLuck::Resolved { z_luck, .. }) => z_luck,
+            Some(ExternalLuck::Preview(tracker)) => tracker.z_luck(),
+            None => self
+                .offline_luck
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .current_z_luck(turn),
+        }
+    }
+
+    /// 构造当前局面的 D-ARC 安全门控
+    pub(crate) fn build_gate(&self, game: &MatsuriGame) -> RiskGate {
+        RiskGate {
+            early_turn: game.turn() < self.scope.darc.min_turn,
+            obligation_pending: game.is_obligation_pending(DARC_OBLIGATION_SLACK),
+            scenario_blocked: game.is_checkpoint_tight(DARC_GATE_HORIZON),
+            ill: !game.uma().flags.ill.is_empty(),
+        }
+    }
+
+    /// 是否处于终局效用排序模式（SAU 或 APEX）
+    #[must_use]
+    pub(crate) fn is_utility_mode(&self) -> bool {
+        self.scope.sau.is_enabled() || self.scope.apex.is_enabled()
+    }
+
+    /// SAU / APEX 启用时把 rollout 的搜索分覆写为终局效用值；关闭时原样返回
+    pub(crate) fn with_utility_score(
+        &self,
+        mut out: RolloutOutcome<MatsuriTerminal>,
+    ) -> RolloutOutcome<MatsuriTerminal> {
+        if self.scope.sau.is_enabled() {
+            out.score = self.scope.sau.utility(out.terminal.official_score);
+        } else if self.scope.apex.is_enabled() {
+            out.score = self.scope.apex.utility(out.score, self.apex_ref_score);
+        }
+        out
+    }
+}
+
+mod advice;
+mod apex;
 mod darc;
 mod game;
 mod luck;

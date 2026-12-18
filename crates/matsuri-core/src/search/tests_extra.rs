@@ -697,7 +697,7 @@ fn race_darc_protects_right_tail_and_picks_from_survivors() {
                         let tail = if bucket < 2 { 1200.0 } else { -400.0 };
                         85_000.0 + common + tail
                     }
-                    // 候选 2：均值与右尾均显著劣势，应首轮 64 局即淘汰
+                    // 候选 2：均值与右尾均显著劣势，受 α·n >= 16 尾样本护栏影响于 n=128 淘汰
                     _ => 82_000.0 + common,
                 };
                 Ok(RolloutOutcome {
@@ -711,8 +711,8 @@ fn race_darc_protects_right_tail_and_picks_from_survivors() {
 
     assert_eq!(
         out.action_results[2].count(),
-        RACE_INIT_N as u32,
-        "劣势候选 2 应在首轮 64 局即被淘汰"
+        128,
+        "α=0.15 时首轮 64 局尾样本 9.6 < 16 跳过淘汰，劣势候选 2 应在 n=128 淘汰"
     );
     assert_eq!(
         out.action_results[0].count(),
@@ -722,7 +722,7 @@ fn race_darc_protects_right_tail_and_picks_from_survivors() {
     assert_eq!(
         out.action_results[1].count(),
         256,
-        "高右尾候选 1 应受 D-ARC 保护不被均值淘汰，与候选 0 同 n 存活至终局"
+        "高右尾候选 1 应受 IF-Paired J-Race 保护不被均值淘汰，与候选 0 同 n 存活至终局"
     );
     assert_eq!(
         decision.picked, 1,
@@ -738,8 +738,8 @@ fn race_darc_protects_right_tail_and_picks_from_survivors() {
         .expect("probe lock")
         .pop()
         .expect("race probe");
-    assert_eq!(probe.sh_rounds, vec![vec![0, 1]; 3]);
-    assert_eq!(probe.planned, vec![256, 256, RACE_INIT_N]);
+    assert_eq!(probe.sh_rounds, vec![vec![0, 1, 2], vec![0, 1], vec![0, 1]]);
+    assert_eq!(probe.planned, vec![256, 256, 128]);
     assert_eq!(probe.succeeded, probe.planned);
     assert_eq!(probe.failed, vec![0; 3]);
     assert_eq!(probe.best_action_idx, 1);
@@ -1346,4 +1346,331 @@ fn sau_event_uses_utility_and_clears_display_baseline() {
     );
     let expected_sd = pooled_official_stdev(&summary.candidates);
     assert!((summary.baseline_stdev - expected_sd).abs() < 1e-9);
+}
+
+/// `[search.apex]` 与 `[search.advice_coarse]` TOML 解析、校验与互斥约束
+#[test]
+fn search_apex_and_advice_coarse_config_validation() {
+    let base = std::fs::read_to_string(
+        crate::testing::data_dir().join(crate::config::MATSURI_CONFIG_FILE),
+    )
+    .expect("仓内配置应存在");
+    let cfg = MatsuriConfig::parse(&base, None).expect("默认配置应可解析");
+    assert!(!cfg.search.apex.enabled);
+    assert_eq!(cfg.search.apex, crate::ApexConfig::default());
+    assert!(!cfg.search.advice_coarse.enabled);
+    assert_eq!(
+        cfg.search.advice_coarse,
+        crate::AdviceCoarseConfig::default()
+    );
+
+    // 合法 APEX 覆盖：允许不限制 pt_favor_rate（包括 > 1.0）
+    let apex_ok = "[search]\npt_favor_rate = 3.5\n[search.darc]\nenabled = false\n\
+                   [search.apex]\nenabled = true\ntemperature = 1200.0\nref_score = 110000.0\n";
+    let merged = MatsuriConfig::parse(&base, Some(apex_ok)).expect("合法 APEX 覆盖应通过");
+    assert!(merged.search.apex.enabled);
+    assert_eq!(merged.search.apex.temperature, 1200.0);
+    assert_eq!(merged.search.apex.ref_score, Some(110_000.0));
+    assert_eq!(merged.search.pt_favor_rate, Some(3.5));
+
+    // 互斥与非法参数拒绝
+    let apex_with_darc = "[search.apex]\nenabled = true\n";
+    assert!(
+        MatsuriConfig::parse(&base, Some(apex_with_darc)).is_err(),
+        "APEX + D-ARC 必须报错"
+    );
+    let apex_with_sau = "[search.darc]\nenabled = false\n\
+                         [search.sau]\nenabled = true\ntarget_score = 9000.0\n\
+                         [search.apex]\nenabled = true\n";
+    assert!(
+        MatsuriConfig::parse(&base, Some(apex_with_sau)).is_err(),
+        "APEX + SAU 必须报错"
+    );
+    let apex_sh = "[search]\nscheme = \"sh\"\n[search.darc]\nenabled = false\n\
+                   [search.apex]\nenabled = true\n";
+    assert!(
+        MatsuriConfig::parse(&base, Some(apex_sh)).is_err(),
+        "APEX 仅支持 scheme = race"
+    );
+    let apex_bad_t = "[search.darc]\nenabled = false\n\
+                      [search.apex]\nenabled = true\ntemperature = 0.0\n";
+    assert!(MatsuriConfig::parse(&base, Some(apex_bad_t)).is_err());
+    let apex_unknown = "[search.apex]\nfoo = 1\n";
+    assert!(MatsuriConfig::parse(&base, Some(apex_unknown)).is_err());
+
+    // 合法 advice_coarse 覆盖
+    let coarse_ok = "[search]\nadvice_full_race = true\n\
+                     [search.advice_coarse]\nenabled = true\nprefilter_topk = 48\ncoarse_n = 40\nkeep_topk = 24\nucb_z = 1.25\n";
+    let merged_c = MatsuriConfig::parse(&base, Some(coarse_ok)).expect("合法粗筛覆盖应通过");
+    assert!(merged_c.search.advice_coarse.enabled);
+    assert_eq!(merged_c.search.advice_coarse.prefilter_topk, 48);
+    assert_eq!(merged_c.search.advice_coarse.coarse_n, 40);
+    assert_eq!(merged_c.search.advice_coarse.keep_topk, 24);
+    assert_eq!(merged_c.search.advice_coarse.ucb_z, 1.25);
+
+    // advice_coarse 非法约束拒绝
+    let no_full_race = "[search]\nadvice_full_race = false\n\
+                        [search.advice_coarse]\nenabled = true\n";
+    assert!(
+        MatsuriConfig::parse(&base, Some(no_full_race)).is_err(),
+        "advice_coarse 要求 advice_full_race = true"
+    );
+    for bad in [
+        "[search.advice_coarse]\nkeep_topk = 1\n",
+        "[search.advice_coarse]\nprefilter_topk = 16\nkeep_topk = 24\n",
+        "[search.advice_coarse]\nprefilter_topk = 121\n",
+        "[search.advice_coarse]\ncoarse_n = 3\n",
+        "[search.advice_coarse]\nucb_z = -0.1\n",
+        "[search.advice_coarse]\nunknown = 1\n",
+    ] {
+        assert!(
+            MatsuriConfig::parse(&base, Some(bad)).is_err(),
+            "非法 advice_coarse 应被拒绝：{bad}"
+        );
+    }
+}
+
+/// APEX 保留默认档 `pt_favor_rate`（!= 1.0），设置 `score_is_utility = true`，
+/// 展示与期望分保留官方分口径，并输出 `apex[` 诊断后缀
+#[test]
+fn apex_preserves_pt_favor_and_emits_utility_summary_and_diag() {
+    let mut game = crate::testing::sample_game();
+    game.turn = 32;
+    game.stage = Stage::Train;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    game.base.distribution = vec![Vec::new(); 5];
+    let actions = vec![
+        Action::Train(0),
+        Action::Train(1),
+        Action::Train(2),
+        Action::Rest,
+    ];
+
+    let mut cfg = game.config.clone();
+    let deck_pt_favor = cfg.deck.trainer.pt_favor_rate;
+    assert!(
+        (deck_pt_favor - 1.0).abs() > 0.1,
+        "默认档 pt_favor_rate 应显著偏离 1.0（当前 {deck_pt_favor}）"
+    );
+    cfg.search.scheme = SearchSchemeKind::Race;
+    cfg.search.search_n = 8;
+    cfg.search.darc.enabled = false;
+    cfg.search.apex.enabled = true;
+    let trainer = MatsuriSearchTrainer::new(cfg.clone(), SearchConfig::default().with_search_n(8))
+        .expect("apex trainer");
+
+    assert!(
+        (trainer.pt_favor_rate - deck_pt_favor).abs() < 1e-12,
+        "APEX 必须继承卡组 pt_favor_rate"
+    );
+    assert!((trainer.search.config().pt_favor_rate - deck_pt_favor).abs() < 1e-12);
+    assert_eq!(trainer.search.config().radical_factor_max, 0.0);
+    assert!(trainer.unbiased_eval.is_none());
+
+    // 合成 rollout 验证效用变换与 apex[ 诊断后缀
+    let synth_score = 110_500.0;
+    let expected_u = cfg.search.apex.utility(synth_score, trainer.apex_ref_score);
+    let mut syn_rng = StdRng::seed_from_u64(9911);
+    let out = trainer
+        .run_race_search(
+            &trainer.search,
+            &game,
+            &actions,
+            &mut syn_rng,
+            |g, _a, _seed| {
+                Ok(RolloutOutcome {
+                    score: synth_score,
+                    terminal: MatsuriTerminal::of(g),
+                })
+            },
+        )
+        .expect("synthetic apex race");
+    for res in &out.action_results {
+        let mean = res.weighted_mean(out.radical_factor);
+        assert!(
+            (mean - expected_u).abs() < 1e-9,
+            "APEX 应把搜索分覆写为指数效用：got={mean} expected={expected_u}"
+        );
+    }
+    let diag_str = trainer.utility_diag_suffix(&out, out.best_action_idx);
+    assert!(
+        diag_str.starts_with(" apex[T=3000 CE=")
+            && diag_str.contains(" R=")
+            && diag_str.contains(" ESS=1.00]"),
+        "APEX 诊断后缀格式不符：{diag_str}"
+    );
+
+    // 真实 Train 搜索验证摘要口径
+    let mut rng = StdRng::seed_from_u64(9912);
+    let chosen = trainer
+        .select_action(&game, &actions, &mut rng)
+        .expect("apex train");
+    let summary = trainer.last_search().expect("apex summary");
+    assert_eq!(summary.chosen, chosen);
+    assert!(summary.score_is_utility);
+    assert!(summary.darc.is_none());
+    let expected_official_mean = umaai::decision::weighted_baseline(
+        &summary
+            .candidates
+            .iter()
+            .map(|c| (c.official_score, c.n))
+            .collect::<Vec<_>>(),
+    );
+    assert!((summary.expected_score - expected_official_mean).abs() < 1e-9);
+    assert!((summary.display_score_baseline() - expected_official_mean).abs() < 1e-9);
+    for cand in &summary.candidates {
+        assert_eq!(summary.display_score(cand), cand.official_score);
+    }
+    let expected_sd = pooled_official_stdev(&summary.candidates);
+    assert!((summary.baseline_stdev - expected_sd).abs() < 1e-9);
+
+    // Event 面同样处于效用模式且不混用 no-op 展示基线
+    let mut event_game = crate::testing::sample_game();
+    event_game.stage = Stage::Begin;
+    event_game.plan = event_game.derive_plan();
+    let event = EventData {
+        id: 999_006,
+        name: "APEX 事件测试".to_string(),
+        choices: vec![
+            vec![EventChoice {
+                value: umaai_core::gamedata::ActionValue {
+                    status_pt: [20, 0, 0, 0, 0, 10],
+                    ..umaai_core::gamedata::ActionValue::default()
+                },
+                ..EventChoice::default()
+            }],
+            vec![EventChoice {
+                value: umaai_core::gamedata::ActionValue {
+                    vital: 20,
+                    ..umaai_core::gamedata::ActionValue::default()
+                },
+                ..EventChoice::default()
+            }],
+        ],
+        ..EventData::default()
+    };
+    event_game.set_pending_events(vec![event.clone()]);
+    let mut ev_rng = StdRng::seed_from_u64(9913);
+    let _ = trainer
+        .select_event_choice(&event_game, &event, &event.choices, &mut ev_rng)
+        .expect("apex event");
+    let ev_summary = trainer.last_search().expect("apex event summary");
+    assert!(ev_summary.score_is_utility);
+    assert!(ev_summary.display_baseline.is_none());
+}
+
+/// `[search.advice_coarse]` 开启时遵守 `keep_topk`、保送 `hand_index`，
+/// 并在真实 T23 / T35 教诲窗口（D-ARC IF-UCB 与 APEX UCB）上干净完成
+#[test]
+fn advice_coarse_p02_respects_keep_topk_protects_hand_and_runs_t23_t35() {
+    for turn in [23_i32, 35] {
+        let mut game = crate::testing::sample_game();
+        game.turn = turn;
+        game.plan = game.derive_plan();
+        game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+        game.apply_window_fusion(2).expect("year2 fusion");
+        let actions: Vec<Action> = game
+            .assignment_candidates()
+            .into_iter()
+            .map(Action::AssignAdvice)
+            .collect();
+        assert_eq!(actions.len(), 120);
+
+        // 1. D-ARC + advice_coarse（注入外部高运气触发 lambda > 0 的 IF-UCB 路径，且粗筛不得消费外部运气）
+        let mut cfg = game.config.clone();
+        cfg.search.scheme = SearchSchemeKind::Race;
+        cfg.search.advice_full_race = true;
+        cfg.search.search_n = 16;
+        cfg.search.darc.enabled = true;
+        cfg.search.advice_coarse.enabled = true;
+        cfg.search.advice_coarse.prefilter_topk = 16;
+        cfg.search.advice_coarse.coarse_n = 8;
+        cfg.search.advice_coarse.keep_topk = 6;
+        cfg.search.advice_coarse.ucb_z = 1.0;
+
+        let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(16))
+            .expect("darc p02 trainer")
+            .with_unbiased_eval_n(0);
+        trainer.set_external_luck(Some(ExternalLuck::Resolved {
+            z_luck: Some(2.0),
+            sigma_rem: Some(1500.0),
+        }));
+
+        // 公开粗筛审计入口：返回晋级下标，不消费 external_luck
+        let mut audit_rng = StdRng::seed_from_u64(9920 + turn as u64);
+        let promoted = trainer
+            .filter_advice_coarse_indices(&game, &actions, &mut audit_rng)
+            .expect("filter_advice_coarse_indices");
+        assert!(
+            (6..=7).contains(&promoted.len()),
+            "T{turn} 晋级数应为 keep_topk 或 keep_topk+1（实得 {}）",
+            promoted.len()
+        );
+        assert!(
+            trainer.peek_external_luck().is_some(),
+            "粗筛阶段不得提前消费 external_luck"
+        );
+
+        let mut rng = StdRng::seed_from_u64(9930 + turn as u64);
+        let mut probe = StdRng::seed_from_u64(9930 + turn as u64);
+        let chosen = trainer
+            .select_action(&game, &actions, &mut rng)
+            .expect("darc p02 advice");
+        probe.next_u64();
+        assert_eq!(
+            rng.next_u64(),
+            probe.next_u64(),
+            "T{turn} advice_coarse 仍应严格消费 1 次决策 RNG"
+        );
+        let summary = trainer.last_search().expect("summary");
+        assert_eq!(summary.chosen, chosen);
+        assert!(summary.candidates.len() <= 7);
+        assert!(
+            summary
+                .candidates
+                .iter()
+                .any(|c| c.index == summary.hand_index),
+            "T{turn} hand_index 必须受保送保护"
+        );
+    }
+
+    // 2. APEX + advice_coarse 在 T23 正常完成并保持效用模式
+    let mut game = crate::testing::sample_game();
+    game.turn = 23;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    game.apply_window_fusion(2).expect("year2 fusion");
+    let actions: Vec<Action> = game
+        .assignment_candidates()
+        .into_iter()
+        .map(Action::AssignAdvice)
+        .collect();
+    let mut apex_cfg = game.config.clone();
+    apex_cfg.search.scheme = SearchSchemeKind::Race;
+    apex_cfg.search.advice_full_race = true;
+    apex_cfg.search.search_n = 16;
+    apex_cfg.search.darc.enabled = false;
+    apex_cfg.search.apex.enabled = true;
+    apex_cfg.search.advice_coarse.enabled = true;
+    apex_cfg.search.advice_coarse.prefilter_topk = 16;
+    apex_cfg.search.advice_coarse.coarse_n = 8;
+    apex_cfg.search.advice_coarse.keep_topk = 6;
+    let apex_trainer =
+        MatsuriSearchTrainer::new(apex_cfg, SearchConfig::default().with_search_n(16))
+            .expect("apex p02 trainer");
+    let mut rng = StdRng::seed_from_u64(9940);
+    let chosen = apex_trainer
+        .select_action(&game, &actions, &mut rng)
+        .expect("apex p02 advice");
+    let summary = apex_trainer.last_search().expect("apex p02 summary");
+    assert_eq!(summary.chosen, chosen);
+    assert!(summary.score_is_utility);
+    assert!(summary.candidates.len() <= 7);
+    assert!(
+        summary
+            .candidates
+            .iter()
+            .any(|c| c.index == summary.hand_index)
+    );
 }

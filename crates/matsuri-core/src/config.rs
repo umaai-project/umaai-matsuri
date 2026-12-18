@@ -107,6 +107,12 @@ pub struct SearchScopeConfig {
     /// SAU 平滑效用排序配置（默认关闭；开启后要求 `scheme = race` 且关闭 D-ARC）
     #[serde(default)]
     pub sau: SauConfig,
+    /// APEX 指数效用排序配置（默认关闭；开启后要求 `scheme = race` 且关闭 D-ARC 与 SAU）
+    #[serde(default)]
+    pub apex: ApexConfig,
+    /// 120 候选教诲两阶段粗筛增强配置（默认关闭；开启后要求 `advice_full_race = true`）
+    #[serde(default)]
+    pub advice_coarse: AdviceCoarseConfig,
 }
 
 impl Default for SearchScopeConfig {
@@ -124,6 +130,8 @@ impl Default for SearchScopeConfig {
             pt_favor_rate: None,
             darc: DarcConfig::default(),
             sau: SauConfig::default(),
+            apex: ApexConfig::default(),
+            advice_coarse: AdviceCoarseConfig::default(),
         }
     }
 }
@@ -199,6 +207,114 @@ impl SauConfig {
                 "smooth_temperature 应为正有限数（当前 {}）",
                 self.smooth_temperature
             ));
+        }
+        Ok(())
+    }
+}
+
+/// APEX（指数效用 / 风险寻求确定性等价）搜索配置（`[search.apex]`）
+///
+/// 终局效用 `U(S) = exp(clamp((S - ref_score) / temperature, -50, 50))`，其中 `S` 为保留当前
+/// `pt_favor_rate` 的搜索分；不限制或覆写 `pt_favor_rate`。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApexConfig {
+    /// 是否启用 APEX 排序（默认 `false`；开启后必须 `scheme = race` 且关闭 D-ARC 与 SAU）
+    pub enabled: bool,
+    /// 指数效用温度 T > 0（默认 `3000.0`）
+    pub temperature: f64,
+    /// 数值平稳化参考分 R_ref（`None` = 按生效 `pt_favor_rate` 自动推导）
+    pub ref_score: Option<f64>,
+}
+
+impl Default for ApexConfig {
+    /// 与仓内默认层 `[search.apex]` 段同值（默认关闭）
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            temperature: 3000.0,
+            ref_score: None,
+        }
+    }
+}
+
+impl ApexConfig {
+    /// 是否启用 APEX 排序
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// 校验字段有限性与取值范围
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.temperature.is_finite() || self.temperature <= 0.0 {
+            return Err(format!(
+                "temperature 应为正有限数（当前 {}）",
+                self.temperature
+            ));
+        }
+        if !self.ref_score.is_none_or(f64::is_finite) {
+            return Err(format!("ref_score 应为有限数（当前 {:?}）", self.ref_score));
+        }
+        Ok(())
+    }
+}
+
+/// 120 候选教诲两阶段粗筛增强配置（`[search.advice_coarse]`）
+///
+/// 启用时先按手写打分预剪至 `prefilter_topk`，再以 `coarse_n` 次 CRN rollout 按
+/// UCB（效用/均值）或 IF-UCB（D-ARC）筛出 `keep_topk` 候选并保送 `hand_index` 进入正式 Race。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdviceCoarseConfig {
+    /// 是否启用增强两阶段粗筛（默认 `false`；关闭时沿用既有 120×16→24 路径）
+    pub enabled: bool,
+    /// 手写预剪候选数（`keep_topk..=120`，默认 `48`）
+    pub prefilter_topk: usize,
+    /// 粗筛单候选 rollout 次数（`>= 4`，默认 `40`）
+    pub coarse_n: usize,
+    /// 粗筛保留进入正式 Race 的候选上限（`>= 2`，默认 `24`）
+    pub keep_topk: usize,
+    /// 上置信界系数 `ucb_z >= 0.0`（默认 `1.0`）
+    pub ucb_z: f64,
+}
+
+impl Default for AdviceCoarseConfig {
+    /// 与仓内默认层 `[search.advice_coarse]` 段同值（默认关闭）
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            prefilter_topk: 48,
+            coarse_n: 40,
+            keep_topk: 24,
+            ucb_z: 1.0,
+        }
+    }
+}
+
+impl AdviceCoarseConfig {
+    /// 是否启用增强两阶段粗筛
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// 校验字段有限性与取值范围
+    pub fn validate(&self) -> Result<(), String> {
+        if self.keep_topk < 2 {
+            return Err(format!("keep_topk 必须 >= 2（当前 {}）", self.keep_topk));
+        }
+        if self.prefilter_topk < self.keep_topk || self.prefilter_topk > 120 {
+            return Err(format!(
+                "prefilter_topk 应在 {}..=120（当前 {}）",
+                self.keep_topk, self.prefilter_topk
+            ));
+        }
+        if self.coarse_n < 4 {
+            return Err(format!("coarse_n 必须 >= 4（当前 {}）", self.coarse_n));
+        }
+        if !self.ucb_z.is_finite() || self.ucb_z < 0.0 {
+            return Err(format!("ucb_z 应为非负有限数（当前 {}）", self.ucb_z));
         }
         Ok(())
     }
@@ -411,6 +527,14 @@ impl MatsuriConfig {
             .sau
             .validate()
             .map_err(|msg| anyhow::anyhow!("search.sau 配置非法: {msg}"))?;
+        self.search
+            .apex
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("search.apex 配置非法: {msg}"))?;
+        self.search
+            .advice_coarse
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("search.advice_coarse 配置非法: {msg}"))?;
         if let Some(policy) = &self.distilled {
             policy.validate()?;
         }
@@ -441,6 +565,27 @@ impl MatsuriConfig {
                     rate
                 );
             }
+        }
+        if self.search.apex.is_enabled() {
+            ensure!(
+                self.search.scheme == SearchSchemeKind::Race,
+                "search.apex 仅支持 scheme = \"race\"（当前 {:?}）",
+                self.search.scheme
+            );
+            ensure!(
+                !self.search.darc.is_enabled(),
+                "search.apex 要求关闭 D-ARC（[search.darc] enabled = false）"
+            );
+            ensure!(
+                !self.search.sau.is_enabled(),
+                "search.apex 与 search.sau 互斥，不可同时启用"
+            );
+        }
+        if self.search.advice_coarse.is_enabled() {
+            ensure!(
+                self.search.advice_full_race,
+                "search.advice_coarse 要求开启 search.advice_full_race = true"
+            );
         }
         let inherit = &self.pre.inherit;
         ensure!(
