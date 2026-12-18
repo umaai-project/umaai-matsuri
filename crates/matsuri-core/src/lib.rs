@@ -19,11 +19,15 @@ mod heads;
 pub mod luck;
 pub mod risk_config;
 pub mod search;
+pub mod skill_eval;
 pub mod testing;
 pub mod trainer;
 mod value;
 
-pub use config::{AdviceCoarseConfig, ApexConfig, MatsuriConfig, Qie, SauConfig, SearchSchemeKind};
+pub use config::{
+    AdviceCoarseConfig, ApexConfig, MatsuriConfig, Qie, SauConfig, ScoreConfig, SearchSchemeKind,
+    SkillEvalConfig,
+};
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};
 pub use game::{

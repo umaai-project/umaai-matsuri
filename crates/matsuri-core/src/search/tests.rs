@@ -43,9 +43,6 @@ fn baseline_and_stdev_weight_by_samples() {
     assert_eq!(pooled_stdev(&[]), 0.0);
     assert_eq!(pooled_stdev(&[candidate(1.0, 5.0, 0)]), 0.0);
     assert_eq!(umaai::decision::weighted_baseline(&[]), 0.0);
-    // 官方口径换算用：PT 数按样本数加权（(100×3 + 200×1) / 4 = 125）
-    assert!((weighted_pt(&candidates) - 125.0).abs() < 1e-9, "加权 PT");
-    assert_eq!(weighted_pt(&[]), 0.0);
 }
 
 #[test]
@@ -169,23 +166,27 @@ fn deadline_turn_searches_race_only() {
     assert_eq!(rng.next_u64(), probe.next_u64(), "决策流仍只消费一个随机字");
 }
 
-/// `MatsuriTerminal::of` 的 `official_score` 与 `uma.calc_score()` 逐点相等（含切者激活）
+/// `MatsuriTerminal::of` 的 `official_score` 与 `game.calc_score()` 逐点相等（含切者激活），且 `pt` 为纯技能点
 #[test]
 fn official_score_matches_uma_score() {
     let mut game = crate::testing::sample_game();
     game.base.uma.skill_pt = 1500;
-    let normal_score = game.uma().calc_score().expect("常规评分");
+    let normal_score = game.calc_score().expect("常规评分");
     let normal_term = MatsuriTerminal::of(&game);
     assert_eq!(
         normal_term.official_score,
         f64::from(normal_score),
-        "常规状态下 official_score 应精确等于 calc_score"
+        "常规状态下 official_score 应精确等于 Game::calc_score"
+    );
+    assert_eq!(
+        normal_term.pt, 1500.0,
+        "terminal.pt 应为纯真实 skill_pt，不折算 total_hints"
     );
 
-    // 开启切者（改变 pt_score_rate_factor）：official_score 仍应精确等于 calc_score
+    // 开启切者：official_score 仍应精确等于 Game::calc_score
     game.base.uma.flags.qiezhe = true;
     game.base.uma.flags.xiaoqie = false;
-    let qiezhe_score = game.uma().calc_score().expect("切者评分");
+    let qiezhe_score = game.calc_score().expect("切者评分");
     assert_ne!(
         qiezhe_score, normal_score,
         "切者应改变有 skill_pt 时的官方评分"
@@ -194,7 +195,7 @@ fn official_score_matches_uma_score() {
     assert_eq!(
         qiezhe_term.official_score,
         f64::from(qiezhe_score),
-        "切者激活时 official_score 应精确等于 calc_score，无反推漂移"
+        "切者激活时 official_score 应精确等于 Game::calc_score，无反推漂移"
     );
 }
 

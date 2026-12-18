@@ -10,8 +10,8 @@ use umaai_core::gamedata::{ActionValue, EventData};
 use umaai_core::{Array6, AttributeArray, Ill};
 use umasim::game::base::BaseAction;
 use umasim::game::{
-    ActionEnum, CardTrainingEffect, Game, Person, PersonType, StageId, SupportCard, Trainer,
-    TrainingBasicTable, TrainingValueSource, Uma, base_training_failure_rate,
+    ActionEnum, CardTrainingEffect, Game, Person, PersonType, ScoreParts, StageId, SupportCard,
+    Trainer, TrainingBasicTable, TrainingValueSource, Uma, base_training_failure_rate,
     training_value_from_row,
 };
 
@@ -503,6 +503,25 @@ impl Game for MatsuriGame {
 
     fn deck(&self) -> &Vec<SupportCard> {
         &self.base.deck
+    }
+
+    /// 终局可归因评分分量（五维查表 + 已学技能分 + 两段凹函数 PT 估值）
+    fn score_parts(&self) -> Result<ScoreParts> {
+        let cons = &umaai_core::Data::get()?.consts;
+        let uma = self.uma();
+        let mut five_status = [0i32; 5];
+        for (slot, (status, limit)) in five_status
+            .iter_mut()
+            .zip(uma.five_status.iter().zip(uma.five_status_limit.iter()))
+        {
+            *slot = cons.status_final_score((*status).min(*limit));
+        }
+        let (eff, overflow) = self.eval_skill_score_parts();
+        Ok(ScoreParts {
+            skill: uma.skill_score,
+            pt: (eff + overflow).round() as i32,
+            five_status,
+        })
     }
 }
 
@@ -1296,22 +1315,21 @@ mod tests {
         assert_eq!(rng1.next_u64(), probe.next_u64(), "调用方 rng 不应被消费");
     }
 
-    /// 搜索口径：1.0 = 官方评分；PT 偏好越大，PT 项越值钱；失败分支按实际分
+    /// 搜索口径：1.0 = 官方评分；PT 偏好越大，有效区 PT 项越值钱；失败分支按实际分
     #[test]
     fn search_score_uses_pt_favor_knob_and_actual_failed_score() {
         let mut game = sample_game();
-        let official = f64::from(game.uma().calc_score().expect("官方评分"));
+        game.uma_mut().skill_pt = 2000;
+        let official = f64::from(game.calc_score().expect("官方评分"));
         assert_eq!(
             game.search_score(1.0).expect("搜索评分"),
             official,
             "pt_favor=1.0 应等于官方评分"
         );
-        if game.uma().total_pt().expect("PT") > 0 {
-            assert!(
-                game.search_score(2.0).expect("搜索评分") > official,
-                "PT 偏好 > 1 时应放大 PT 项"
-            );
-        }
+        assert!(
+            game.search_score(2.0).expect("搜索评分") > official,
+            "PT 偏好 > 1 时应放大有效区 PT 项"
+        );
         game.career_failed = true;
         assert_eq!(
             game.search_score(1.0).expect("失败分支实际分"),

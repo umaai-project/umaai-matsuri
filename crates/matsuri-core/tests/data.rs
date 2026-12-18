@@ -25,6 +25,17 @@ fn load_repo_data() -> Result<()> {
     assert_eq!(data.outing.len(), 10);
     assert_eq!(data.schedule.len(), 3);
     assert_eq!(data.advice_windows.len(), 6);
+    let pool = data.skill_pool();
+    assert!(!pool.is_empty(), "仓内 cardSkillPool.json 应非空");
+    assert_eq!(pool.schema_version(), 1);
+    assert!(pool.skill_count() >= 1000, "技能目录应含 ≥1000 条");
+    assert!(pool.support_card_count() >= 500, "支援卡池应含 ≥500 张");
+    assert!(pool.uma_count() >= 200, "马娘固定技能应含 ≥200 条");
+    assert!(pool.scenario_skill_count(15) >= 5, "骏大祭固定技能应 ≥5 条");
+    assert!(pool.has_support_card(30323), "应收录 SSR 吾妻");
+    assert!(pool.has_support_card(302424), "应支持 6 位卡号自动归一");
+    assert!(pool.has_uma(105902), "应收录默认测试马娘");
+    assert!(pool.has_uma(107501), "应收录 game6353 马娘");
     Ok(())
 }
 
@@ -517,6 +528,7 @@ fn load_repo_config() -> Result<()> {
     let default = MatsuriConfig::default();
     assert_eq!(cfg.pre, default.pre);
     assert_eq!(cfg.search, default.search);
+    assert_eq!(cfg.score, default.score);
     assert_eq!(cfg.deck, default.deck, "载入后 deck 预置为 [decks.default]");
     assert_eq!(
         cfg.decks.default_params(),

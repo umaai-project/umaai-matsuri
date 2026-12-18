@@ -34,11 +34,7 @@ fn run(seed: u64, trainer: &impl Trainer<matsuri_core::MatsuriGame>) -> Result<O
         }
     }
     game.on_simulation_end(trainer, &mut decision)?;
-    Ok((
-        game.uma().calc_score()?,
-        game.uma().total_pt()?,
-        game.view(),
-    ))
+    Ok((game.calc_score()?, game.uma().skill_pt, game.view()))
 }
 
 fn search_config(n: usize) -> SearchConfig {
@@ -86,11 +82,11 @@ fn rollout_fork_skips_event_log_without_changing_game() -> Result<()> {
     normal.run_full_game(&trainer, &mut rng_normal)?;
     quiet.run_full_game(&trainer, &mut rng_quiet)?;
     assert_eq!(
-        normal.uma().calc_score()?,
-        quiet.uma().calc_score()?,
+        normal.calc_score()?,
+        quiet.calc_score()?,
         "事件明细开关不应改变评分"
     );
-    assert_eq!(normal.uma().total_pt()?, quiet.uma().total_pt()?);
+    assert_eq!(normal.uma().skill_pt, quiet.uma().skill_pt);
     assert!(!normal.event_log.is_empty(), "正常局面应记录事件");
     assert!(quiet.event_log.is_empty(), "静默局面不应记录事件");
 

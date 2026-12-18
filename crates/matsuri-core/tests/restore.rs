@@ -129,6 +129,7 @@ fn restore_frame(
             noncard_friendship: None,
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -166,6 +167,7 @@ fn restore_round_trip_at_decision_point() -> Result<()> {
             noncard_friendship: Some((0, 0)),
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         config,
@@ -324,6 +326,7 @@ fn restore_keeps_build_roster_before_scenario_start() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -403,6 +406,7 @@ fn restore_carries_level_baseline_when_frame_zero() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -437,6 +441,7 @@ fn restore_after_training_stage() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -473,6 +478,7 @@ fn restore_rejects_deck_without_ssr_friend() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -511,6 +517,7 @@ fn restore_rejects_unknown_guest() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -550,6 +557,7 @@ fn restore_rejects_roster_order_mismatch() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -709,6 +717,7 @@ fn distribution_maps_protocol_ids() -> Result<()> {
             noncard_friendship: Some((30, 40)),
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -772,6 +781,7 @@ fn restore_maps_check_point_results() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id: None,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -840,6 +850,7 @@ fn restore_chara_effects_table() -> Result<()> {
                 noncard_friendship: None,
                 chara_effects: effects,
                 story_id: None,
+                skill_hints: None,
             },
             Arc::clone(&data),
             MatsuriConfig::default(),
@@ -877,6 +888,7 @@ fn restore_injects_event_by_story_id() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id,
+            skill_hints: None,
         },
         Arc::clone(&data),
         MatsuriConfig::default(),
@@ -902,6 +914,7 @@ fn restore_injects_event_by_story_id() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id,
+            skill_hints: None,
         },
         Arc::clone(&data),
         MatsuriConfig::default(),
@@ -927,6 +940,7 @@ fn restore_injects_event_by_story_id() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id,
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -970,6 +984,7 @@ fn restore_prefers_local_event_over_frame_story() -> Result<()> {
             noncard_friendship: None,
             chara_effects: &[],
             story_id: Some(400015106),
+            skill_hints: None,
         },
         data,
         MatsuriConfig::default(),
@@ -986,5 +1001,72 @@ fn restore_prefers_local_event_over_frame_story() -> Result<()> {
         queued[0].choices[0][0].value.vital, -5,
         "数值按本仓（体力 −5）"
     );
+    Ok(())
+}
+
+/// 在线帧 `skillHints` 还原：非空表写入实测快照并接入 `calc_score`；空表 / `None` 保持离线先验
+#[test]
+fn restore_injects_online_skill_hints_snapshot() -> Result<()> {
+    use std::collections::BTreeMap;
+
+    let mut game = sample_game_with_uma(UMA_ID);
+    drive_to_train(&mut game, TARGET_TURN)?;
+    let data = Arc::clone(&game.data);
+    let festa = game.export_festa();
+    let persons = frame_persons(&game);
+    let dist = protocol_distribution(&game);
+
+    // 1. 空表 → online_skill_snapshot 为 None
+    let empty = BTreeMap::new();
+    let mut base_empty = game.base.clone();
+    base_empty.distribution = dist.clone();
+    let restored_empty = MatsuriGame::restore(
+        RestoreInput {
+            base: base_empty,
+            festa: &festa,
+            stage: Stage::Train,
+            frame_persons: &persons,
+            prev_train_levels: None,
+            noncard_friendship: None,
+            chara_effects: &[],
+            story_id: None,
+            skill_hints: Some(&empty),
+        },
+        Arc::clone(&data),
+        MatsuriConfig::default(),
+    )?;
+    assert!(restored_empty.online_skill_snapshot().is_none());
+
+    // 2. 非空 skillHints → 写入快照且观察数 / 折扣和精确对齐
+    let mut hints = BTreeMap::new();
+    hints.insert(200361, 3);
+    hints.insert(200511, 5);
+    let mut base_hints = game.base.clone();
+    base_hints.distribution = dist;
+    base_hints.uma.skill_pt = 4_000;
+    let restored = MatsuriGame::restore(
+        RestoreInput {
+            base: base_hints,
+            festa: &festa,
+            stage: Stage::Train,
+            frame_persons: &persons,
+            prev_train_levels: None,
+            noncard_friendship: None,
+            chara_effects: &[],
+            story_id: None,
+            skill_hints: Some(&hints),
+        },
+        data,
+        MatsuriConfig::default(),
+    )?;
+    let snap = restored
+        .online_skill_snapshot()
+        .expect("非空 skillHints 应构造在线快照");
+    assert_eq!(snap.observed_turn, TARGET_TURN);
+    assert_eq!(snap.observed_n, 2.0);
+    assert_eq!(snap.observed_hints, 8.0);
+    assert_eq!(snap.baseline_total_hints, restored.uma().total_hints);
+    assert!(snap.observed_base_cost_sum > 0.0);
+    assert!(restored.calc_score()? > 0);
     Ok(())
 }

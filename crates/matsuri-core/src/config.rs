@@ -37,6 +37,9 @@ pub struct MatsuriConfig {
     /// 零漂移运气追踪与 P90 早期重开配置
     #[serde(default)]
     pub p90: P90Config,
+    /// 终局评分参数（`[score]`）
+    #[serde(default)]
+    pub score: ScoreConfig,
     /// 搜索蒸馏权重（独立 `distilled.toml`；`None` = 纯手写打分）
     ///
     /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录读取。
@@ -96,10 +99,10 @@ pub struct SearchScopeConfig {
     pub dynamic_fusion: bool,
     /// 事件选项是否走搜索（应用当前选项后从同 stage 的下一事件继续）
     pub event: bool,
-    /// 搜索内核的 PT 偏好覆盖（None = 与手写档同口径）
+    /// 搜索内核的 PT 偏好覆盖（`None` = 1.0 官方评分口径，不再继承手写档 `pt_favor_rate`）
     ///
-    /// 只作用于搜索排序与搜索侧期望分换算；手写训练员（剪枝 / fallback / rollout 教师）
-    /// 仍读 [decks.<档>].trainer.pt_favor_rate。用于「评分档手写 + 刷 PT 档搜索」并行取参。
+    /// 只作用于搜索排序有效区（`P <= C_max`）；手写训练员（剪枝 / fallback / rollout 教师）
+    /// 仍读 `[decks.<档>].trainer.pt_favor_rate`。
     pub pt_favor_rate: Option<f64>,
     /// D-ARC 阶段 1 分布风险控制配置（默认开启；关闭时走引擎原生快路径）
     #[serde(default)]
@@ -221,7 +224,7 @@ impl SauConfig {
 pub struct ApexConfig {
     /// 是否启用 APEX 排序（默认 `false`；开启后必须 `scheme = race` 且关闭 D-ARC 与 SAU）
     pub enabled: bool,
-    /// 指数效用温度 T > 0（默认 `3000.0`）
+    /// 指数效用温度 T > 0（默认 `2500.0`）
     pub temperature: f64,
     /// 数值平稳化参考分 R_ref（`None` = 按生效 `pt_favor_rate` 自动推导）
     pub ref_score: Option<f64>,
@@ -232,7 +235,7 @@ impl Default for ApexConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            temperature: 3000.0,
+            temperature: 2500.0,
             ref_score: None,
         }
     }
@@ -397,6 +400,105 @@ impl Default for PreConfig {
     }
 }
 
+/// 终局评分配置（`[score]`）
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScoreConfig {
+    /// PT 与技能池两段凹函数估值参数（`[score.skill_eval]`）
+    #[serde(default)]
+    pub skill_eval: SkillEvalConfig,
+}
+
+/// PT 与技能池两段凹函数估值参数（`[score.skill_eval]`）
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkillEvalConfig {
+    /// 折点前高效率区基准每 PT 评分系数（默认 `1.56`）
+    pub k_hi: f64,
+    /// 折点后低效率区基准每 PT 评分系数（默认 `0.95`）
+    pub k_lo: f64,
+    /// 折点占最大有效消费额 `C_max` 的比例（默认 `0.78`）
+    pub knee_ratio: f64,
+    /// 溢出区（`P > C_max`）每 PT 边际评分斜率（默认 `0.10`）
+    pub tail_slope: f64,
+    /// 离线模式继承追加技能数估计（默认 `30.0`）
+    pub inherit_skill_count: f64,
+    /// 54 回合后终局前固定尾部技能数估计（默认 `7.0`）
+    pub post_inherit_fixed_tail: f64,
+    /// 缺失技能条目的回退基础消耗（默认 `165.0`）
+    pub fallback_base_cost: f64,
+    /// 缺失支援卡条目按 `cardDB.skillCount` 估算时的去重比例（默认 `0.85`）
+    pub fallback_card_dedup_ratio: f64,
+}
+
+impl Default for SkillEvalConfig {
+    /// 与仓内默认层 `[score.skill_eval]` 段同值
+    fn default() -> Self {
+        Self {
+            k_hi: 1.56,
+            k_lo: 0.95,
+            knee_ratio: 0.78,
+            tail_slope: 0.10,
+            inherit_skill_count: 30.0,
+            post_inherit_fixed_tail: 7.0,
+            fallback_base_cost: 165.0,
+            fallback_card_dedup_ratio: 0.85,
+        }
+    }
+}
+
+impl SkillEvalConfig {
+    /// 校验字段有限性与取值范围
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.k_hi.is_finite() || self.k_hi <= 0.0 {
+            return Err(format!("k_hi 应为正有限数（当前 {}）", self.k_hi));
+        }
+        if !self.k_lo.is_finite() || self.k_lo < 0.0 {
+            return Err(format!("k_lo 应为非负有限数（当前 {}）", self.k_lo));
+        }
+        if !self.knee_ratio.is_finite() || self.knee_ratio <= 0.0 || self.knee_ratio > 1.0 {
+            return Err(format!(
+                "knee_ratio 应在 (0, 1]（当前 {}）",
+                self.knee_ratio
+            ));
+        }
+        if !self.tail_slope.is_finite() || self.tail_slope < 0.0 {
+            return Err(format!(
+                "tail_slope 应为非负有限数（当前 {}）",
+                self.tail_slope
+            ));
+        }
+        if !self.inherit_skill_count.is_finite() || self.inherit_skill_count < 0.0 {
+            return Err(format!(
+                "inherit_skill_count 应为非负有限数（当前 {}）",
+                self.inherit_skill_count
+            ));
+        }
+        if !self.post_inherit_fixed_tail.is_finite() || self.post_inherit_fixed_tail < 0.0 {
+            return Err(format!(
+                "post_inherit_fixed_tail 应为非负有限数（当前 {}）",
+                self.post_inherit_fixed_tail
+            ));
+        }
+        if !self.fallback_base_cost.is_finite() || self.fallback_base_cost <= 0.0 {
+            return Err(format!(
+                "fallback_base_cost 应为正有限数（当前 {}）",
+                self.fallback_base_cost
+            ));
+        }
+        if !self.fallback_card_dedup_ratio.is_finite()
+            || self.fallback_card_dedup_ratio <= 0.0
+            || self.fallback_card_dedup_ratio > 1.0
+        {
+            return Err(format!(
+                "fallback_card_dedup_ratio 应在 (0, 1]（当前 {}）",
+                self.fallback_card_dedup_ratio
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// 覆盖层：与默认层同构、字段全 `Option`（`None` = 沿用默认层）
 ///
 /// 卡组参数（`[decks.*]`）不提供玩家覆盖；覆盖层只调全局运行设置。
@@ -409,6 +511,8 @@ pub struct MatsuriConfigOverlay {
     search: Option<SearchScopeConfig>,
     /// P90 早期重开配置：给了就**整段替换**
     p90: Option<P90Config>,
+    /// 终局评分配置：给了就**整段替换**
+    score: Option<ScoreConfig>,
 }
 
 impl OverlayConfig for MatsuriConfig {
@@ -423,6 +527,9 @@ impl OverlayConfig for MatsuriConfig {
         }
         if let Some(p90) = overlay.p90 {
             self.p90 = p90;
+        }
+        if let Some(score) = overlay.score {
+            self.score = score;
         }
     }
 
@@ -519,6 +626,10 @@ impl MatsuriConfig {
         self.p90
             .validate(crate::MAX_TURN)
             .map_err(|msg| anyhow::anyhow!("p90 配置非法: {msg}"))?;
+        self.score
+            .skill_eval
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("score.skill_eval 配置非法: {msg}"))?;
         self.search
             .darc
             .validate()
@@ -615,6 +726,7 @@ impl Default for MatsuriConfig {
             pre: PreConfig::default(),
             search: SearchScopeConfig::default(),
             p90: P90Config::default(),
+            score: ScoreConfig::default(),
             distilled: None,
             advice_head: None,
             decks: Arc::new(DeckTable::default()),
@@ -879,5 +991,41 @@ mod tests {
             MatsuriConfig::parse(&repo_text(), Some(unknown)).is_err(),
             "未知键必须被拒绝"
         );
+    }
+
+    #[test]
+    fn score_skill_eval_default_overlay_and_validation() {
+        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
+        assert_eq!(cfg.score, ScoreConfig::default());
+        assert_eq!(cfg.score.skill_eval, SkillEvalConfig::default());
+
+        let overlay = "[score.skill_eval]\nk_hi = 1.60\ntail_slope = 0.05\n";
+        let merged =
+            MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("合法 skill_eval 覆盖应通过");
+        assert_eq!(merged.score.skill_eval.k_hi, 1.60);
+        assert_eq!(merged.score.skill_eval.tail_slope, 0.05);
+        assert_eq!(
+            merged.score.skill_eval.k_lo,
+            SkillEvalConfig::default().k_lo
+        );
+
+        for bad in [
+            "[score.skill_eval]\nk_hi = 0.0\n",
+            "[score.skill_eval]\nk_lo = -0.1\n",
+            "[score.skill_eval]\nknee_ratio = 0.0\n",
+            "[score.skill_eval]\nknee_ratio = 1.1\n",
+            "[score.skill_eval]\ntail_slope = -0.01\n",
+            "[score.skill_eval]\ninherit_skill_count = -1.0\n",
+            "[score.skill_eval]\npost_inherit_fixed_tail = -1.0\n",
+            "[score.skill_eval]\nfallback_base_cost = 0.0\n",
+            "[score.skill_eval]\nfallback_card_dedup_ratio = 0.0\n",
+            "[score.skill_eval]\nfallback_card_dedup_ratio = 1.2\n",
+            "[score.skill_eval]\nunknown = 1\n",
+        ] {
+            assert!(
+                MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
+                "非法 score.skill_eval 应被拒绝: {bad}"
+            );
+        }
     }
 }

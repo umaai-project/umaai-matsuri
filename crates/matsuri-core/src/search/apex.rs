@@ -89,7 +89,7 @@ pub(crate) fn ess_ratio(samples: &[Option<f64>]) -> Option<f64> {
     ratio.is_finite().then(|| ratio.clamp(0.0, 1.0))
 }
 
-/// 格式化 APEX 诊断后缀：` apex[T=3000 CE=... R=... ESS=0.xx]`
+/// 格式化 APEX 诊断后缀：` apex[T=2500 CE=... R=... ESS=0.xx]`
 pub(crate) fn format_apex_diag(
     cfg: &ApexConfig,
     mean_utility: f64,
@@ -119,7 +119,7 @@ mod tests {
     fn cfg() -> ApexConfig {
         ApexConfig {
             enabled: true,
-            temperature: 3000.0,
+            temperature: 2500.0,
             ref_score: None,
         }
     }
@@ -242,9 +242,9 @@ mod tests {
         let c = cfg();
         let r = 109_230.0;
         let ok = format_apex_diag(&c, 1.0, 85_123.4, r, Some(0.746));
-        assert_eq!(ok, " apex[T=3000 CE=109230.0 R=85123.4 ESS=0.75]");
+        assert_eq!(ok, " apex[T=2500 CE=109230.0 R=85123.4 ESS=0.75]");
 
         let missing = format_apex_diag(&c, f64::NAN, f64::NAN, r, None);
-        assert_eq!(missing, " apex[T=3000 CE=- R=- ESS=-]");
+        assert_eq!(missing, " apex[T=2500 CE=- R=- ESS=-]");
     }
 }

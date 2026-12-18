@@ -56,15 +56,11 @@ impl MatsuriSearchTrainer {
             }
         }
         search.search_n = config.search.search_n;
-        // 只改搜索排序口径：剧本 [search].pt_favor_rate 缺省时与手写档同值（手写逻辑不受此处影响）
-        // 仅 SAU 锁定 pt_favor_rate = 1.0；APEX 继承当前档 pt_favor_rate（与 D-ARC 同口径）
+        // 搜索层 PT 偏好与手写档脱钩：缺省固定 1.0（官方评分口径），SAU 强制 1.0，其余允许显式覆写
         search.pt_favor_rate = if sau_enabled {
             1.0
         } else {
-            config
-                .search
-                .pt_favor_rate
-                .unwrap_or(config.deck.trainer.pt_favor_rate)
+            config.search.pt_favor_rate.unwrap_or(1.0)
         };
         let darc_enabled = config.search.darc.is_enabled();
         let radical_forced = darc_enabled || sau_enabled || apex_enabled;
@@ -672,7 +668,6 @@ impl MatsuriSearchTrainer {
     /// 搜索结束后统一收口：单次取出最新探针，构建并保存摘要、有序样本与 rollout 健康度
     pub(crate) fn finish_search<A>(
         &self,
-        game: &MatsuriGame,
         out: &SearchOutput<A, MatsuriTerminalStats>,
         index_map: impl Fn(usize) -> usize,
         describe: impl Fn(usize) -> String,
@@ -683,7 +678,7 @@ impl MatsuriSearchTrainer {
             .as_ref()
             .and_then(|p| p.sh_rounds.last())
             .map(Vec::as_slice);
-        let summary = self.summary_of(game, out, index_map, describe, alive, meta);
+        let summary = self.summary_of(out, index_map, describe, alive, meta);
         self.set_last(summary);
         self.record_rollout(out, probe);
     }
@@ -775,11 +770,10 @@ impl MatsuriSearchTrainer {
 
     /// 搜索结果 → 摘要（`index_map` 把搜索输入下标映射回完整候选空间）
     ///
-    /// `baseline` 留在搜索口径（PT 项被 `pt_favor_rate` 放大），因为运气分 / 候选分差都在这个空间里；
-    /// 另给 `expected_score` = 官方口径（`official = search − Σpt×(favor−1)`），供呈现与档次判定。
+    /// `baseline` 留在搜索口径，`expected_score` 直接取候选 `official_score` 的样本数加权均值
+    /// （对任意非线性估值曲线与 `pt_favor_rate` 均零反推漂移），供呈现与档次判定。
     pub(crate) fn summary_of<A>(
         &self,
-        game: &MatsuriGame,
         out: &SearchOutput<A, MatsuriTerminalStats>,
         index_map: impl Fn(usize) -> usize,
         describe: impl Fn(usize) -> String,
@@ -832,23 +826,12 @@ impl MatsuriSearchTrainer {
             pooled_stdev(&candidates)
         };
         let data = Data::get().ok();
-        let expected_score = if utility_mode {
-            umaai::decision::weighted_baseline(
-                &candidates
-                    .iter()
-                    .map(|c| (c.official_score, c.n))
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            // 官方口径期望分：搜索分把 PT 项乘了 `pt_favor_rate`（`parts.pt` 已含 ×2.0 与切者 / 小切因子），
-            // 扣掉放大差额即回到与终局得分同量纲的分数
-            let pt_mean = weighted_pt(&candidates);
-            let pt_rate = data
-                .as_ref()
-                .map_or(2.0, |data| f64::from(data.consts.pt_score_rate));
-            let pt_factor = f64::from(game.uma().flags.pt_score_rate_factor());
-            baseline - pt_mean * pt_rate * pt_factor * (self.pt_favor_rate - 1.0)
-        };
+        let expected_score = umaai::decision::weighted_baseline(
+            &candidates
+                .iter()
+                .map(|c| (c.official_score, c.n))
+                .collect::<Vec<_>>(),
+        );
         // 期望分 → 评价档次（呈现用；`rank_names` 空表时 `get_rank_name` 会给兜底名）
         let expected_rank = data
             .map(|data| {
@@ -1168,7 +1151,6 @@ impl MatsuriSearchTrainer {
             self.utility_diag_suffix(&out, picked)
         );
         self.finish_search(
-            game,
             &out,
             |position| keep[position],
             |index| actions[index].decision_label(),
@@ -1323,7 +1305,6 @@ impl MatsuriSearchTrainer {
             ))
         );
         self.finish_search(
-            game,
             &out,
             |position| map[position],
             |index| Self::describe_advice_action(game, &actions[index]),
@@ -1412,7 +1393,6 @@ impl MatsuriSearchTrainer {
             self.utility_diag_suffix(&out, picked)
         );
         self.finish_search(
-            game,
             &out,
             |position| map[position],
             |index| actions[index].decision_label(),
@@ -1610,7 +1590,6 @@ impl MatsuriSearchTrainer {
         let mean = fine_out.action_results[picked].weighted_mean(fine_out.radical_factor);
         let darc_suffix = darc_diag_suffix(darc_decision.trace);
         self.finish_search(
-            game,
             &fine_out,
             |position| fine_map[position],
             |index| Self::describe_advice_action(game, &actions[index]),
@@ -1693,7 +1672,6 @@ impl MatsuriSearchTrainer {
             })
         };
         self.finish_search(
-            game,
             &out,
             |position| position,
             |index| format!("选项{}", index + 1),

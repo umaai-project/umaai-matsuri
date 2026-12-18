@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use umaai_core::diag::DiagGuard;
 use umaai_core::gamedata::{EventChoice, EventData};
 use umaai_core::{Data, RolloutSeeds};
-use umasim::game::{Game, Trainer, UmaFlagsExt};
+use umasim::game::{Game, Trainer};
 use umasim::search::objective::risk::{self as risk, RiskContext, RiskGate, RiskPick};
 use umasim::search::{
     ActionResult, FlatSearch, FlatSearchGame, OrderedRollouts, RolloutOutcome, SearchConfig,
@@ -77,7 +77,7 @@ umasim::define_terminal_record!(
 );
 
 impl MatsuriTerminal {
-    /// 从终局局面提取展示用事实（`total_pt` / `calc_score` 失败只影响展示，记 0）
+    /// 从终局局面提取展示用事实（`calc_score` 失败只影响展示，记 0）
     fn of(game: &MatsuriGame) -> Self {
         let five = game.uma().five_status;
         Self {
@@ -86,11 +86,11 @@ impl MatsuriTerminal {
             power: f64::from(five[2]),
             guts: f64::from(five[3]),
             wisdom: f64::from(five[4]),
-            pt: f64::from(game.uma().total_pt().unwrap_or(0)),
+            pt: f64::from(game.uma().skill_pt),
             // 育成失败（自选赛未达标）是合法终局，不是 rollout 错误；单独记一维供在线告警
             career_failed: if game.career_failed { 1.0 } else { 0.0 },
-            // 官方终局评分（直接取 `calc_score`，不经 PT 偏好折算，供 TD 运气与 P90 统计）
-            official_score: f64::from(game.uma().calc_score().unwrap_or(0)),
+            // 官方终局评分（直接取 `Game::calc_score`，不经 PT 偏好折算，供 TD 运气与 P90 统计）
+            official_score: f64::from(game.calc_score().unwrap_or(0)),
         }
     }
 }
@@ -130,7 +130,7 @@ pub struct SearchCandidate {
     pub five: [f64; 5],
     /// 终局 PT 均值
     pub pt: f64,
-    /// 终局官方评分均值（直接累加 `Uma::calc_score`，不经 `pt_favor_rate` 折算；无样本时为 0.0）
+    /// 终局官方评分均值（直接累加 `Game::calc_score`，不经 `pt_favor_rate` 折算；无样本时为 0.0）
     pub official_score: f64,
     /// 终局官方评分样本标准差（无有效样本时为 0.0）
     pub official_stdev: f64,
@@ -160,7 +160,7 @@ pub struct SearchSummary {
     pub baseline: f64,
     /// 单局终局分标准差（候选样本方差按样本数加权的合并；0 = 无有效样本）
     pub baseline_stdev: f64,
-    /// 期望分（**官方口径**：搜索分扣掉 PT 项放大差额，与终局得分同量纲）
+    /// 期望分（**官方口径**：候选 `official_score` 按样本数加权均值，与终局得分同量纲）
     pub expected_score: f64,
     /// 期望分对应的评价档次名（`constants.rank_names`；数据未初始化时为空串）
     pub expected_rank: String,

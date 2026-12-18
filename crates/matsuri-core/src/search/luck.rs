@@ -213,16 +213,3 @@ pub(crate) fn pooled_official_stdev(candidates: &[SearchCandidate]) -> f64 {
         .sum();
     (variance / total_n).sqrt()
 }
-
-/// 终局 PT 数（原始值，非分数）的样本数加权均值——官方口径换算用
-pub(crate) fn weighted_pt(candidates: &[SearchCandidate]) -> f64 {
-    let total_n: f64 = candidates.iter().map(|c| f64::from(c.n)).sum();
-    if candidates.is_empty() || total_n <= 0.0 {
-        return 0.0;
-    }
-    candidates
-        .iter()
-        .map(|c| c.pt * f64::from(c.n))
-        .sum::<f64>()
-        / total_n
-}

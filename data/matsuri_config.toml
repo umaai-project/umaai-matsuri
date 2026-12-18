@@ -60,8 +60,8 @@ advice_full_race = true
 # T23/T47 融合窗口离线动态转成搜索（默认关闭，按需经 --dynamic-fusion 开启）
 dynamic_fusion = false
 event = true
-# 搜索内核的 PT 偏好覆盖（省略 = 与手写档同口径，即取当前档的 [trainer].pt_favor_rate）
-# 只改搜索排序与搜索侧期望分换算；手写训练员（剪枝 / fallback / rollout 教师）不受影响。
+# 搜索内核的 PT 偏好覆盖（省略 = 1.0 官方评分口径，不再继承手写档 [trainer].pt_favor_rate）
+# 只改搜索排序有效区（P <= C_max）；手写训练员（剪枝 / fallback / rollout 教师）不受影响。
 # 刷 PT 档示例：pt_favor_rate = 5.0（配合 --search-n 才有意义）
 # pt_favor_rate = 5.0
 
@@ -96,7 +96,7 @@ smooth_temperature = 250.0
 # ref_score 省略时按 pt_favor_rate 自动推导（85000 + (pt_favor_rate - 1) * 26000）
 [search.apex]
 enabled = false
-temperature = 3000.0
+temperature = 2500.0
 # ref_score = 109230.0
 
 # 120 候选教诲两阶段粗筛增强（默认关闭；开启需 advice_full_race = true）
@@ -120,6 +120,17 @@ prior_variance_shrink = 0.70
 quit_on_hard_event = true
 restart_overhead_turns = 12.0
 optimal_yield_lambda = 0.12
+
+# 终局 PT 与技能池两段凹函数估值参数
+[score.skill_eval]
+k_hi = 1.56
+k_lo = 0.95
+knee_ratio = 0.78
+tail_slope = 0.10
+inherit_skill_count = 30.0
+post_inherit_fixed_tail = 7.0
+fallback_base_cost = 165.0
+fallback_card_dedup_ratio = 0.85
 
 # ---------- 卡组参数 ----------
 

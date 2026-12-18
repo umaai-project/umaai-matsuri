@@ -800,7 +800,6 @@ fn race_and_sh_populate_paired_se_and_eliminated() {
             )
             .expect("synthetic race");
         trainer.finish_search(
-            &game,
             &out,
             |pos| pos,
             |idx| synth_actions[idx].decision_label(),
@@ -1430,8 +1429,8 @@ fn search_apex_and_advice_coarse_config_validation() {
     }
 }
 
-/// APEX 保留默认档 `pt_favor_rate`（!= 1.0），设置 `score_is_utility = true`，
-/// 展示与期望分保留官方分口径，并输出 `apex[` 诊断后缀
+/// APEX 与搜索层默认 `pt_favor_rate == 1.0`（与手写档脱钩），允许显式 `[search].pt_favor_rate` 覆写，
+/// 设置 `score_is_utility = true`，展示与期望分保留官方分口径，并输出 `apex[` 诊断后缀
 #[test]
 fn apex_preserves_pt_favor_and_emits_utility_summary_and_diag() {
     let mut game = crate::testing::sample_game();
@@ -1451,7 +1450,7 @@ fn apex_preserves_pt_favor_and_emits_utility_summary_and_diag() {
     let deck_pt_favor = cfg.deck.trainer.pt_favor_rate;
     assert!(
         (deck_pt_favor - 1.0).abs() > 0.1,
-        "默认档 pt_favor_rate 应显著偏离 1.0（当前 {deck_pt_favor}）"
+        "默认档手写 pt_favor_rate 应显著偏离 1.0（当前 {deck_pt_favor}）"
     );
     cfg.search.scheme = SearchSchemeKind::Race;
     cfg.search.search_n = 8;
@@ -1461,12 +1460,32 @@ fn apex_preserves_pt_favor_and_emits_utility_summary_and_diag() {
         .expect("apex trainer");
 
     assert!(
-        (trainer.pt_favor_rate - deck_pt_favor).abs() < 1e-12,
-        "APEX 必须继承卡组 pt_favor_rate"
+        (trainer.pt_favor_rate - 1.0).abs() < 1e-12,
+        "搜索层缺省 pt_favor_rate 应与手写档脱钩并锁定 1.0（实得 {}）",
+        trainer.pt_favor_rate
     );
-    assert!((trainer.search.config().pt_favor_rate - deck_pt_favor).abs() < 1e-12);
+    assert!((trainer.search.config().pt_favor_rate - 1.0).abs() < 1e-12);
     assert_eq!(trainer.search.config().radical_factor_max, 0.0);
     assert!(trainer.unbiased_eval.is_none());
+
+    // 显式 `[search].pt_favor_rate = 5.0`：APEX 正常接受，且 `search_score(5.0)` 绝不放大溢出段 PT
+    let mut cfg_pt5 = cfg.clone();
+    cfg_pt5.search.pt_favor_rate = Some(5.0);
+    let trainer_pt5 = MatsuriSearchTrainer::new(cfg_pt5, SearchConfig::default().with_search_n(8))
+        .expect("apex pt5 trainer");
+    assert!((trainer_pt5.pt_favor_rate - 5.0).abs() < 1e-12);
+    let mut ov_game = crate::testing::sample_game();
+    ov_game.uma_mut().total_hints = 400;
+    ov_game.uma_mut().skill_pt = 25_000;
+    let s1 = ov_game.search_score(5.0).expect("overflow score 1");
+    ov_game.uma_mut().skill_pt = 26_000;
+    let s2 = ov_game.search_score(5.0).expect("overflow score 2");
+    let slope = (s2 - s1) / 1_000.0;
+    let tail = ov_game.config.score.skill_eval.tail_slope;
+    assert!(
+        (slope - tail).abs() <= 0.002,
+        "显式 pt_favor_rate=5.0 下溢出段边际斜率应保持 tail_slope={tail}，实得 {slope}"
+    );
 
     // 合成 rollout 验证效用变换与 apex[ 诊断后缀
     let synth_score = 110_500.0;
@@ -1495,7 +1514,7 @@ fn apex_preserves_pt_favor_and_emits_utility_summary_and_diag() {
     }
     let diag_str = trainer.utility_diag_suffix(&out, out.best_action_idx);
     assert!(
-        diag_str.starts_with(" apex[T=3000 CE=")
+        diag_str.starts_with(" apex[T=2500 CE=")
             && diag_str.contains(" R=")
             && diag_str.contains(" ESS=1.00]"),
         "APEX 诊断后缀格式不符：{diag_str}"

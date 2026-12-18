@@ -87,6 +87,8 @@ pub struct RestoreInput<'a> {
     /// 命中本地事件表（本仓 `scenario_events` → 引擎五表）时注入 `unresolved_events`，
     /// 路由据此进事件决策；查不到则由上层跳过（不给训练建议）。
     pub story_id: Option<i32>,
+    /// 帧 `baseGame.skillHints`（实测已解锁技能 `skill_id -> hint_level`；`None` 或空表回落离线卡组先验）
+    pub skill_hints: Option<&'a BTreeMap<u32, i32>>,
 }
 
 /// 全量状态数组 → 生病位集：只取 `chara_effect_id`（文本库分类 **142**）的 1–6
@@ -166,6 +168,7 @@ impl MatsuriGame {
             noncard_friendship,
             chara_effects,
             story_id,
+            skill_hints,
         } = input;
         let turn = base.turn;
         // 事件帧：插件可能只发 id（效果表未收录时没有 `story`），先按 id 查本地表
@@ -186,6 +189,17 @@ impl MatsuriGame {
         // 局外状态（小切 / 正向思考）以帧为准（`to_base_game` 已写进 flags），
         // 这里**不再**套 `with_config` 的 `[pre]` 段，否则会重复施加。
         game.config = config;
+        game.rebuild_skill_pool_prior();
+        if let Some(hints) = skill_hints
+            && !hints.is_empty()
+        {
+            game.online_skill_snapshot = Some(game.data.skill_pool().snapshot_from_hints(
+                game.turn(),
+                hints,
+                game.uma().total_hints,
+                game.config.score.skill_eval.fallback_base_cost,
+            ));
+        }
         // 注释 1：这里的分配随后被整段覆盖；它只负责编成门禁与 `deck_warnings`。
         game.init_persons()?;
 
