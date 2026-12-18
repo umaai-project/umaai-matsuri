@@ -175,11 +175,11 @@
 
 | 状态 | 获得途径 | 效果 | 实现落点 |
 |---|---|---|---|
-| 切者 | 局内事件 `5007`（3% 档）或 `[pre] qie = "qiezhe"` | 技能花费 PT `-10%`，评分 PT 项 `×1.1` | `UmaFlagsExt::gain_qiezhe` / `MatsuriGame::with_config`（清小切） |
-| 小切 | 局外 `[pre] qie = "xiaoqie"` | 技能花费 PT `-4%`，评分 PT 项 `×1.04` | `MatsuriGame::with_config` 置 `UmaFlags::xiaoqie` |
+| 切者 | 局内事件 `5007`（3% 档）或 `[pre] qie = "qiezhe"` | 技能花费 PT `-10%`，终局技能估值折扣 `q = 0.10` | `UmaFlagsExt::gain_qiezhe` / `MatsuriGame::with_config`（清小切） |
+| 小切 | 局外 `[pre] qie = "xiaoqie"` | 技能花费 PT `-4%`，终局技能估值折扣 `q = 0.04` | `MatsuriGame::with_config` 置 `UmaFlags::xiaoqie` |
 | 心情盾 | 局外 `[pre] positive_thinking = N` | 每次干劲下降消耗 1 层抵消 | `MatsuriGame::with_config` 置 `positive_thinking_count` |
 
-- 切者与小切互斥（切者优先）；局内事件 `5007` 走数据自带 3% 档，不叠加 `BasicGame` 的 5% 近似；评分折算以 `data/constants.json` `pt_score_rate`（`1.88`）为准。
+- 切者与小切互斥（切者优先）；局内事件 `5007` 走数据自带 3% 档，不叠加 `BasicGame` 的 5% 近似；终局技能分由 `skill_eval.rs` 两段凹模型按折扣 `q`（`0.0 / 0.04 / 0.10`）与技能池原价合计统一计算（见 §6.1 与 [`hint_formula.md`](hint_formula.md)），取代旧的 `total_pt × pt_score_rate(1.88)` 线性口径。
 
 **实现落点**
 
@@ -196,7 +196,9 @@
 
 ### 6.1 手写训练员（`MatsuriTrainer`）
 
-- **目标函数**：`官方评分 = Σ status_point(夹取后) + PT × pt_score_rate`；训练员对 PT 施加 `[decks.*.trainer].pt_favor_rate`（当前默认值与各卡组档参数见 `data/matsuri_config.toml`），所有动作、事件与教诲分配折算到同一量纲。
+- **终局官方评分与目标函数**：
+  - **终局官方口径（`Game::score_parts` / `Game::calc_score`）**：`官方评分 = Σ status_point(夹取后) + uma.skill_score + eval_skill_score(skill_pt, 技能池, total_hints, q)`；技能分采用两段凹函数 + 溢出低斜率模型（参数见 `data/matsuri_config.toml` `[score.skill_eval]`，静态技能池见 `data/cardSkillPool.json`；在线帧提供 `skillHints` 时以实测已得技能池锚定，离线按马娘 / 卡组 / 剧本固定技能先验 + 继承估计，详见 [`hint_formula.md`](hint_formula.md)）。
+  - **手写估值**：训练员对单步 PT 增量仍施加 `[decks.*.trainer].pt_favor_rate`（各卡组档参数见 `data/matsuri_config.toml`），将所有动作、事件与教诲分配折算到同一量纲。
 - **动作打分（`Trainer::select_action`）**：
   1. 候选数为 1 直接选；全为教诲排列时交价值矩阵择优；生病/不擅长（不含仅变胖）且可治病时优先治病；
   2. 其余候选按 `成功收益 × (1 − 失败率) + 失败惩罚 × 失败率` 与资源期望打分，内部常数集中于 `value/model.rs`，策略旋钮由 `config.deck.trainer` 注入。
@@ -209,7 +211,7 @@
 
 - 支持三种搜索分配方案（`[search].scheme`）：**`race`（默认，自适应 CRN 配对 Racing + D-ARC 存活集与右尾保护）**、`ucb`（引擎原生 UCB）与 `sh`（引擎级 CRN 配对 SH / `PairedQuantileSh`）；以手写 `MatsuriTrainer` 作 fallback 与 rollout 基策（rollout 内禁用搜索防递归）；`[search].search_n` 为单候选 rollout 上限（`0` 退回手写档），`train` / `advice` / `event` 独立开关。
 - **作用面**：`train` 全候选搜索；`advice` 先按 `801` 去重，`race` 默认启用 `[search].advice_full_race = true`（对 120 候选做 `n=16` 粗筛→Top-24 样本复用再入配对淘汰，关闭时与 `sh` 同走价值矩阵剪枝 Top-32；`ucb` 保留 32→8..10 两段兼容路径）；离线开启 `[search].dynamic_fusion = true`（默认关闭）时对 `T23(20) / T47(6)` 融合方案执行对称 rollout 搜索；`event` 应用当前选项并沿 `event_queue` / `event_cursor` 续跑至终局（后续事件由手写基策选择）。
-- **口径与预算**：`MatsuriGame::search_score(pt_favor_rate)` 为搜索目标；中选下标按 `weighted_mean(radical_factor)` 计算；`fork_for_rollout(seed)` 按 `(seed, turn)` 独立派生规则流，每次搜索恰好消耗决策流 1 次 `next_u64`；当前无截断 leaf hook，生产 `max_depth = 0`。
+- **口径与预算**：`MatsuriGame::search_score(pt_favor_rate)` 为搜索目标：复用 `eval_skill_score_parts`，**仅对有效区间（`P ≤ C_max`）的技能分施加 `pt_favor_rate`**，溢出段（`P > C_max`）固定保持 `tail_slope` 不被放大，且 `search_score(1.0) == game.calc_score()`；搜索层 `pt_favor_rate` 与手写档 `[decks.*.trainer].pt_favor_rate` 解耦，默认取 `config.search.pt_favor_rate.unwrap_or(1.0)`（仅显式配置 `[search].pt_favor_rate` 时生效，SAU 下强制 `1.0`）；`SearchSummary.expected_score` 统一由各候选 `official_score` 按样本数加权直算，`MatsuriTerminal.pt` 记录纯真实技能点 `uma.skill_pt`。中选下标按 `weighted_mean(radical_factor)` 计算；`fork_for_rollout(seed)` 按 `(seed, turn)` 独立派生规则流，每次搜索恰好消耗决策流 1 次 `next_u64`；当前无截断 leaf hook，生产 `max_depth = 0`。
 - **SAU 终端效用**（`[search.sau]`，默认关闭）：`enabled = true` 要求 `scheme = "race"` 且 `[search.darc] enabled = false`，且 `pt_favor_rate <= 1.0`；构造搜索时仍强制 `pt_favor_rate = 1.0`、`radical_factor_max = 0.0`。所有搜索面（Train / Advice / Fusion / Event，含教诲 120 候选粗筛与阶段 2）的 rollout `score` 都覆写为 `U_τ(official_score)`，官方终局分只取 `MatsuriTerminal.official_score`。`SearchSummary.score_is_utility` 标记候选分与 `baseline` 为效用尺度；CLI 与记录层经 `display_score` / `display_score_baseline` 回落到 `official_score` / 加权官方均分，`expected_score` 与 `baseline_stdev` 在 SAU 下本身就是官方口径。
 
 ### 6.3 呈现与零漂移运气 / P90 早期重开口径
@@ -230,6 +232,7 @@
 
 | 机制点 | 数据字段 | 结算 / 呈现函数 | 测试落点 |
 |---|---|---|---|
+| 终局技能分估值 | `data/cardSkillPool.json`、`[score.skill_eval]` | `skill_eval.rs`、`game/traits.rs::score_parts`、`search/game.rs::search_score` | `skill_eval.rs` + `tests/{data,mechanics}.rs` + `search/tests_extra.rs` |
 | 手写与搜索训练员 | `[decks.*.trainer]`、`[search]` | `trainer.rs::select_action` / `select_event_choice`、`value/model.rs`、`search/trainer.rs` | `trainer.rs` / `value/model.rs` / `search/tests*.rs` + `tests/` |
 | 卡组配置解析与合并 | `data/matsuri_config.toml` `[decks.*]` | `deck_config.rs` | `deck_config.rs` |
 | 零漂移运气与 P90 早期重开 | `data/matsuri_config.toml` `[p90]` | `matsuri-core/src/luck.rs`、`matsuri-ai/src/{actual_action.rs,session.rs}`、`matsuri-cli/src/online.rs::render_luck_p90` | `luck.rs` / `actual_action.rs` / `session.rs` / `online.rs` 单测 |

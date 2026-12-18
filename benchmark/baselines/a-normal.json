@@ -5,7 +5,7 @@
   "qie": "none",
   "shield": 0,
   "config": {
-    "pt_favor_rate": 1.931954,
+    "pt_favor_rate": 1.0,
     "search_n": 8192,
     "search_group_size": 1024,
     "expected_search_stdev": 3300.0
@@ -16,10 +16,10 @@
       "search_n": 0,
       "seed0": 73200,
       "games": 100,
-      "score_mean": 84402.5,
-      "score_sd": 2236.8,
-      "pt_mean": 12621.9,
-      "pt_sd": 348.0,
+      "score_mean": 82831.2,
+      "score_sd": 2403.2,
+      "pt_mean": 9783.5,
+      "pt_sd": 295.9,
       "skill_pt_mean": 9783.5,
       "skill_pt_sd": 295.9
     },
@@ -28,12 +28,12 @@
       "search_n": 8192,
       "seed0": 73200,
       "games": 10,
-      "score_mean": 86567.8,
-      "score_sd": 1454.4,
-      "pt_mean": 12954.4,
-      "pt_sd": 367.3,
-      "skill_pt_mean": 10120.5,
-      "skill_pt_sd": 333.8
+      "score_mean": 84646.9,
+      "score_sd": 1333.8,
+      "pt_mean": 9871.0,
+      "pt_sd": 218.7,
+      "skill_pt_mean": 9871.0,
+      "skill_pt_sd": 218.7
     }
   ]
 }

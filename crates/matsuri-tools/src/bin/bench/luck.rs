@@ -439,8 +439,8 @@ pub(crate) fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
         let delta = last.expected - first.expected;
         let b = delta / f64::from(span);
         let reg = ols_slope(&train_rows).unwrap_or(0.0);
-        let score = game.uma().calc_score()?;
-        let pt = game.uma().total_pt()?;
+        let score = game.calc_score()?;
+        let pt = game.uma().skill_pt;
         let final_row = rows.last().unwrap_or(last);
         writeln!(
             out,

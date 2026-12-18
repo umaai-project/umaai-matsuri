@@ -232,7 +232,7 @@ impl Facts {
             };
             let view = out.view;
             let score = out.game.search_score(1.0).unwrap_or(f64::NAN);
-            let parts = out.game.uma().score_parts().map_or([0; 7], |parts| {
+            let parts = out.game.score_parts().map_or([0; 7], |parts| {
                 let mut out = [0i32; 7];
                 out[..5].copy_from_slice(&parts.five_status);
                 out[5] = parts.pt;

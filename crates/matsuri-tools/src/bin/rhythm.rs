@@ -347,8 +347,8 @@ fn play_one<T: Trainer<MatsuriGame>>(
     game.run_full_game(trainer, &mut rng)?;
     let view = game.view();
     Ok((
-        game.uma().calc_score()?,
-        game.uma().total_pt()?,
+        game.calc_score()?,
+        game.uma().skill_pt,
         view.resources.act_level,
     ))
 }

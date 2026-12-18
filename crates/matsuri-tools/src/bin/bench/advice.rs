@@ -171,10 +171,7 @@ pub(crate) fn cmd_advice_diag(env: &Env, args: &[String]) -> Result<()> {
     driver_cfg.search.search_n = driver_n;
     let rollout_trainer = MatsuriTrainer::new(base_cfg.clone());
     let no_route_trainer = MatsuriTrainer::new(base_cfg.clone()).with_ignore_route_prior(true);
-    let pt_favor = base_cfg
-        .search
-        .pt_favor_rate
-        .unwrap_or(base_cfg.deck.trainer.pt_favor_rate);
+    let pt_favor = base_cfg.search.pt_favor_rate.unwrap_or(1.0);
 
     let out_path = PathBuf::from(&out_dir);
     std::fs::create_dir_all(&out_path)
@@ -790,10 +787,7 @@ pub(crate) fn cmd_advice_coarse_audit(env: &Env, args: &[String]) -> Result<()> 
     let mut driver_cfg = base_cfg.clone();
     driver_cfg.search.search_n = opts.driver_n;
     let rollout_trainer = MatsuriTrainer::new(base_cfg.clone());
-    let pt_favor = base_cfg
-        .search
-        .pt_favor_rate
-        .unwrap_or(base_cfg.deck.trainer.pt_favor_rate);
+    let pt_favor = base_cfg.search.pt_favor_rate.unwrap_or(1.0);
 
     let mut csv_out = match &opts.out_dir {
         Some(dir) => {

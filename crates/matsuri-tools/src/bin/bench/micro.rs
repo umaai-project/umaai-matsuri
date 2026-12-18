@@ -94,7 +94,7 @@ pub(crate) fn cmd_micro(env: &Env, args: &[String]) -> Result<()> {
         );
     });
     println!("explain_action         {explain_ns:10.1}  (choose + 全量打分)");
-    let pt_favor = game.config.deck.trainer.pt_favor_rate;
+    let pt_favor = game.config.search.pt_favor_rate.unwrap_or(1.0);
     let score_ns = bench(iters, || {
         black_box(game.search_score(pt_favor).ok());
     });

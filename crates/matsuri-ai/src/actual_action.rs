@@ -601,6 +601,7 @@ mod tests {
             story_id: None,
             proper_ground: Vec::new(),
             proper_distance: Vec::new(),
+            skill_hints: None,
         };
         frame.status.turn = turn;
         frame.status.vital = 60;

@@ -353,8 +353,8 @@ pub(crate) fn cmd_diverge(env: &Env, args: &[String]) -> Result<()> {
         total_rows += rows.len();
 
         let uma = game.uma();
-        let score = uma.calc_score()?;
-        let pt = uma.total_pt()?;
+        let score = game.calc_score()?;
+        let pt = uma.skill_pt;
         let stat_cap_hits = uma
             .five_status
             .iter()

@@ -502,10 +502,10 @@ fn run_to_end<T: Trainer<MatsuriGame>>(
 
 /// 终局观测（评分七分量 + 五维终值 + PT + 演目 Lv）
 fn observe(game: &MatsuriGame) -> Result<Observation> {
-    let parts = game.uma().score_parts()?;
+    let parts = game.score_parts()?;
     Ok(Observation {
         score: parts.total(),
-        pt: game.uma().total_pt()?,
+        pt: game.uma().skill_pt,
         skill: parts.skill,
         five_score: parts.five_status,
         five: game.uma().five_status,

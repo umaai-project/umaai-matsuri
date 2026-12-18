@@ -92,8 +92,8 @@ pub(crate) fn play_from_template(
     let mut rng = StdRng::seed_from_u64(seed);
     game.run_full_game(trainer, &mut rng)?;
     Ok(Outcome {
-        score: game.uma().calc_score()?,
-        pt: game.uma().total_pt()?,
+        score: game.calc_score()?,
+        pt: game.uma().skill_pt,
         skill_pt: game.uma().skill_pt,
         turn: game.turn(),
     })

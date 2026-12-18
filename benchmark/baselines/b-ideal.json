@@ -5,7 +5,7 @@
   "qie": "xiaoqie",
   "shield": 2,
   "config": {
-    "pt_favor_rate": 1.931954,
+    "pt_favor_rate": 1.0,
     "search_n": 8192,
     "search_group_size": 1024,
     "expected_search_stdev": 3300.0
@@ -16,10 +16,10 @@
       "search_n": 0,
       "seed0": 73200,
       "games": 100,
-      "score_mean": 88429.5,
-      "score_sd": 1738.6,
-      "pt_mean": 13162.6,
-      "pt_sd": 368.9,
+      "score_mean": 87403.1,
+      "score_sd": 1921.9,
+      "pt_mean": 10381.4,
+      "pt_sd": 317.5,
       "skill_pt_mean": 10381.4,
       "skill_pt_sd": 317.5
     },
@@ -28,12 +28,12 @@
       "search_n": 8192,
       "seed0": 73200,
       "games": 10,
-      "score_mean": 89775.0,
-      "score_sd": 1160.0,
-      "pt_mean": 13666.4,
-      "pt_sd": 262.5,
-      "skill_pt_mean": 10835.2,
-      "skill_pt_sd": 232.9
+      "score_mean": 88889.1,
+      "score_sd": 1162.5,
+      "pt_mean": 10637.5,
+      "pt_sd": 410.8,
+      "skill_pt_mean": 10637.5,
+      "skill_pt_sd": 410.8
     }
   ]
 }

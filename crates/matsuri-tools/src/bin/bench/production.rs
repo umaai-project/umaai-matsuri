@@ -419,12 +419,9 @@ pub(crate) fn cmd_root(env: &Env, args: &[String]) -> Result<()> {
     let dump_state = args.iter().any(|arg| arg == "--dump-state");
     let config = env.config.clone();
     let (game, actions) = capture_root(env, &config, seed, turn)?;
-    // 与 MatsuriSearchTrainer::new 同口径：内核参数取引擎配置，预算与 PT 偏好取剧本配置
+    // 与 MatsuriSearchTrainer::new 同口径：内核参数取引擎配置，搜索 PT 偏好默认 1.0（仅显式覆写生效）
     let mut search_config = env.engine.search.clone().with_search_n(search_n);
-    search_config.pt_favor_rate = config
-        .search
-        .pt_favor_rate
-        .unwrap_or(config.deck.trainer.pt_favor_rate);
+    search_config.pt_favor_rate = config.search.pt_favor_rate.unwrap_or(1.0);
     println!(
         "# seed={seed} turn={turn} candidates={} search_n={search_n} ucb={} parallel={} threads={:?}",
         actions.len(),
@@ -490,7 +487,7 @@ pub(crate) fn cmd_root(env: &Env, args: &[String]) -> Result<()> {
         black_box(black_box(&game).fork_for_rollout(rollout_seed));
     });
     println!("fork_for_rollout       {fork_ns:10.1}");
-    let pt = config.deck.trainer.pt_favor_rate;
+    let pt = config.search.pt_favor_rate.unwrap_or(1.0);
     let search = FlatSearch::<MatsuriGame>::new(search_config)
         .with_rollout_trainer(MatsuriTrainer::new(config));
     let rollout_ns = bench(50, || {
