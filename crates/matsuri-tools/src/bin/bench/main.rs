@@ -18,6 +18,7 @@
 //! - bench gate [--games 64] [--seed 30000000] [--search-n 128]  高收益快门禁（蒸馏正向 / 切单调 / Race+D-ARC 确定性）
 //! - bench diverge --games 32 --seed 40000000 --search-n 512 --out logs/diverge/speed  搜索 vs 手写分歧聚类与终局归因采样
 //! - bench advice-diag --games 10 --seed 42000000 --coarse-n 64 --fine-n 256 --out logs/advice_diag/default  全 120 教诲漏剪与 801 锁定诊断
+//! - bench advice-coarse-audit --games 4 --truth-n 512 --lambda 0.25  P0-2 教诲两段粗筛 J/均值 Top-1/Top-3 召回率与遗憾离线审计
 //! - bench prof <子命令> [原参数] --freq 997 --out SVG  pprof 火焰图 + 自耗时 TopN（需 `--features profile`）
 //! - bench ... --matsuri-config <完整配置>  测卡 / 扫参专用：显式载入完整
 //!   `matsuri_config.toml`（含 `[decks.*]` 变体），不读仓内默认层；玩家 CLI 不暴露该入口
@@ -516,10 +517,11 @@ fn main() -> Result<()> {
         "gate" => cmd_gate(&env, &args),
         "diverge" => cmd_diverge(&env, &args),
         "advice-diag" => cmd_advice_diag(&env, &args),
+        "advice-coarse-audit" => cmd_advice_coarse_audit(&env, &args),
         #[cfg(feature = "profile")]
         "prof" => prof::cmd_prof(&env, &args),
         other => bail!(
-            "未知子命令: {other}（可选 game / luck / distill / diverge / advice-diag / micro / root / trace / stages / parts / flat / allocs / baseline / gate）"
+            "未知子命令: {other}（可选 game / luck / distill / diverge / advice-diag / advice-coarse-audit / micro / root / trace / stages / parts / flat / allocs / baseline / gate）"
         ),
     }
 }
