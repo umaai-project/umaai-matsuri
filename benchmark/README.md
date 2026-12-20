@@ -29,6 +29,9 @@
 | 搜索档 N=1024 参数测试（基线 + SAU 同种子扫描） | `30,000,100–30,000,599`（2026-12-17 登记并跑完：5 卡组 × 500 局基线 + SAU 两臂；调参试点复用前 20 种子 × 3 非盲测档，见 race_sau.md §6.8） |
 | 搜索档 N=1024 参照组初筛（Baseline D-ARC vs P0 vs APEX） | `30,001,000–30,001,199`（5 卡组 × 200 局；16 局冒烟复用前 16 种子） |
 | 搜索档 N=1024 参照组独立复核（预留） | `30,001,500–30,001,699`（不参与选参） |
+| P1 冲顶 Rollout 无搜索自检（`--search-n 0`） | `30,002,000–30,004,047`（5 卡组 × 2,048 局初筛） |
+| P1 冲顶 Rollout 搜索档初筛（`N=1024`） | `30,005,000–30,005,199`（5 卡组 × 200 局；先 100 局漏斗验真） |
+| P1 离线 RL 训练自博弈块 | `40,000,000–49,999,999`（仅 3 主卡组训练，严禁触碰影子卡组） |
 
 ## 延伸指针
 
@@ -50,6 +53,8 @@ cargo build --locked --release -p matsuri-tools --bin bench
 ./target/release/bench game --search-n 0 --no-distilled --uma 105902 --seed 500000 --games 2048
 # 外部权重覆盖（实验；支持 TOML/JSON，与 --search-n >0 互斥）
 ./target/release/bench game --distilled-policy data/distilled.toml --uma 105902 --seed 500000 --games 2048
+# 搜索档 rollout 独立权重覆盖（实验；仅替换 rollout 教师，保持根部 fallback 与运气锚点不变）
+./target/release/bench game --search-n 1024 --rollout-distilled benchmark/_local/p1_peak_rollout/distilled_peak.toml --seed 30005000 --games 100
 ```
 
 - 结构（`crates/matsuri-core/src/distilled_head.rs`）：`State (12) + Cand (13) + group_bias[15][24] → ReLU(24) → clamp(±1500)`（1,009 个 `f32` 参数，0 堆分配，标准化已融合进首层权重）。`State` 含回合、体力、干劲、合宿状态与倒计时、检查点缺口与倒计时、友人段数与可用性、异常标记、五维最小上限余量及同回合最高彩圈数；`Cand` 含五维/PT 期望增益、预期体力变化与溢出、失败率、彩圈、演目缺口及同回合相对手写差（`hand_gap_to_best` / `hand_gap_to_best_train`）。

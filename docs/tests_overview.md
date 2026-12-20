@@ -3,7 +3,7 @@
 > **前期验证以对话核对为主**：机制以 [`mechanism.md`](mechanism.md) 与 [`stubs.md`](stubs.md) 为准，不用测试代替机制确认。
 > **环境与基准约定**：测试路径统一经 `matsuri_core::testing` 取仓根；**测试基准马娘 = 105902（目白多伯）**，106301 / 106302 仅作「铁心」专项验证（不作普适基线）。
 > **CI 门禁**：`cargo fmt`（仓内 6 crate `--check`）、`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --release` 与 `deslop-please --allow .deslop-please.allow`（当前 `continue-on-error: true`；详见 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）。
-> **Python 工具链单测**：`python -m unittest scripts/test_verify_tools.py`（覆盖 `search_check` / `merge_verify` / `merge_luck` / `colab_verify` / `fit_distilled` 5 个活跃验证工具，离线可跑）。
+> **Python 工具链单测**：`python -m unittest scripts/test_verify_tools.py scripts/test_peak_rollout.py`（覆盖 `search_check` / `merge_verify` / `merge_luck` / `colab_verify` / `fit_distilled` / `train_peak_rollout` 6 个活跃工具，离线可跑）。
 
 ## 1. 分 crate 测试布局
 
