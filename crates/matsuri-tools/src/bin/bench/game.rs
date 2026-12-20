@@ -9,11 +9,21 @@ pub(crate) fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
     let warmup = parse_usize(args, "--warmup", 1)?;
     let policy_file = parse_arg(args, "--distilled-policy");
     if args.iter().any(|arg| arg == "--distilled-policy") && policy_file.is_none() {
-        bail!("--distilled-policy 需要 JSON 权重文件路径");
+        bail!("--distilled-policy 需要权重文件路径");
+    }
+    let rollout_policy_file = parse_arg(args, "--rollout-distilled");
+    if args.iter().any(|arg| arg == "--rollout-distilled") && rollout_policy_file.is_none() {
+        bail!("--rollout-distilled 需要权重文件路径");
     }
     let no_distilled = args.iter().any(|arg| arg == "--no-distilled");
     if policy_file.is_some() && no_distilled {
         bail!("--distilled-policy 与 --no-distilled 互斥");
+    }
+    if rollout_policy_file.is_some() && no_distilled {
+        bail!("--rollout-distilled 与 --no-distilled 互斥");
+    }
+    if policy_file.is_some() && rollout_policy_file.is_some() {
+        bail!("--distilled-policy 与 --rollout-distilled 互斥");
     }
     let default_n = if policy_file.is_some() {
         0
@@ -22,7 +32,10 @@ pub(crate) fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
     };
     let search_n = parse_usize(args, "--search-n", default_n)?;
     if policy_file.is_some() && search_n > 0 {
-        bail!("--distilled-policy 仅用于无搜索策略；请省略 --search-n 或设为 0");
+        bail!("--distilled-policy 仅用于无搜索策略；搜索 rollout 覆盖请改用 --rollout-distilled");
+    }
+    if rollout_policy_file.is_some() && search_n == 0 {
+        bail!("--rollout-distilled 仅用于 --search-n > 0；无搜索自检请改用 --distilled-policy");
     }
 
     let mut config = env.config.clone();
@@ -61,6 +74,10 @@ pub(crate) fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
     }
     if no_distilled {
         config.distilled = None;
+    }
+    if let Some(path) = rollout_policy_file {
+        let policy = matsuri_core::DistilledPolicy::load_file(Path::new(&path))?;
+        config.rollout_distilled = Some(Arc::new(policy));
     }
     if search_n > 0 {
         let trainer = MatsuriSearchTrainer::new(

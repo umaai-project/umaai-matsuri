@@ -113,7 +113,7 @@ impl MatsuriSearchTrainer {
         let fallback = MatsuriTrainer::new(config.clone());
         let probe = Arc::new(Mutex::new(Vec::new()));
         let searcher = FlatSearch::<MatsuriGame>::new(search.clone())
-            .with_rollout_trainer(MatsuriTrainer::new(config.clone()))
+            .with_rollout_trainer(MatsuriTrainer::for_rollout(config.clone()))
             .with_parallel(true)
             .with_probe(Arc::clone(&probe));
         let advice_coarse_n = if advice_coarse_enabled {
@@ -130,13 +130,13 @@ impl MatsuriSearchTrainer {
                 full_cfg.search_n = advice_coarse_n;
                 full_cfg.record_ordered_rollouts = advice_coarse_enabled;
                 FlatSearch::<MatsuriGame>::new(full_cfg)
-                    .with_rollout_trainer(MatsuriTrainer::new(config.clone()))
+                    .with_rollout_trainer(MatsuriTrainer::for_rollout(config.clone()))
                     .with_parallel(true)
             });
         let fusion_search = config.search.dynamic_fusion.then(|| {
             FlatSearch::<MatsuriGame>::new(search.clone())
                 .with_rollout_trainer(
-                    MatsuriTrainer::new(config.clone()).with_ignore_route_prior(true),
+                    MatsuriTrainer::for_rollout(config.clone()).with_ignore_route_prior(true),
                 )
                 .with_parallel(true)
                 .with_probe(Arc::clone(&probe))
@@ -148,7 +148,7 @@ impl MatsuriSearchTrainer {
         coarse_cfg.radical_factor_max = 0.0;
         coarse_cfg.record_ordered_rollouts = darc_enabled;
         let coarse_advice = FlatSearch::<MatsuriGame>::new(coarse_cfg)
-            .with_rollout_trainer(MatsuriTrainer::new(config.clone()))
+            .with_rollout_trainer(MatsuriTrainer::for_rollout(config.clone()))
             .with_parallel(true);
         let offline_luck = OfflineLuckState::new(config.p90.clone())?;
         let trainer = Self {
@@ -439,7 +439,7 @@ impl MatsuriSearchTrainer {
         cfg.record_ordered_rollouts = false;
         self.unbiased_eval = Some(
             FlatSearch::<MatsuriGame>::new(cfg)
-                .with_rollout_trainer(MatsuriTrainer::new(self.rollout_config.clone()))
+                .with_rollout_trainer(MatsuriTrainer::for_rollout(self.rollout_config.clone()))
                 .with_parallel(true),
         );
         self

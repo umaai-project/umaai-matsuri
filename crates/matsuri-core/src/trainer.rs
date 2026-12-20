@@ -84,10 +84,25 @@ pub struct MatsuriTrainer {
 impl MatsuriTrainer {
     /// 用剧本配置构造训练员（纯手写，不含任何搜索）
     ///
-    /// 配置同目录带 `distilled.toml` 时自动启用蒸馏打分；搜索档的 fallback / rollout
-    /// 教师走同一构造，因此全链路一致。
+    /// 配置同目录带 `distilled.toml` 时自动启用蒸馏打分；根部 `fallback` 与无搜索档走本入口。
     pub fn new(config: MatsuriConfig) -> Self {
         let policy = config.distilled.clone();
+        Self {
+            policy,
+            config,
+            ignore_route_prior: false,
+        }
+    }
+
+    /// 构造搜索 rollout 专用训练员：优先使用 `config.rollout_distilled`，缺省回落 `config.distilled`
+    ///
+    /// 与 [`Self::new`] 解耦，允许搜索档 rollout 挂载独立冲顶权重，同时保持根部 `fallback` 与运气锚点不变。
+    #[must_use]
+    pub fn for_rollout(config: MatsuriConfig) -> Self {
+        let policy = config
+            .rollout_distilled
+            .clone()
+            .or_else(|| config.distilled.clone());
         Self {
             policy,
             config,
@@ -1212,5 +1227,66 @@ mod tests {
         game.plan = game.derive_plan();
         game.friend.out_used = vec![true, true, true, false, false];
         assert_eq!(MatsuriTrainer::friend_outing_deadline(&game), None);
+    }
+
+    /// `for_rollout` 优先消费 `rollout_distilled`，缺省回落 `distilled`，且不影响 `new`
+    #[test]
+    fn for_rollout_uses_rollout_distilled_and_isolates_fallback() {
+        let mut game = crate::testing::sample_game_with_uma(100101);
+        game.turn = 20;
+        game.plan = game.derive_plan();
+        game.uma_mut().vital = 80;
+        game.uma_mut().motivation = 5;
+        let actions = vec![Action::Train(0), Action::Train(1), Action::Rest];
+
+        let mut cfg = MatsuriConfig {
+            distilled: Some(std::sync::Arc::new(DistilledPolicy::zero())),
+            ..MatsuriConfig::default()
+        };
+
+        let base_new = MatsuriTrainer::new(cfg.clone())
+            .explain_action(&game, &actions)
+            .expect("base new");
+        let base_rollout = MatsuriTrainer::for_rollout(cfg.clone())
+            .explain_action(&game, &actions)
+            .expect("base rollout");
+        assert_eq!(
+            base_new.candidates, base_rollout.candidates,
+            "rollout_distilled 为 None 时应与 new 逐位一致"
+        );
+
+        let mut raw_toml = String::from("version = 3\nhidden = 24\nw_state = [\n");
+        for _ in 0..24 {
+            raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+        }
+        raw_toml.push_str("]\nw_cand = [\n");
+        for _ in 0..24 {
+            raw_toml
+                .push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+        }
+        raw_toml.push_str("]\ngroup_bias = [\n");
+        for g in 0..15 {
+            if g == 11 {
+                raw_toml.push_str("  [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+            } else {
+                raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+            }
+        }
+        raw_toml.push_str("]\nb1 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\n");
+        raw_toml.push_str("w2 = [1200.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\nb2 = 0.0\n");
+        let peak = DistilledPolicy::parse_toml(&raw_toml).expect("解析构造冲顶权重");
+        cfg.rollout_distilled = Some(std::sync::Arc::new(peak));
+
+        let after_new = MatsuriTrainer::new(cfg.clone())
+            .explain_action(&game, &actions)
+            .expect("new 不受 rollout_distilled 影响");
+        let after_rollout = MatsuriTrainer::for_rollout(cfg)
+            .explain_action(&game, &actions)
+            .expect("for_rollout 应启用 rollout_distilled");
+        assert_eq!(after_new.candidates, base_new.candidates);
+        assert!(
+            (after_rollout.candidates[2].1 - base_rollout.candidates[2].1 - 1200.0).abs() < 1e-6,
+            "Rest（group=11）在 for_rollout 下应获得 +1200 残差"
+        );
     }
 }

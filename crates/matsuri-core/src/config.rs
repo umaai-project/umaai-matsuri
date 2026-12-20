@@ -45,6 +45,11 @@ pub struct MatsuriConfig {
     /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录读取。
     #[serde(skip)]
     pub distilled: Option<Arc<DistilledPolicy>>,
+    /// 搜索 rollout 教师专用蒸馏权重（`None` = 沿用 `distilled`）
+    ///
+    /// 仅由 [`crate::MatsuriTrainer::for_rollout`] 消费，与根部 `fallback` / 运气追踪锚点解耦。
+    #[serde(skip)]
+    pub rollout_distilled: Option<Arc<DistilledPolicy>>,
     /// 轻量教诲宏观排序头权重（独立 `advice_head.toml`；`None` = 使用手写 `slot_value`）
     ///
     /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录按需读取。
@@ -649,6 +654,9 @@ impl MatsuriConfig {
         if let Some(policy) = &self.distilled {
             policy.validate()?;
         }
+        if let Some(policy) = &self.rollout_distilled {
+            policy.validate()?;
+        }
         if let Some(head) = &self.advice_head {
             head.validate()?;
         }
@@ -728,6 +736,7 @@ impl Default for MatsuriConfig {
             p90: P90Config::default(),
             score: ScoreConfig::default(),
             distilled: None,
+            rollout_distilled: None,
             advice_head: None,
             decks: Arc::new(DeckTable::default()),
             deck: Arc::new(DeckParams::default()),

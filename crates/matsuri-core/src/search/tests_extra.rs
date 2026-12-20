@@ -1693,3 +1693,83 @@ fn advice_coarse_p02_respects_keep_topk_protects_hand_and_runs_t23_t35() {
             .any(|c| c.index == summary.hand_index)
     );
 }
+
+/// `rollout_distilled` 为 `None` 时搜索结果逐位一致；设置时仅替换 rollout 教师，不改变根部 `hand_index`
+#[test]
+fn rollout_distilled_isolates_root_fallback_and_keeps_default_exact() {
+    let mut game = crate::testing::sample_game();
+    game.turn = 20;
+    game.stage = Stage::Train;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    game.base.distribution = vec![Vec::new(); 5];
+    game.uma_mut().vital = 80;
+    game.uma_mut().motivation = 5;
+    let actions = vec![Action::Train(0), Action::Train(1), Action::Rest];
+
+    let mut base_cfg = game.config.clone();
+    base_cfg.search.scheme = SearchSchemeKind::Race;
+    base_cfg.search.search_n = 16;
+    base_cfg.search.darc.enabled = false;
+    base_cfg.distilled = Some(Arc::new(crate::DistilledPolicy::zero()));
+    base_cfg.rollout_distilled = None;
+
+    let base_trainer =
+        MatsuriSearchTrainer::new(base_cfg.clone(), SearchConfig::default().with_search_n(16))
+            .expect("base trainer");
+    let mut rng_a = StdRng::seed_from_u64(9950);
+    let pick_a = base_trainer
+        .select_action(&game, &actions, &mut rng_a)
+        .expect("base search");
+    let sum_a = base_trainer.last_search().expect("base summary");
+
+    // 显式写入与 distilled 相同的零权重到 rollout_distilled，搜索结果应逐位一致
+    let mut same_cfg = base_cfg.clone();
+    same_cfg.rollout_distilled = Some(Arc::new(crate::DistilledPolicy::zero()));
+    let same_trainer =
+        MatsuriSearchTrainer::new(same_cfg, SearchConfig::default().with_search_n(16))
+            .expect("same trainer");
+    let mut rng_b = StdRng::seed_from_u64(9950);
+    let pick_b = same_trainer
+        .select_action(&game, &actions, &mut rng_b)
+        .expect("same search");
+    let sum_b = same_trainer.last_search().expect("same summary");
+    assert_eq!(pick_a, pick_b);
+    assert_eq!(sum_a, sum_b);
+
+    // 替换 rollout_distilled 为强烈偏好 Rest 的权重，根部 fallback 的 hand_index 必须保持不变
+    let mut raw_toml = String::from("version = 3\nhidden = 24\nw_state = [\n");
+    for _ in 0..24 {
+        raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+    }
+    raw_toml.push_str("]\nw_cand = [\n");
+    for _ in 0..24 {
+        raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+    }
+    raw_toml.push_str("]\ngroup_bias = [\n");
+    for g in 0..15 {
+        if g == 11 {
+            raw_toml.push_str("  [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+        } else {
+            raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+        }
+    }
+    raw_toml.push_str("]\nb1 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\n");
+    raw_toml.push_str("w2 = [1200.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\nb2 = 0.0\n");
+    let peak = crate::DistilledPolicy::parse_toml(&raw_toml).expect("解析构造冲顶权重");
+
+    let mut peak_cfg = base_cfg;
+    peak_cfg.rollout_distilled = Some(Arc::new(peak));
+    let peak_trainer =
+        MatsuriSearchTrainer::new(peak_cfg, SearchConfig::default().with_search_n(16))
+            .expect("peak trainer");
+    let mut rng_c = StdRng::seed_from_u64(9950);
+    peak_trainer
+        .select_action(&game, &actions, &mut rng_c)
+        .expect("peak search");
+    let sum_c = peak_trainer.last_search().expect("peak summary");
+    assert_eq!(
+        sum_c.hand_index, sum_a.hand_index,
+        "rollout_distilled 不应改变根部 fallback 的 hand_index"
+    );
+}

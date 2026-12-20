@@ -2,7 +2,8 @@
 //!
 //! 用法（仓根执行，先 cargo build --release --offline -p matsuri-tools）：
 //! - bench game --games 20 --seed 61444 --search-n 0  整局耗时 + 终局 CSV（手写档；缺省走配置 search_n=8192）
-//! - 手写档默认带 `distilled.toml` 蒸馏；`--no-distilled` 回到纯手写，`--distilled-policy <json>` 覆盖权重
+//! - 手写档默认带 `distilled.toml` 蒸馏；`--no-distilled` 回到纯手写，`--distilled-policy <path>` 覆盖无搜索权重，`--rollout-distilled <path>` 覆盖搜索档 rollout 权重
+//! - bench rl-sample --games 1024 --seed 40000000 --temp 200 --out path.rlsamp  并行 Softmax 自博弈轨迹采样（紧凑二进制）
 //! - bench luck --games 20 --seed 73200 --search-n 2048 [--assert-darc-deadzone] [--gate]
 //!   MCTS 自博弈逐决策 expected_score，输出零漂移与 D-ARC 死区门禁
 //! - bench micro --turn 32 --iters 2000            决策链分段 ns/op（含教诲分配热链）
@@ -506,6 +507,7 @@ fn main() -> Result<()> {
         "game" => cmd_game(&env, &args),
         "luck" => cmd_luck(&env, &args),
         "distill" => cmd_distill(&env, &args),
+        "rl-sample" => cmd_rl_sample(&env, &args),
         "micro" => cmd_micro(&env, &args),
         "root" => cmd_root(&env, &args),
         "trace" => cmd_trace(&env, &args),
@@ -521,7 +523,7 @@ fn main() -> Result<()> {
         #[cfg(feature = "profile")]
         "prof" => prof::cmd_prof(&env, &args),
         other => bail!(
-            "未知子命令: {other}（可选 game / luck / distill / diverge / advice-diag / advice-coarse-audit / micro / root / trace / stages / parts / flat / allocs / baseline / gate）"
+            "未知子命令: {other}（可选 game / luck / distill / rl-sample / diverge / advice-diag / advice-coarse-audit / micro / root / trace / stages / parts / flat / allocs / baseline / gate）"
         ),
     }
 }
@@ -569,6 +571,7 @@ mod micro;
 mod production;
 #[cfg(feature = "profile")]
 mod prof;
+mod rl_sample;
 
 use advice::*;
 use allocs::*;
@@ -579,3 +582,4 @@ use game::*;
 use luck::*;
 use micro::*;
 use production::*;
+use rl_sample::*;
