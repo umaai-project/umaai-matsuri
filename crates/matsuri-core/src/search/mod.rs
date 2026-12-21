@@ -136,7 +136,9 @@ pub struct SearchCandidate {
     pub official_stdev: f64,
     /// 育成失败（自选赛未达标）比例（0.0–1.0；无样本时为 0.0）
     pub career_failed_rate: f64,
-    /// 相对 `chosen` 的 CRN 配对差分标准误（`chosen` 自身及无 ≥2 对公共有效样本时为 `None`）
+    /// 相对 `chosen` 的 CRN 配对差分标准误（与 [`SearchSummary::display_score`] 同量纲；
+    /// 非效用模式为搜索分尺度，APEX 且 `pt_favor_rate == 1.0` 时经无损逆映射为官方分尺度；
+    /// `chosen` 自身、不可逆效用模式及无 ≥2 对公共有效样本时为 `None`）
     pub paired_se: Option<f64>,
     /// 该候选是否在 `Race` / `Sh` 搜索过程中被提前淘汰（存活至终局集或非淘汰制搜索为 `false`）
     pub eliminated: bool,
@@ -252,8 +254,10 @@ pub struct MatsuriSearchTrainer {
     unbiased_eval: Option<FlatSearch<MatsuriGame>>,
     /// 供 `with_unbiased_eval_n` 构造 rollout 教师的剧本配置快照
     rollout_config: MatsuriConfig,
-    /// 手写基策：fallback + rollout 教师（不带任何搜索）
+    /// 手写基策：fallback 决策与手写锚点（不带任何搜索）
     fallback: MatsuriTrainer,
+    /// 搜索 rollout 专用训练员（与 `FlatSearch` 共享 `for_rollout` 权重，供事件搜索等路径统一推演）
+    rollout_trainer: MatsuriTrainer,
     /// 搜索作用面（来自 `matsuri_config [search]`）
     scope: SearchScopeConfig,
     /// 搜索排序的 PT 偏好（与手写剪枝同口径）
@@ -310,6 +314,19 @@ impl MatsuriSearchTrainer {
     #[must_use]
     pub(crate) fn is_utility_mode(&self) -> bool {
         self.scope.sau.is_enabled() || self.scope.apex.is_enabled()
+    }
+
+    /// 当前有序 rollout 效用样本是否可无损逆映射回官方分（APEX 且 `pt_favor_rate == 1.0`）
+    #[must_use]
+    pub(crate) fn can_invert_ordered_to_official(&self) -> bool {
+        self.scope.apex.is_enabled() && (self.pt_favor_rate - 1.0).abs() <= 1e-12
+    }
+
+    /// 将单条候选的 APEX 有序效用样本还原为官方分样本（调用前须确认 [`Self::can_invert_ordered_to_official`]）
+    pub(crate) fn map_ordered_row_for_display(&self, row: &[Option<f64>]) -> Vec<Option<f64>> {
+        row.iter()
+            .map(|slot| slot.and_then(|u| self.scope.apex.invert_score(u, self.apex_ref_score)))
+            .collect()
     }
 
     /// SAU / APEX 启用时把 rollout 的搜索分覆写为终局效用值；关闭时原样返回

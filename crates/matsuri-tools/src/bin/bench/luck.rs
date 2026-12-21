@@ -106,15 +106,10 @@ impl LuckTrainer {
             .chosen_unbiased_official_score
             .unwrap_or(chosen_official);
         let hand_official = hand_cand.map_or(chosen_official, |candidate| candidate.official_score);
-        let raw_best = summary
-            .candidates
-            .iter()
-            .map(|candidate| candidate.official_score)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let best_official = if raw_best.is_finite() {
-            raw_best
-        } else {
+        let best_official = if chosen_official.is_finite() {
             chosen_official
+        } else {
+            summary.expected_score
         };
         let rollout_stdev = chosen_cand
             .map(|candidate| candidate.official_stdev)
@@ -331,7 +326,7 @@ pub(crate) fn summarize_zero_drift(
     })
 }
 
-/// 估分与零漂移运气验证：`bench luck --games 20 --seed 73200 --search-n 2048 [--per-turn] [--time-limit-secs 600] [--out path]`
+/// 估分与零漂移运气验证：`bench luck --games 20 --seed 73200 --search-n 2048 [--apex] [--per-turn] [--time-limit-secs 600] [--out path]`
 ///
 /// 整局用搜索训练员推进，同时记录 Train 与 Advice 决策面的零漂移 TD 运气与 P90 快照；
 /// 每完成一局立刻 `flush`，`--time-limit-secs > 0` 时按软截断停开新局并收尾当前局。
@@ -341,12 +336,40 @@ pub(crate) fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
     let search_n = parse_usize(args, "--search-n", env.config.search.search_n)?;
     let time_limit_secs = parse_usize(args, "--time-limit-secs", 0)? as u64;
     let out_path = parse_arg(args, "--out");
+    let apex_flag = args.iter().any(|arg| arg == "--apex");
     anyhow::ensure!(
         search_n > 0,
         "--search-n 必须大于 0（0 = 手写档，无搜索估分）"
     );
     let mut config = env.config.clone();
     config.search.search_n = search_n;
+    if apex_flag {
+        config.search.darc.enabled = false;
+        config.search.sau.enabled = false;
+        config.search.apex.enabled = true;
+        let data_root = env.root.join(DATA_ROOT);
+        let dist_path = data_root.join(config.distilled_file_name());
+        if dist_path.exists() {
+            let policy = matsuri_core::DistilledPolicy::load_file(&dist_path)
+                .with_context(|| format!("载入 APEX 蒸馏权重失败: {}", dist_path.display()))?;
+            config.distilled = Some(Arc::new(policy));
+        }
+        let adv_path = data_root.join(config.advice_head_file_name());
+        if adv_path.exists() {
+            let head = matsuri_core::AdviceHead::load_file(&adv_path)
+                .with_context(|| format!("载入 APEX 教诲宏观头失败: {}", adv_path.display()))?;
+            config.advice_head = Some(Arc::new(head));
+        }
+    }
+    let mode = if config.search.apex.is_enabled() {
+        "apex"
+    } else if config.search.sau.is_enabled() {
+        "sau"
+    } else if config.search.darc.is_enabled() {
+        "darc"
+    } else {
+        "plain"
+    };
 
     let mut out: Box<dyn Write> = match out_path {
         Some(ref path) => {
@@ -366,7 +389,7 @@ pub(crate) fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
 
     writeln!(
         out,
-        "# games={games} seed0={seed0} search_n={search_n} max_turn={} uma={} cards={:?} time_limit_secs={time_limit_secs}",
+        "# mode={mode} games={games} seed0={seed0} search_n={search_n} max_turn={} uma={} cards={:?} time_limit_secs={time_limit_secs}",
         matsuri_core::MAX_TURN,
         env.engine.sim.uma,
         env.engine.sim.cards
@@ -392,6 +415,14 @@ pub(crate) fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
     let mut regs = Vec::with_capacity(games);
     let mut final_lucks = Vec::with_capacity(games);
     let mut game_luck_slopes = Vec::with_capacity(games);
+    let mut final_scores = Vec::with_capacity(games);
+    let mut initial_sds = Vec::with_capacity(games);
+    let mut first_p90s = Vec::with_capacity(games);
+    let mut last_p90s = Vec::with_capacity(games);
+    let mut bonus_num = 0.0_f64;
+    let mut bonus_den = 0.0_f64;
+    let mut warn_games = 0usize;
+    let mut quit_games = 0usize;
     let mut pure_luck_by_turn: BTreeMap<i32, Vec<f64>> = BTreeMap::new();
     let assert_darc_deadzone = args.iter().any(|arg| arg == "--assert-darc-deadzone");
     let gate = args.iter().any(|arg| arg == "--gate");
@@ -465,19 +496,43 @@ pub(crate) fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
             writeln!(out, "A,{seed},{turn},{label}")?;
         }
         for row in &rows {
-            if row.luck_z <= config.search.darc.z_cut {
+            if config.search.darc.is_enabled() && row.luck_z <= config.search.darc.z_cut {
                 deadzone_decisions += 1;
                 if row.darc_flipped {
                     deadzone_flips += 1;
                 }
             }
         }
+        let score_f64 = f64::from(score);
+        let mut saw_warn = false;
+        let mut saw_quit = false;
         for row in &train_rows {
             pure_luck_by_turn
                 .entry(row.turn)
                 .or_default()
                 .push(row.pure_luck_total);
+            let rem = f64::from((matsuri_core::MAX_TURN - row.turn).max(0));
+            bonus_num += rem * (score_f64 - row.expected);
+            bonus_den += rem * rem;
+            if row.quit_status == "warn" {
+                saw_warn = true;
+            } else if row.quit_status == "quit" {
+                saw_warn = true;
+                saw_quit = true;
+            }
         }
+        if saw_warn {
+            warn_games += 1;
+        }
+        if saw_quit {
+            quit_games += 1;
+        }
+        final_scores.push(score_f64);
+        if first.stdev.is_finite() && first.stdev > 0.0 {
+            initial_sds.push(first.stdev);
+        }
+        first_p90s.push(first.p90_prob);
+        last_p90s.push(last.p90_prob);
         if per_turn {
             for row in &rows {
                 writeln!(
@@ -537,6 +592,55 @@ pub(crate) fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
     report("delta", &deltas)?;
     report("b_gap", &slopes)?;
     report("b_regression", &regs)?;
+    if !final_scores.is_empty() {
+        let score_mean = umaai_core::stats::mean(&final_scores);
+        let score_sd = umaai_core::stats::stdev(&final_scores);
+        let mut sorted = final_scores.clone();
+        sorted.sort_by(f64::total_cmp);
+        let p90_pos = 0.90 * (sorted.len().saturating_sub(1) as f64);
+        let lo = p90_pos.floor() as usize;
+        let hi = (lo + 1).min(sorted.len().saturating_sub(1));
+        let frac = p90_pos - lo as f64;
+        let score_p90 = sorted[lo] * (1.0 - frac) + sorted[hi] * frac;
+        writeln!(
+            out,
+            "# final_score: mean={score_mean:.1} sd={score_sd:.1} p90={score_p90:.1} n={}",
+            final_scores.len()
+        )?;
+        let initial_sd_mean = umaai_core::stats::mean(&initial_sds);
+        let gamma0_emp = if initial_sd_mean > 0.0 {
+            score_sd / initial_sd_mean
+        } else {
+            0.0
+        };
+        writeln!(
+            out,
+            "# variance_shrink: initial_sd_mean={initial_sd_mean:.1} final_sd={score_sd:.1} gamma0_emp={gamma0_emp:.3} configured={:.3}",
+            config.p90.prior_variance_shrink
+        )?;
+        let first_mean = umaai_core::stats::mean(&firsts);
+        let b_t0 = (score_mean - first_mean) / f64::from(matsuri_core::MAX_TURN);
+        let b_rms = if bonus_den > 0.0 {
+            bonus_num / bonus_den
+        } else {
+            0.0
+        };
+        writeln!(
+            out,
+            "# bonus_fit: b_t0={b_t0:.3} b_rms={b_rms:.3} configured_bonus={}",
+            env.engine.record.luck_turn_bonus
+        )?;
+        let first_p90_mean = umaai_core::stats::mean(&first_p90s);
+        let last_p90_mean = umaai_core::stats::mean(&last_p90s);
+        writeln!(
+            out,
+            "# p90_summary: warn_games={warn_games}/{} quit_games={quit_games}/{} first_p90={:.4} last_p90={:.4}",
+            final_scores.len(),
+            final_scores.len(),
+            first_p90_mean,
+            last_p90_mean
+        )?;
+    }
     let mut zero_drift_ok = true;
     if let Some(zd) = summarize_zero_drift(&final_lucks, &game_luck_slopes, &pure_luck_by_turn) {
         let ci_contains_zero =

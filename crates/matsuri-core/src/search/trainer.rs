@@ -111,6 +111,7 @@ impl MatsuriSearchTrainer {
             scope.pt_favor_rate = Some(1.0);
         }
         let fallback = MatsuriTrainer::new(config.clone());
+        let rollout_trainer = MatsuriTrainer::for_rollout(config.clone());
         let probe = Arc::new(Mutex::new(Vec::new()));
         let searcher = FlatSearch::<MatsuriGame>::new(search.clone())
             .with_rollout_trainer(MatsuriTrainer::for_rollout(config.clone()))
@@ -159,6 +160,7 @@ impl MatsuriSearchTrainer {
             unbiased_eval: None,
             rollout_config: config,
             fallback,
+            rollout_trainer,
             scope,
             pt_favor_rate,
             apex_ref_score,
@@ -500,17 +502,22 @@ impl MatsuriSearchTrainer {
             let next = sim
                 .take_event_at_cursor()
                 .ok_or_else(|| anyhow::anyhow!("事件队列游标越界"))?;
-            sim.run_event(&next, &self.fallback, &mut sim_rng, &mut streams.event)?;
+            sim.run_event(
+                &next,
+                &self.rollout_trainer,
+                &mut sim_rng,
+                &mut streams.event,
+            )?;
             sim.event_cursor += 1;
         }
         sim.reset_event_queue();
         sim.base.put_rule_streams(streams);
         // 事件面已应用选项；阶段补完只需一个非 `AssignAdvice` 的占位动作（原 dummy token 同理）
-        sim.finish_root_stage(&Action::Train(0), &self.fallback, &mut sim_rng)?;
+        sim.finish_root_stage(&Action::Train(0), &self.rollout_trainer, &mut sim_rng)?;
         while sim.next() {
-            sim.run_stage(&self.fallback, &mut sim_rng)?;
+            sim.run_stage(&self.rollout_trainer, &mut sim_rng)?;
         }
-        sim.on_simulation_end(&self.fallback, &mut sim_rng)?;
+        sim.on_simulation_end(&self.rollout_trainer, &mut sim_rng)?;
         let score = sim.search_score(self.pt_favor_rate)?;
         Ok(RolloutOutcome {
             score,
@@ -531,16 +538,21 @@ impl MatsuriSearchTrainer {
             let next = sim
                 .take_event_at_cursor()
                 .ok_or_else(|| anyhow::anyhow!("事件队列游标越界"))?;
-            sim.run_event(&next, &self.fallback, &mut sim_rng, &mut streams.event)?;
+            sim.run_event(
+                &next,
+                &self.rollout_trainer,
+                &mut sim_rng,
+                &mut streams.event,
+            )?;
             sim.event_cursor += 1;
         }
         sim.reset_event_queue();
         sim.base.put_rule_streams(streams);
-        sim.finish_root_stage(&Action::Train(0), &self.fallback, &mut sim_rng)?;
+        sim.finish_root_stage(&Action::Train(0), &self.rollout_trainer, &mut sim_rng)?;
         while sim.next() {
-            sim.run_stage(&self.fallback, &mut sim_rng)?;
+            sim.run_stage(&self.rollout_trainer, &mut sim_rng)?;
         }
-        sim.on_simulation_end(&self.fallback, &mut sim_rng)?;
+        sim.on_simulation_end(&self.rollout_trainer, &mut sim_rng)?;
         sim.search_score(self.pt_favor_rate)
     }
 
@@ -639,6 +651,31 @@ impl MatsuriSearchTrainer {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// 最近一次搜索的展示口径按序号样本（与 [`SearchSummary::display_score`] 同量纲）
+    ///
+    /// - 非效用模式：直接返回原始有序样本；
+    /// - APEX 且 `pt_favor_rate == 1.0`：按 [`crate::config::ApexConfig::invert_score`] 无损还原回官方分；
+    /// - 其余不可逆效用模式（SAU 或 APEX 显式覆写 `pt_favor_rate != 1.0`）：返回 `None`。
+    #[must_use]
+    pub fn last_ordered_display(&self) -> Option<OrderedRollouts> {
+        let ordered = self.last_ordered()?;
+        if !self.is_utility_mode() {
+            return Some(ordered);
+        }
+        if !self.can_invert_ordered_to_official() {
+            return None;
+        }
+        let per_candidate = ordered
+            .per_candidate
+            .iter()
+            .map(|row| self.map_ordered_row_for_display(row))
+            .collect();
+        Some(OrderedRollouts {
+            root_seed: ordered.root_seed,
+            per_candidate,
+        })
     }
 
     /// 写入最近一次搜索摘要
@@ -787,6 +824,11 @@ impl MatsuriSearchTrainer {
             .as_ref()
             .map(|ordered| ordered.per_candidate.as_slice());
         let chosen_row = chosen_pos.and_then(|pos| per_candidate.and_then(|rows| rows.get(pos)));
+        let utility_mode = self.is_utility_mode();
+        let invert_for_paired = self.can_invert_ordered_to_official();
+        let chosen_inverted = invert_for_paired
+            .then(|| chosen_row.map(|row| self.map_ordered_row_for_display(row)))
+            .flatten();
         let alive_set = alive.filter(|set| !set.is_empty() && num_cands > 1);
         let mut candidates: Vec<SearchCandidate> = (0..num_cands)
             .filter_map(|position| {
@@ -797,8 +839,20 @@ impl MatsuriSearchTrainer {
                 } else {
                     false
                 };
-                let paired_se = if is_chosen {
+                let paired_se = if is_chosen || (utility_mode && !invert_for_paired) {
                     None
+                } else if invert_for_paired {
+                    if let (Some(chosen_scores), Some(cand_raw)) = (
+                        chosen_inverted.as_deref(),
+                        per_candidate.and_then(|rows| rows.get(position)),
+                    ) {
+                        let cand_scores = self.map_ordered_row_for_display(cand_raw);
+                        let (pair_count, _mean_d, se) =
+                            race_paired_diff(chosen_scores, &cand_scores);
+                        (pair_count >= 2 && se.is_finite()).then_some(se)
+                    } else {
+                        None
+                    }
                 } else if let (Some(chosen_scores), Some(cand_scores)) = (
                     chosen_row,
                     per_candidate.and_then(|rows| rows.get(position)),
@@ -819,7 +873,6 @@ impl MatsuriSearchTrainer {
         );
         // SAU / APEX 下候选分存的是效用值：`baseline` 留在效用口径（与候选分差同空间），
         // `baseline_stdev` 与 `expected_score` 保持官方口径，避免下游 P90 / 面板把效用值当评分点。
-        let utility_mode = self.is_utility_mode();
         let baseline_stdev = if utility_mode {
             pooled_official_stdev(&candidates)
         } else {

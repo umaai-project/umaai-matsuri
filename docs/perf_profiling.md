@@ -10,7 +10,7 @@
 | 子命令 | 用途 | 输出 |
 |---|---|---|
 | `bench game --games N --seed S [--search-n M] [--scheme ucb\|sh\|race] [--darc\|--no-darc] [--no-distilled]` | 整局耗时 + 终局 CSV（缺省读配置：`scheme=race`、`darc=true`、`search_n=8192`） | `seed,score,pt,turn,elapsed_us` + 均值行 + 分决策面（Train/Advice/Event）rollout 统计 |
-| `bench luck --games N --seed S [--search-n M] [--per-turn] [--assert-darc-deadzone] [--gate]` | 估分零漂移与 D-ARC 死区零偏离检查（`search_n > 0`）；`--per-turn` 追加逐回合明细行 | 逐局首/末回合估分、`zero_drift_gate`、`darc_deadzone`（`--assert-darc-deadzone` / `--gate` 不达标非零退出） |
+| `bench luck --games N --seed S [--search-n M] [--apex] [--per-turn] [--assert-darc-deadzone] [--gate]` | 估分零漂移、方差收缩与 D-ARC 死区零偏离检查（`search_n > 0`）；`--apex` 切至 APEX 并自动载入 `*_apex.toml` 权重；`--per-turn` 追加逐回合明细行 | 逐局首/末回合估分、`final_score`、`variance_shrink`（$\hat{\gamma}_0$）、`bonus_fit`（`b_t0` / `b_rms`）、`p90_summary`、`zero_drift_gate`、`darc_deadzone`（`--assert-darc-deadzone` / `--gate` 不达标非零退出） |
 | `bench micro --turn T --iters N` | 固定回合决策链热循环分段 | 各段 ns/op（克隆 / 训练预览 / 资源预览 / 整决策 / 搜索分 / 教诲分配热链） |
 | `bench trace --turn T` | rollout 内逐决策点耗时 | `turn,actions,us,advice` |
 | `bench root --turn T --search-n M --repeat R` | 固定根搜索（含 `rollout_noop` 空训练员拆解） | 每轮耗时、planned / failed、ns/rollout、best |

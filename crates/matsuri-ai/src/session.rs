@@ -946,16 +946,10 @@ impl OnlineSession {
             .iter()
             .find(|c| c.index == summary.hand_index);
         let hand_official_score = hand_cand.map_or(summary.expected_score, |c| c.official_score);
-        let raw_best = summary
-            .candidates
-            .iter()
+        let best_official_score = chosen_cand
             .map(|c| c.official_score)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let best_official_score = if raw_best.is_finite() {
-            raw_best
-        } else {
-            summary.expected_score
-        };
+            .filter(|score| score.is_finite())
+            .unwrap_or(summary.expected_score);
         let rollout_stdev = chosen_cand
             .map(|c| c.official_stdev)
             .filter(|sd| sd.is_finite() && *sd > 0.0)

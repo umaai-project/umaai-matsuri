@@ -37,16 +37,25 @@ impl ApexConfig {
             .exp()
     }
 
+    /// 将单条 APEX 指数效用样本反推回搜索分 `S = R_ref + T · ln(utility)`
+    ///
+    /// 仅当 `utility` 为有限正数、`ref_score` 有限且反推结果有限时返回 `Some(score)`。
+    /// 未触及 `±50·T` 钳制边界且 `pt_favor_rate == 1.0` 时，该逆变换对官方分严格无损。
+    #[must_use]
+    pub fn invert_score(&self, utility: f64, ref_score: f64) -> Option<f64> {
+        if !utility.is_finite() || utility <= 0.0 || !ref_score.is_finite() {
+            return None;
+        }
+        let score = ref_score + self.temperature * utility.ln();
+        score.is_finite().then_some(score)
+    }
+
     /// 由平均效用反推确定性等价 `CE = R_ref + T · ln(mean_utility)`
     ///
     /// 仅当 `mean_utility` 为有限正数且 `ref_score` 有限时返回 `Some(ce)`。
     #[must_use]
     pub fn certainty_equivalent(&self, mean_utility: f64, ref_score: f64) -> Option<f64> {
-        if !mean_utility.is_finite() || mean_utility <= 0.0 || !ref_score.is_finite() {
-            return None;
-        }
-        let ce = ref_score + self.temperature * mean_utility.ln();
-        ce.is_finite().then_some(ce)
+        self.invert_score(mean_utility, ref_score)
     }
 }
 
@@ -246,5 +255,33 @@ mod tests {
 
         let missing = format_apex_diag(&c, f64::NAN, f64::NAN, r, None);
         assert_eq!(missing, " apex[T=2500 CE=- R=- ESS=-]");
+    }
+
+    /// 单样本逆映射：正常区间往返无损，非法效用返回 None，极端值受 ±50·T 钳制
+    #[test]
+    fn invert_score_roundtrip_and_invalid() {
+        let c = cfg();
+        let r = c.effective_ref_score(1.0);
+        for &score in &[72_345.0, 85_000.0, 88_912.5, 96_400.0] {
+            let u = c.utility(score, r);
+            let recovered = c.invert_score(u, r).expect("valid roundtrip");
+            assert!(
+                (recovered - score).abs() < 1e-9,
+                "逆映射往返误差过大：orig={score} recovered={recovered}"
+            );
+        }
+        // 超出 ±50*T 钳制边界时回落到边界值
+        let clamped = c
+            .invert_score(c.utility(r + 200_000.0, r), r)
+            .expect("clamped");
+        assert!((clamped - (r + EXP_CLAMP * c.temperature)).abs() < 1e-6);
+
+        // 非正 / 非有限效用与非有限参考分一律返回 None
+        assert!(c.invert_score(0.0, r).is_none());
+        assert!(c.invert_score(-1.0, r).is_none());
+        assert!(c.invert_score(f64::NAN, r).is_none());
+        assert!(c.invert_score(f64::INFINITY, r).is_none());
+        assert!(c.invert_score(1.0, f64::NAN).is_none());
+        assert!(c.invert_score(1.0, f64::INFINITY).is_none());
     }
 }
