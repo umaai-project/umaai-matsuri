@@ -2,7 +2,7 @@
 //!
 //! 仅对 5 演目 × 5 教诲槽共 25 个 `(act, source)` 槽位对计算非线性打分矩阵，120 个排列的最终分由
 //! 5 槽相加得到（单窗口 25 次前向约 3–5 µs，0 次堆分配，与卡组及动态转成组合完全无关）。
-//! 权重文件与 `distilled.toml` 同风格，置于数据根 `advice_head.toml`（存在才加载）。
+//! 权重文件与 `distilled_{darc,apex}.toml` 同风格，置于数据根 `advice_head_{darc,apex}.toml`（按搜索方案加载）。
 
 use std::path::Path;
 
@@ -11,8 +11,11 @@ use serde::Deserialize;
 
 use crate::advice_effect::AdviceSlotEffect;
 
-/// 教诲宏观排序头默认文件名（与 `matsuri_config.toml` 同目录；存在才加载）
-pub const ADVICE_HEAD_FILE: &str = "advice_head.toml";
+/// D-ARC / 默认搜索方案的教诲宏观排序头文件名（与 `matsuri_config.toml` 同目录；存在才加载）
+pub const ADVICE_HEAD_DARC_FILE: &str = "advice_head_darc.toml";
+
+/// APEX 搜索方案的冲顶教诲宏观排序头文件名（与 `matsuri_config.toml` 同目录；开启 APEX 时加载）
+pub const ADVICE_HEAD_APEX_FILE: &str = "advice_head_apex.toml";
 
 /// 单个 `(act, source)` 槽位对的无量纲输入特征维度（18 槽效果 + 12 演目/窗口上下文）
 pub const ADVICE_FEAT_DIM: usize = 30;

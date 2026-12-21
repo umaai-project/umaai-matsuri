@@ -43,9 +43,6 @@ fn baseline_and_stdev_weight_by_samples() {
     assert_eq!(pooled_stdev(&[]), 0.0);
     assert_eq!(pooled_stdev(&[candidate(1.0, 5.0, 0)]), 0.0);
     assert_eq!(umaai::decision::weighted_baseline(&[]), 0.0);
-    // 官方口径换算用：PT 数按样本数加权（(100×3 + 200×1) / 4 = 125）
-    assert!((weighted_pt(&candidates) - 125.0).abs() < 1e-9, "加权 PT");
-    assert_eq!(weighted_pt(&[]), 0.0);
 }
 
 #[test]
@@ -169,23 +166,27 @@ fn deadline_turn_searches_race_only() {
     assert_eq!(rng.next_u64(), probe.next_u64(), "决策流仍只消费一个随机字");
 }
 
-/// `MatsuriTerminal::of` 的 `official_score` 与 `uma.calc_score()` 逐点相等（含切者激活）
+/// `MatsuriTerminal::of` 的 `official_score` 与 `game.calc_score()` 逐点相等（含切者激活），且 `pt` 为纯技能点
 #[test]
 fn official_score_matches_uma_score() {
     let mut game = crate::testing::sample_game();
     game.base.uma.skill_pt = 1500;
-    let normal_score = game.uma().calc_score().expect("常规评分");
+    let normal_score = game.calc_score().expect("常规评分");
     let normal_term = MatsuriTerminal::of(&game);
     assert_eq!(
         normal_term.official_score,
         f64::from(normal_score),
-        "常规状态下 official_score 应精确等于 calc_score"
+        "常规状态下 official_score 应精确等于 Game::calc_score"
+    );
+    assert_eq!(
+        normal_term.pt, 1500.0,
+        "terminal.pt 应为纯真实 skill_pt，不折算 total_hints"
     );
 
-    // 开启切者（改变 pt_score_rate_factor）：official_score 仍应精确等于 calc_score
+    // 开启切者：official_score 仍应精确等于 Game::calc_score
     game.base.uma.flags.qiezhe = true;
     game.base.uma.flags.xiaoqie = false;
-    let qiezhe_score = game.uma().calc_score().expect("切者评分");
+    let qiezhe_score = game.calc_score().expect("切者评分");
     assert_ne!(
         qiezhe_score, normal_score,
         "切者应改变有 skill_pt 时的官方评分"
@@ -194,7 +195,7 @@ fn official_score_matches_uma_score() {
     assert_eq!(
         qiezhe_term.official_score,
         f64::from(qiezhe_score),
-        "切者激活时 official_score 应精确等于 calc_score，无反推漂移"
+        "切者激活时 official_score 应精确等于 Game::calc_score，无反推漂移"
     );
 }
 
@@ -1006,4 +1007,207 @@ fn darc_zero_lag_offline_and_external_luck_match() {
     );
     assert_eq!(trace_off_14.sigma_rem, trace_ext_14.sigma_rem);
     assert_eq!(trace_off_14.lambda, trace_ext_14.lambda);
+}
+
+/// APEX（`pt_favor_rate == 1.0`）通过逆映射产出官方分尺度 `paired_se` 与 `last_ordered_display`；
+/// 不可逆效用模式（SAU、APEX 显式 `pt_favor_rate != 1.0`）一律返回 `None`，杜绝效用尺度泄漏
+#[test]
+fn paired_se_and_last_ordered_display_follow_official_scale_invariant() {
+    use umasim::search::race_paired_diff;
+
+    let mut game = crate::testing::sample_game();
+    game.turn = 32;
+    game.stage = Stage::Train;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    game.base.distribution = vec![Vec::new(); 5];
+    let actions = vec![
+        Action::Train(0),
+        Action::Train(1),
+        Action::Train(2),
+        Action::Rest,
+    ];
+
+    // 1. APEX + pt_favor_rate = 1.0：paired_se 为官方分尺度，且与 last_ordered_display 精确一致
+    let mut apex_cfg = game.config.clone();
+    apex_cfg.search.scheme = SearchSchemeKind::Race;
+    apex_cfg.search.search_n = 32;
+    apex_cfg.search.darc.enabled = false;
+    apex_cfg.search.apex.enabled = true;
+    apex_cfg.search.pt_favor_rate = None;
+    let apex_trainer =
+        MatsuriSearchTrainer::new(apex_cfg.clone(), SearchConfig::default().with_search_n(32))
+            .expect("apex trainer");
+    let mut rng = StdRng::seed_from_u64(9971);
+    let _ = apex_trainer
+        .select_action(&game, &actions, &mut rng)
+        .expect("apex search");
+    let summary = apex_trainer.last_search().expect("apex summary");
+    let ordered_display = apex_trainer
+        .last_ordered_display()
+        .expect("apex pt=1.0 应返回官方分有序样本");
+    let chosen_pos = summary
+        .candidates
+        .iter()
+        .position(|c| c.index == summary.chosen)
+        .expect("chosen pos");
+    let mut checked_non_chosen = 0usize;
+    for (pos, cand) in summary.candidates.iter().enumerate() {
+        if pos == chosen_pos {
+            assert!(cand.paired_se.is_none());
+            continue;
+        }
+        let se = cand
+            .paired_se
+            .expect("APEX pt=1.0 非中选候选应有官方分尺度 paired_se");
+        assert!(
+            se > 10.0,
+            "APEX 官方分 paired_se 不应落入效用量级（实得 {se}）"
+        );
+        let (pair_count, _, expected_se) = race_paired_diff(
+            &ordered_display.per_candidate[chosen_pos],
+            &ordered_display.per_candidate[pos],
+        );
+        assert!(pair_count >= 2);
+        assert!(
+            (se - expected_se).abs() < 1e-9,
+            "summary paired_se 与 last_ordered_display 应一致：{se} vs {expected_se}"
+        );
+        checked_non_chosen += 1;
+    }
+    assert!(checked_non_chosen >= 1);
+
+    // 2. APEX + pt_favor_rate != 1.0：不可无损还原官方分，paired_se 与 last_ordered_display 均为 None
+    let mut apex_pt5_cfg = apex_cfg;
+    apex_pt5_cfg.search.pt_favor_rate = Some(2.5);
+    let apex_pt5_trainer =
+        MatsuriSearchTrainer::new(apex_pt5_cfg, SearchConfig::default().with_search_n(32))
+            .expect("apex pt!=1 trainer");
+    let mut rng_pt5 = StdRng::seed_from_u64(9971);
+    let _ = apex_pt5_trainer
+        .select_action(&game, &actions, &mut rng_pt5)
+        .expect("apex pt!=1 search");
+    let pt5_summary = apex_pt5_trainer.last_search().expect("pt5 summary");
+    assert!(
+        pt5_summary.candidates.iter().all(|c| c.paired_se.is_none()),
+        "APEX pt_favor_rate!=1.0 不可逆效用模式 paired_se 须为 None"
+    );
+    assert!(apex_pt5_trainer.last_ordered_display().is_none());
+
+    // 3. SAU：分段非线性不可逆，paired_se 与 last_ordered_display 均为 None
+    let mut sau_cfg = game.config.clone();
+    sau_cfg.search.scheme = SearchSchemeKind::Race;
+    sau_cfg.search.search_n = 32;
+    sau_cfg.search.darc.enabled = false;
+    sau_cfg.search.apex.enabled = false;
+    sau_cfg.search.sau.enabled = true;
+    sau_cfg.search.sau.target_score = 85_000.0;
+    let sau_trainer = MatsuriSearchTrainer::new(sau_cfg, SearchConfig::default().with_search_n(32))
+        .expect("sau trainer");
+    let mut rng_sau = StdRng::seed_from_u64(9971);
+    let _ = sau_trainer
+        .select_action(&game, &actions, &mut rng_sau)
+        .expect("sau search");
+    let sau_summary = sau_trainer.last_search().expect("sau summary");
+    assert!(
+        sau_summary.candidates.iter().all(|c| c.paired_se.is_none()),
+        "SAU 不可逆效用模式 paired_se 须为 None"
+    );
+    assert!(sau_trainer.last_ordered_display().is_none());
+}
+
+/// 事件搜索 `run_event_rollout` 与 `run_event_noop_rollout` 使用 `rollout_trainer`（响应 `rollout_advice_head`）
+#[test]
+fn event_rollout_uses_rollout_trainer_instead_of_fallback() {
+    let mut game = crate::testing::sample_game();
+    game.turn = 22;
+    game.stage = Stage::Begin;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    let event = EventData {
+        id: 999_009,
+        name: "事件 rollout 教师一致性测试".to_string(),
+        choices: vec![
+            vec![EventChoice {
+                value: umaai_core::gamedata::ActionValue {
+                    status_pt: [20, 0, 0, 0, 0, 10],
+                    ..umaai_core::gamedata::ActionValue::default()
+                },
+                ..EventChoice::default()
+            }],
+            vec![EventChoice {
+                value: umaai_core::gamedata::ActionValue {
+                    vital: 20,
+                    ..umaai_core::gamedata::ActionValue::default()
+                },
+                ..EventChoice::default()
+            }],
+        ],
+        ..EventData::default()
+    };
+    game.set_pending_events(vec![event.clone()]);
+
+    let zero_row = format!("[{}]", vec!["0.0"; crate::ADVICE_FEAT_DIM].join(", "));
+    let zero_w1 = vec![zero_row.as_str(); crate::advice_head::ADVICE_HIDDEN_DIM].join(",\n  ");
+    let zero_h = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM].join(", ");
+    let zero_toml = format!(
+        "version = 1\nw1 = [\n  {zero_w1}\n]\nb1 = [{zero_h}]\nw2 = [{zero_h}]\nb2 = 0.0\n"
+    );
+    let zero_head = crate::AdviceHead::parse_toml(&zero_toml).expect("zero head");
+
+    let mut peak_w1_rows = vec![zero_row; crate::advice_head::ADVICE_HIDDEN_DIM];
+    let mut r0 = vec!["0.0"; crate::ADVICE_FEAT_DIM];
+    r0[0] = "1.0";
+    r0[18] = "1.0";
+    peak_w1_rows[0] = format!("[{}]", r0.join(", "));
+    let mut w2_v = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM];
+    w2_v[0] = "500.0";
+    let peak_toml = format!(
+        "version = 1\nw1 = [\n  {}\n]\nb1 = [{zero_h}]\nw2 = [{}]\nb2 = 0.0\n",
+        peak_w1_rows.join(",\n  "),
+        w2_v.join(", ")
+    );
+    let peak_head = crate::AdviceHead::parse_toml(&peak_toml).expect("peak head");
+
+    // 对照 A：主 advice_head 与 rollout_advice_head 均为 peak_head
+    let mut cfg_direct = game.config.clone();
+    cfg_direct.search.darc.enabled = false;
+    cfg_direct.advice_head = Some(Arc::new(peak_head.clone()));
+    cfg_direct.rollout_advice_head = None;
+    let direct = MatsuriSearchTrainer::new(cfg_direct, SearchConfig::default().with_search_n(8))
+        .expect("direct trainer");
+
+    // 对照 B：fallback 为 zero_head，仅通过 rollout_advice_head 注入 peak_head
+    let mut cfg_split = game.config.clone();
+    cfg_split.search.darc.enabled = false;
+    cfg_split.advice_head = Some(Arc::new(zero_head));
+    cfg_split.rollout_advice_head = Some(Arc::new(peak_head));
+    let split = MatsuriSearchTrainer::new(cfg_split, SearchConfig::default().with_search_n(8))
+        .expect("split trainer");
+
+    // 同一 seed 下，事件 rollout 与 no-op rollout 必须完全一致（证明走 rollout_trainer 而非 fallback）
+    for seed in [42_u64, 1337, 9001] {
+        let out_a = direct
+            .run_event_rollout(&game, &event, 0, seed)
+            .expect("direct event rollout");
+        let out_b = split
+            .run_event_rollout(&game, &event, 0, seed)
+            .expect("split event rollout");
+        assert!(
+            (out_a.score - out_b.score).abs() < 1e-12,
+            "run_event_rollout 应使用 rollout_trainer（seed={seed}: {} vs {}）",
+            out_a.score,
+            out_b.score
+        );
+        let noop_a = direct
+            .run_event_noop_rollout(&game, seed)
+            .expect("direct noop rollout");
+        let noop_b = split
+            .run_event_noop_rollout(&game, seed)
+            .expect("split noop rollout");
+        assert!(
+            (noop_a - noop_b).abs() < 1e-12,
+            "run_event_noop_rollout 应使用 rollout_trainer（seed={seed}: {noop_a} vs {noop_b}）"
+        );
+    }
 }

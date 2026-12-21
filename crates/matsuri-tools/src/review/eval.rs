@@ -664,8 +664,12 @@ fn build_report(input: ReportInput<'_>) -> Result<EvalReport> {
                 .map(|candidate| CandidateRow {
                     index: candidate.index,
                     description: candidate.description.clone(),
-                    score: candidate.score,
-                    stdev: candidate.stdev,
+                    score: summary.display_score(candidate),
+                    stdev: if summary.score_is_utility {
+                        candidate.official_stdev
+                    } else {
+                        candidate.stdev
+                    },
                     n: candidate.n,
                     five: candidate.five,
                     pt: candidate.pt,
@@ -684,7 +688,7 @@ fn build_report(input: ReportInput<'_>) -> Result<EvalReport> {
                     .map(|candidate| CandidateRef {
                         index: candidate.index,
                         description: candidate.description.clone(),
-                        score: candidate.score,
+                        score: summary.display_score(candidate),
                     })
             });
             chosen_position = chosen_index.and_then(|index| {
@@ -700,7 +704,7 @@ fn build_report(input: ReportInput<'_>) -> Result<EvalReport> {
                     .map(|candidate| CandidateRef {
                         index: candidate.index,
                         description: candidate.description.clone(),
-                        score: candidate.score,
+                        score: summary.display_score(candidate),
                     })
             });
             if chosen_index.is_some() && chosen.is_none() {
@@ -713,7 +717,7 @@ fn build_report(input: ReportInput<'_>) -> Result<EvalReport> {
                 .as_ref()
                 .zip(chosen.as_ref())
                 .map(|(best, chosen)| best.score - chosen.score);
-            let paired = trainer.last_ordered().and_then(|ordered| {
+            let paired = trainer.last_ordered_display().and_then(|ordered| {
                 paired_diff(
                     ordered.per_candidate.get(chosen_position?)?,
                     ordered.per_candidate.get(best_position?)?,

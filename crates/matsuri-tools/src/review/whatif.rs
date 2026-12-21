@@ -473,7 +473,7 @@ fn label_of(game: &MatsuriGame, action: &Action) -> String {
 /// 回合快照
 fn snapshot(game: &MatsuriGame, action: &Action) -> StepRow {
     let view = game.view();
-    let parts = game.uma().score_parts().ok();
+    let parts = game.score_parts().ok();
     StepRow {
         turn: view.turn.turn,
         action: label_of(game, action),

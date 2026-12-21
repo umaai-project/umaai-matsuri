@@ -2,7 +2,9 @@
 //!
 //! 用法（仓根执行，先 cargo build --release --offline -p matsuri-tools）：
 //! - bench game --games 20 --seed 61444 --search-n 0  整局耗时 + 终局 CSV（手写档；缺省走配置 search_n=8192）
-//! - 手写档默认带 `distilled.toml` 蒸馏；`--no-distilled` 回到纯手写，`--distilled-policy <json>` 覆盖权重
+//! - 手写档默认按配置方案带 `distilled_{darc,apex}.toml` 蒸馏；`--no-distilled` 回到纯手写，`--distilled-policy <path>` 覆盖无搜索权重，`--rollout-distilled <path>` / `--rollout-advice-head <path>` 分别覆盖搜索档 rollout 普通/教诲权重
+//! - bench rl-sample --games 1024 --seed 40000000 --temp 200 --out path.rlsamp  并行 Softmax 自博弈轨迹采样（紧凑二进制）
+//! - bench rl-advice-sample --games 2048 --seed 40200000 --temp 150 --out path.rladv  教诲窗口并行 Softmax 自博弈轨迹采样（紧凑二进制）
 //! - bench luck --games 20 --seed 73200 --search-n 2048 [--assert-darc-deadzone] [--gate]
 //!   MCTS 自博弈逐决策 expected_score，输出零漂移与 D-ARC 死区门禁
 //! - bench micro --turn 32 --iters 2000            决策链分段 ns/op（含教诲分配热链）
@@ -18,6 +20,7 @@
 //! - bench gate [--games 64] [--seed 30000000] [--search-n 128]  高收益快门禁（蒸馏正向 / 切单调 / Race+D-ARC 确定性）
 //! - bench diverge --games 32 --seed 40000000 --search-n 512 --out logs/diverge/speed  搜索 vs 手写分歧聚类与终局归因采样
 //! - bench advice-diag --games 10 --seed 42000000 --coarse-n 64 --fine-n 256 --out logs/advice_diag/default  全 120 教诲漏剪与 801 锁定诊断
+//! - bench advice-coarse-audit --games 4 --truth-n 512 --lambda 0.25  P0-2 教诲两段粗筛 J/均值 Top-1/Top-3 召回率与遗憾离线审计
 //! - bench prof <子命令> [原参数] --freq 997 --out SVG  pprof 火焰图 + 自耗时 TopN（需 `--features profile`）
 //! - bench ... --matsuri-config <完整配置>  测卡 / 扫参专用：显式载入完整
 //!   `matsuri_config.toml`（含 `[decks.*]` 变体），不读仓内默认层；玩家 CLI 不暴露该入口
@@ -147,7 +150,7 @@ impl Env {
                 let mut loaded = MatsuriConfig::load(&path, None)
                     .with_context(|| format!("载入剧本配置失败: {path}"))?;
                 if loaded.distilled.is_none() {
-                    let fallback = data_root.join(matsuri_core::config::DISTILLED_FILE);
+                    let fallback = data_root.join(loaded.distilled_file_name());
                     if fallback.exists() {
                         let policy = matsuri_core::DistilledPolicy::load_file(&fallback)
                             .with_context(|| {
@@ -157,7 +160,7 @@ impl Env {
                     }
                 }
                 if loaded.advice_head.is_none() {
-                    let fallback = data_root.join(matsuri_core::ADVICE_HEAD_FILE);
+                    let fallback = data_root.join(loaded.advice_head_file_name());
                     if fallback.exists() {
                         let head =
                             matsuri_core::AdviceHead::load_file(&fallback).with_context(|| {
@@ -210,8 +213,8 @@ fn play_with_engine(
     let mut rng = StdRng::seed_from_u64(seed);
     game.run_full_game(trainer, &mut rng)?;
     Ok(Outcome {
-        score: game.uma().calc_score()?,
-        pt: game.uma().total_pt()?,
+        score: game.calc_score()?,
+        pt: game.uma().skill_pt,
         skill_pt: game.uma().skill_pt,
         turn: game.turn(),
     })
@@ -505,6 +508,8 @@ fn main() -> Result<()> {
         "game" => cmd_game(&env, &args),
         "luck" => cmd_luck(&env, &args),
         "distill" => cmd_distill(&env, &args),
+        "rl-sample" => cmd_rl_sample(&env, &args),
+        "rl-advice-sample" => cmd_rl_advice_sample(&env, &args),
         "micro" => cmd_micro(&env, &args),
         "root" => cmd_root(&env, &args),
         "trace" => cmd_trace(&env, &args),
@@ -516,10 +521,11 @@ fn main() -> Result<()> {
         "gate" => cmd_gate(&env, &args),
         "diverge" => cmd_diverge(&env, &args),
         "advice-diag" => cmd_advice_diag(&env, &args),
+        "advice-coarse-audit" => cmd_advice_coarse_audit(&env, &args),
         #[cfg(feature = "profile")]
         "prof" => prof::cmd_prof(&env, &args),
         other => bail!(
-            "未知子命令: {other}（可选 game / luck / distill / diverge / advice-diag / micro / root / trace / stages / parts / flat / allocs / baseline / gate）"
+            "未知子命令: {other}（可选 game / luck / distill / rl-sample / rl-advice-sample / diverge / advice-diag / advice-coarse-audit / micro / root / trace / stages / parts / flat / allocs / baseline / gate）"
         ),
     }
 }
@@ -567,6 +573,8 @@ mod micro;
 mod production;
 #[cfg(feature = "profile")]
 mod prof;
+mod rl_advice_sample;
+mod rl_sample;
 
 use advice::*;
 use allocs::*;
@@ -577,3 +585,5 @@ use game::*;
 use luck::*;
 use micro::*;
 use production::*;
+use rl_advice_sample::*;
+use rl_sample::*;

@@ -14,7 +14,7 @@
 - 导出时将特征标准化参数精确融合进首层权重（`w_state / w_cand / b1`），在线零除法、零堆分配
 
 用法：
-    python scripts/fit_distilled.py logs/distill_v3/*.jsonl --out data/distilled.toml --json logs/distill_v3/fit_summary.json
+    python scripts/fit_distilled.py logs/distill_v3/*.jsonl --out data/distilled_darc.toml --json logs/distill_v3/fit_summary.json
 """
 
 from __future__ import annotations

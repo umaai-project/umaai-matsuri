@@ -15,9 +15,9 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use umaai::config::{OverlayConfig, parse_with_overlay};
 
-use crate::advice_head::{ADVICE_HEAD_FILE, AdviceHead};
+use crate::advice_head::{ADVICE_HEAD_APEX_FILE, ADVICE_HEAD_DARC_FILE, AdviceHead};
 use crate::deck_config::{DeckParams, DeckTable};
-pub use crate::distilled_head::{DISTILLED_FILE, DistilledPolicy};
+pub use crate::distilled_head::{DISTILLED_APEX_FILE, DISTILLED_DARC_FILE, DistilledPolicy};
 use crate::luck::P90Config;
 use crate::risk_config::DarcConfig;
 
@@ -37,16 +37,29 @@ pub struct MatsuriConfig {
     /// 零漂移运气追踪与 P90 早期重开配置
     #[serde(default)]
     pub p90: P90Config,
-    /// 搜索蒸馏权重（独立 `distilled.toml`；`None` = 纯手写打分）
+    /// 终局评分参数（`[score]`）
+    #[serde(default)]
+    pub score: ScoreConfig,
+    /// 搜索蒸馏权重（独立 `distilled_{darc,apex}.toml`；`None` = 纯手写打分）
     ///
-    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录读取。
+    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 按当前搜索方案从同目录读取。
     #[serde(skip)]
     pub distilled: Option<Arc<DistilledPolicy>>,
-    /// 轻量教诲宏观排序头权重（独立 `advice_head.toml`；`None` = 使用手写 `slot_value`）
+    /// 搜索 rollout 教师专用蒸馏权重（`None` = 沿用 `distilled`）
     ///
-    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录按需读取。
+    /// 仅由 [`crate::MatsuriTrainer::for_rollout`] 消费，与根部 `fallback` / 运气追踪锚点解耦。
+    #[serde(skip)]
+    pub rollout_distilled: Option<Arc<DistilledPolicy>>,
+    /// 轻量教诲宏观排序头权重（独立 `advice_head_{darc,apex}.toml`；`None` = 使用手写 `slot_value`）
+    ///
+    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 按当前搜索方案从同目录按需读取。
     #[serde(skip)]
     pub advice_head: Option<Arc<AdviceHead>>,
+    /// 搜索 rollout 教师专用教诲宏观排序头权重（`None` = 沿用 `advice_head`）
+    ///
+    /// 仅由 [`crate::MatsuriTrainer::for_rollout`] 消费，与根部 `fallback` / 运气锚点及粗筛预剪解耦。
+    #[serde(skip)]
+    pub rollout_advice_head: Option<Arc<AdviceHead>>,
     /// 按卡组的参数表（`[decks.*]`；载入时解析完成）
     ///
     /// `Arc`：`MatsuriGame` 每次 rollout 克隆只拷指针，不深拷贝整张表。
@@ -96,10 +109,10 @@ pub struct SearchScopeConfig {
     pub dynamic_fusion: bool,
     /// 事件选项是否走搜索（应用当前选项后从同 stage 的下一事件继续）
     pub event: bool,
-    /// 搜索内核的 PT 偏好覆盖（None = 与手写档同口径）
+    /// 搜索内核的 PT 偏好覆盖（`None` = 1.0 官方评分口径，不再继承手写档 `pt_favor_rate`）
     ///
-    /// 只作用于搜索排序与搜索侧期望分换算；手写训练员（剪枝 / fallback / rollout 教师）
-    /// 仍读 [decks.<档>].trainer.pt_favor_rate。用于「评分档手写 + 刷 PT 档搜索」并行取参。
+    /// 只作用于搜索排序有效区（`P <= C_max`）；手写训练员（剪枝 / fallback / rollout 教师）
+    /// 仍读 `[decks.<档>].trainer.pt_favor_rate`。
     pub pt_favor_rate: Option<f64>,
     /// D-ARC 阶段 1 分布风险控制配置（默认开启；关闭时走引擎原生快路径）
     #[serde(default)]
@@ -107,6 +120,12 @@ pub struct SearchScopeConfig {
     /// SAU 平滑效用排序配置（默认关闭；开启后要求 `scheme = race` 且关闭 D-ARC）
     #[serde(default)]
     pub sau: SauConfig,
+    /// APEX 指数效用排序配置（默认关闭；开启后要求 `scheme = race` 且关闭 D-ARC 与 SAU）
+    #[serde(default)]
+    pub apex: ApexConfig,
+    /// 120 候选教诲两阶段粗筛增强配置（默认关闭；开启后要求 `advice_full_race = true`）
+    #[serde(default)]
+    pub advice_coarse: AdviceCoarseConfig,
 }
 
 impl Default for SearchScopeConfig {
@@ -124,6 +143,8 @@ impl Default for SearchScopeConfig {
             pt_favor_rate: None,
             darc: DarcConfig::default(),
             sau: SauConfig::default(),
+            apex: ApexConfig::default(),
+            advice_coarse: AdviceCoarseConfig::default(),
         }
     }
 }
@@ -199,6 +220,114 @@ impl SauConfig {
                 "smooth_temperature 应为正有限数（当前 {}）",
                 self.smooth_temperature
             ));
+        }
+        Ok(())
+    }
+}
+
+/// APEX（指数效用 / 风险寻求确定性等价）搜索配置（`[search.apex]`）
+///
+/// 终局效用 `U(S) = exp(clamp((S - ref_score) / temperature, -50, 50))`，其中 `S` 为保留当前
+/// `pt_favor_rate` 的搜索分；不限制或覆写 `pt_favor_rate`。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApexConfig {
+    /// 是否启用 APEX 排序（默认 `false`；开启后必须 `scheme = race` 且关闭 D-ARC 与 SAU）
+    pub enabled: bool,
+    /// 指数效用温度 T > 0（默认 `2500.0`）
+    pub temperature: f64,
+    /// 数值平稳化参考分 R_ref（`None` = 按生效 `pt_favor_rate` 自动推导）
+    pub ref_score: Option<f64>,
+}
+
+impl Default for ApexConfig {
+    /// 与仓内默认层 `[search.apex]` 段同值（默认关闭）
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            temperature: 2500.0,
+            ref_score: None,
+        }
+    }
+}
+
+impl ApexConfig {
+    /// 是否启用 APEX 排序
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// 校验字段有限性与取值范围
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.temperature.is_finite() || self.temperature <= 0.0 {
+            return Err(format!(
+                "temperature 应为正有限数（当前 {}）",
+                self.temperature
+            ));
+        }
+        if !self.ref_score.is_none_or(f64::is_finite) {
+            return Err(format!("ref_score 应为有限数（当前 {:?}）", self.ref_score));
+        }
+        Ok(())
+    }
+}
+
+/// 120 候选教诲两阶段粗筛增强配置（`[search.advice_coarse]`）
+///
+/// 启用时先按手写打分预剪至 `prefilter_topk`，再以 `coarse_n` 次 CRN rollout 按
+/// UCB（效用/均值）或 IF-UCB（D-ARC）筛出 `keep_topk` 候选并保送 `hand_index` 进入正式 Race。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdviceCoarseConfig {
+    /// 是否启用增强两阶段粗筛（默认 `false`；关闭时沿用既有 120×16→24 路径）
+    pub enabled: bool,
+    /// 手写预剪候选数（`keep_topk..=120`，默认 `48`）
+    pub prefilter_topk: usize,
+    /// 粗筛单候选 rollout 次数（`>= 4`，默认 `40`）
+    pub coarse_n: usize,
+    /// 粗筛保留进入正式 Race 的候选上限（`>= 2`，默认 `24`）
+    pub keep_topk: usize,
+    /// 上置信界系数 `ucb_z >= 0.0`（默认 `1.0`）
+    pub ucb_z: f64,
+}
+
+impl Default for AdviceCoarseConfig {
+    /// 与仓内默认层 `[search.advice_coarse]` 段同值（默认关闭）
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            prefilter_topk: 48,
+            coarse_n: 40,
+            keep_topk: 24,
+            ucb_z: 1.0,
+        }
+    }
+}
+
+impl AdviceCoarseConfig {
+    /// 是否启用增强两阶段粗筛
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// 校验字段有限性与取值范围
+    pub fn validate(&self) -> Result<(), String> {
+        if self.keep_topk < 2 {
+            return Err(format!("keep_topk 必须 >= 2（当前 {}）", self.keep_topk));
+        }
+        if self.prefilter_topk < self.keep_topk || self.prefilter_topk > 120 {
+            return Err(format!(
+                "prefilter_topk 应在 {}..=120（当前 {}）",
+                self.keep_topk, self.prefilter_topk
+            ));
+        }
+        if self.coarse_n < 4 {
+            return Err(format!("coarse_n 必须 >= 4（当前 {}）", self.coarse_n));
+        }
+        if !self.ucb_z.is_finite() || self.ucb_z < 0.0 {
+            return Err(format!("ucb_z 应为非负有限数（当前 {}）", self.ucb_z));
         }
         Ok(())
     }
@@ -281,6 +410,105 @@ impl Default for PreConfig {
     }
 }
 
+/// 终局评分配置（`[score]`）
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScoreConfig {
+    /// PT 与技能池两段凹函数估值参数（`[score.skill_eval]`）
+    #[serde(default)]
+    pub skill_eval: SkillEvalConfig,
+}
+
+/// PT 与技能池两段凹函数估值参数（`[score.skill_eval]`）
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkillEvalConfig {
+    /// 折点前高效率区基准每 PT 评分系数（默认 `1.56`）
+    pub k_hi: f64,
+    /// 折点后低效率区基准每 PT 评分系数（默认 `0.95`）
+    pub k_lo: f64,
+    /// 折点占最大有效消费额 `C_max` 的比例（默认 `0.78`）
+    pub knee_ratio: f64,
+    /// 溢出区（`P > C_max`）每 PT 边际评分斜率（默认 `0.10`）
+    pub tail_slope: f64,
+    /// 离线模式继承追加技能数估计（默认 `30.0`）
+    pub inherit_skill_count: f64,
+    /// 54 回合后终局前固定尾部技能数估计（默认 `7.0`）
+    pub post_inherit_fixed_tail: f64,
+    /// 缺失技能条目的回退基础消耗（默认 `165.0`）
+    pub fallback_base_cost: f64,
+    /// 缺失支援卡条目按 `cardDB.skillCount` 估算时的去重比例（默认 `0.85`）
+    pub fallback_card_dedup_ratio: f64,
+}
+
+impl Default for SkillEvalConfig {
+    /// 与仓内默认层 `[score.skill_eval]` 段同值
+    fn default() -> Self {
+        Self {
+            k_hi: 1.56,
+            k_lo: 0.95,
+            knee_ratio: 0.78,
+            tail_slope: 0.10,
+            inherit_skill_count: 30.0,
+            post_inherit_fixed_tail: 7.0,
+            fallback_base_cost: 165.0,
+            fallback_card_dedup_ratio: 0.85,
+        }
+    }
+}
+
+impl SkillEvalConfig {
+    /// 校验字段有限性与取值范围
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.k_hi.is_finite() || self.k_hi <= 0.0 {
+            return Err(format!("k_hi 应为正有限数（当前 {}）", self.k_hi));
+        }
+        if !self.k_lo.is_finite() || self.k_lo < 0.0 {
+            return Err(format!("k_lo 应为非负有限数（当前 {}）", self.k_lo));
+        }
+        if !self.knee_ratio.is_finite() || self.knee_ratio <= 0.0 || self.knee_ratio > 1.0 {
+            return Err(format!(
+                "knee_ratio 应在 (0, 1]（当前 {}）",
+                self.knee_ratio
+            ));
+        }
+        if !self.tail_slope.is_finite() || self.tail_slope < 0.0 {
+            return Err(format!(
+                "tail_slope 应为非负有限数（当前 {}）",
+                self.tail_slope
+            ));
+        }
+        if !self.inherit_skill_count.is_finite() || self.inherit_skill_count < 0.0 {
+            return Err(format!(
+                "inherit_skill_count 应为非负有限数（当前 {}）",
+                self.inherit_skill_count
+            ));
+        }
+        if !self.post_inherit_fixed_tail.is_finite() || self.post_inherit_fixed_tail < 0.0 {
+            return Err(format!(
+                "post_inherit_fixed_tail 应为非负有限数（当前 {}）",
+                self.post_inherit_fixed_tail
+            ));
+        }
+        if !self.fallback_base_cost.is_finite() || self.fallback_base_cost <= 0.0 {
+            return Err(format!(
+                "fallback_base_cost 应为正有限数（当前 {}）",
+                self.fallback_base_cost
+            ));
+        }
+        if !self.fallback_card_dedup_ratio.is_finite()
+            || self.fallback_card_dedup_ratio <= 0.0
+            || self.fallback_card_dedup_ratio > 1.0
+        {
+            return Err(format!(
+                "fallback_card_dedup_ratio 应在 (0, 1]（当前 {}）",
+                self.fallback_card_dedup_ratio
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// 覆盖层：与默认层同构、字段全 `Option`（`None` = 沿用默认层）
 ///
 /// 卡组参数（`[decks.*]`）不提供玩家覆盖；覆盖层只调全局运行设置。
@@ -293,6 +521,8 @@ pub struct MatsuriConfigOverlay {
     search: Option<SearchScopeConfig>,
     /// P90 早期重开配置：给了就**整段替换**
     p90: Option<P90Config>,
+    /// 终局评分配置：给了就**整段替换**
+    score: Option<ScoreConfig>,
 }
 
 impl OverlayConfig for MatsuriConfig {
@@ -307,6 +537,9 @@ impl OverlayConfig for MatsuriConfig {
         }
         if let Some(p90) = overlay.p90 {
             self.p90 = p90;
+        }
+        if let Some(score) = overlay.score {
+            self.score = score;
         }
     }
 
@@ -325,6 +558,39 @@ impl MatsuriConfig {
         Ok(config)
     }
 
+    /// 按当前搜索方案返回应加载的蒸馏权重文件名（APEX 用 `distilled_apex.toml`，其余用 `distilled_darc.toml`）
+    #[must_use]
+    pub fn distilled_file_name(&self) -> &'static str {
+        if self.search.apex.is_enabled() {
+            DISTILLED_APEX_FILE
+        } else {
+            DISTILLED_DARC_FILE
+        }
+    }
+
+    /// 按当前搜索方案返回应加载的教诲宏观排序头文件名（APEX 用 `advice_head_apex.toml`，其余用 `advice_head_darc.toml`）
+    #[must_use]
+    pub fn advice_head_file_name(&self) -> &'static str {
+        if self.search.apex.is_enabled() {
+            ADVICE_HEAD_APEX_FILE
+        } else {
+            ADVICE_HEAD_DARC_FILE
+        }
+    }
+
+    /// 从指定目录按当前搜索方案载入同名蒸馏与教诲权重（存在才覆盖）
+    fn load_weights_from_dir(&mut self, dir: &Path) -> Result<()> {
+        let policy = dir.join(self.distilled_file_name());
+        if policy.exists() {
+            self.distilled = Some(Arc::new(DistilledPolicy::load_file(&policy)?));
+        }
+        let head = dir.join(self.advice_head_file_name());
+        if head.exists() {
+            self.advice_head = Some(Arc::new(AdviceHead::load_file(&head)?));
+        }
+        Ok(())
+    }
+
     /// 载入：默认层文件 + 显式指定的覆盖层文件（给了就必须存在）
     pub fn load(base: impl AsRef<Path>, overlay: Option<&Path>) -> Result<Self> {
         let base = base.as_ref();
@@ -340,14 +606,7 @@ impl MatsuriConfig {
         let mut config = Self::parse(&base_text, overlay_text.as_deref())
             .with_context(|| format!("剧本配置来源: {}", base.display()))?;
         if let Some(dir) = base.parent() {
-            let policy = dir.join(DISTILLED_FILE);
-            if policy.exists() {
-                config.distilled = Some(Arc::new(DistilledPolicy::load_file(&policy)?));
-            }
-            let head = dir.join(ADVICE_HEAD_FILE);
-            if head.exists() {
-                config.advice_head = Some(Arc::new(AdviceHead::load_file(&head)?));
-            }
+            config.load_weights_from_dir(dir)?;
         }
         Ok(config)
     }
@@ -365,14 +624,7 @@ impl MatsuriConfig {
             base_dir.as_ref().join(MATSURI_CONFIG_FILE),
             overlay.as_deref(),
         )?;
-        let overlay_policy = dir.as_ref().join(DISTILLED_FILE);
-        if overlay_policy.exists() {
-            config.distilled = Some(Arc::new(DistilledPolicy::load_file(&overlay_policy)?));
-        }
-        let overlay_head = dir.as_ref().join(ADVICE_HEAD_FILE);
-        if overlay_head.exists() {
-            config.advice_head = Some(Arc::new(AdviceHead::load_file(&overlay_head)?));
-        }
+        config.load_weights_from_dir(dir.as_ref())?;
         Ok(config)
     }
 
@@ -403,6 +655,10 @@ impl MatsuriConfig {
         self.p90
             .validate(crate::MAX_TURN)
             .map_err(|msg| anyhow::anyhow!("p90 配置非法: {msg}"))?;
+        self.score
+            .skill_eval
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("score.skill_eval 配置非法: {msg}"))?;
         self.search
             .darc
             .validate()
@@ -411,10 +667,24 @@ impl MatsuriConfig {
             .sau
             .validate()
             .map_err(|msg| anyhow::anyhow!("search.sau 配置非法: {msg}"))?;
+        self.search
+            .apex
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("search.apex 配置非法: {msg}"))?;
+        self.search
+            .advice_coarse
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("search.advice_coarse 配置非法: {msg}"))?;
         if let Some(policy) = &self.distilled {
             policy.validate()?;
         }
+        if let Some(policy) = &self.rollout_distilled {
+            policy.validate()?;
+        }
         if let Some(head) = &self.advice_head {
+            head.validate()?;
+        }
+        if let Some(head) = &self.rollout_advice_head {
             head.validate()?;
         }
         if let Some(rate) = self.search.pt_favor_rate {
@@ -441,6 +711,27 @@ impl MatsuriConfig {
                     rate
                 );
             }
+        }
+        if self.search.apex.is_enabled() {
+            ensure!(
+                self.search.scheme == SearchSchemeKind::Race,
+                "search.apex 仅支持 scheme = \"race\"（当前 {:?}）",
+                self.search.scheme
+            );
+            ensure!(
+                !self.search.darc.is_enabled(),
+                "search.apex 要求关闭 D-ARC（[search.darc] enabled = false）"
+            );
+            ensure!(
+                !self.search.sau.is_enabled(),
+                "search.apex 与 search.sau 互斥，不可同时启用"
+            );
+        }
+        if self.search.advice_coarse.is_enabled() {
+            ensure!(
+                self.search.advice_full_race,
+                "search.advice_coarse 要求开启 search.advice_full_race = true"
+            );
         }
         let inherit = &self.pre.inherit;
         ensure!(
@@ -470,8 +761,11 @@ impl Default for MatsuriConfig {
             pre: PreConfig::default(),
             search: SearchScopeConfig::default(),
             p90: P90Config::default(),
+            score: ScoreConfig::default(),
             distilled: None,
+            rollout_distilled: None,
             advice_head: None,
+            rollout_advice_head: None,
             decks: Arc::new(DeckTable::default()),
             deck: Arc::new(DeckParams::default()),
         }
@@ -564,17 +858,32 @@ mod tests {
         );
     }
 
-    /// 蒸馏权重：只认同目录 distilled.toml，配置文本不出现该段
+    /// 蒸馏权重：按搜索方案读取同目录 `*_darc.toml` / `*_apex.toml`，配置文本不出现该段
     #[test]
     fn distilled_policy_loads_from_sibling_file() {
-        let cfg = MatsuriConfig::load_with_overlay_file(crate::testing::data_dir(), ".")
-            .expect("默认层 + 蒸馏文件应可载入");
+        let data_dir = crate::testing::data_dir();
+        let cfg = MatsuriConfig::load_with_overlay_file(&data_dir, ".")
+            .expect("默认层 + D-ARC 蒸馏文件应可载入");
+        assert_eq!(cfg.distilled_file_name(), DISTILLED_DARC_FILE);
+        assert_eq!(cfg.advice_head_file_name(), ADVICE_HEAD_DARC_FILE);
         let policy = cfg
             .distilled
             .as_ref()
-            .expect("data/distilled.toml 应被读取");
+            .expect("data/distilled_darc.toml 应被读取");
         assert_eq!(policy.version(), crate::DISTILLED_VERSION);
-        policy.validate().expect("蒸馏权重应有效");
+        policy.validate().expect("D-ARC 蒸馏权重应有效");
+        let head = cfg
+            .advice_head
+            .as_ref()
+            .expect("data/advice_head_darc.toml 应被读取");
+        head.validate().expect("D-ARC 教诲头权重应有效");
+
+        let expected_darc_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_DARC_FILE))
+            .expect("加载 distilled_darc.toml");
+        let expected_darc_head = AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_DARC_FILE))
+            .expect("加载 advice_head_darc.toml");
+        assert_eq!(policy.as_ref(), &expected_darc_policy);
+        assert_eq!(head.as_ref(), &expected_darc_head);
 
         // 权重不再写进 matsuri_config.toml：覆盖层写 [distilled] 应严格报错
         let bad = "[distilled]\nversion = 3\n";
@@ -582,6 +891,49 @@ mod tests {
             MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
             "蒸馏权重只认独立文件，配置段应被拒绝"
         );
+    }
+
+    /// 覆盖层启用 APEX 时自动切换到同目录 `distilled_apex.toml` / `advice_head_apex.toml`
+    #[test]
+    fn apex_overlay_loads_apex_weights() {
+        let data_dir = crate::testing::data_dir();
+        let tmp = std::env::temp_dir().join(format!("matsuri_apex_weights_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).expect("建临时覆盖目录");
+        std::fs::write(
+            tmp.join(MATSURI_CONFIG_FILE),
+            "[search.darc]\nenabled = false\n[search.apex]\nenabled = true\n",
+        )
+        .expect("写 APEX 覆盖配置");
+
+        let cfg = MatsuriConfig::load_with_overlay_file(&data_dir, &tmp)
+            .expect("APEX 覆盖层 + APEX 权重应可载入");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(cfg.search.apex.is_enabled());
+        assert_eq!(cfg.distilled_file_name(), DISTILLED_APEX_FILE);
+        assert_eq!(cfg.advice_head_file_name(), ADVICE_HEAD_APEX_FILE);
+        assert!(cfg.rollout_distilled.is_none());
+        assert!(cfg.rollout_advice_head.is_none());
+
+        let expected_apex_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_APEX_FILE))
+            .expect("加载 distilled_apex.toml");
+        let expected_apex_head = AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_APEX_FILE))
+            .expect("加载 advice_head_apex.toml");
+        let expected_darc_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_DARC_FILE))
+            .expect("加载 distilled_darc.toml");
+        let expected_darc_head = AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_DARC_FILE))
+            .expect("加载 advice_head_darc.toml");
+
+        assert_eq!(
+            cfg.distilled.as_deref().expect("APEX 蒸馏权重应被读取"),
+            &expected_apex_policy
+        );
+        assert_eq!(
+            cfg.advice_head.as_deref().expect("APEX 教诲头权重应被读取"),
+            &expected_apex_head
+        );
+        assert_ne!(expected_apex_policy, expected_darc_policy);
+        assert_ne!(expected_apex_head, expected_darc_head);
     }
 
     #[test]
@@ -734,5 +1086,41 @@ mod tests {
             MatsuriConfig::parse(&repo_text(), Some(unknown)).is_err(),
             "未知键必须被拒绝"
         );
+    }
+
+    #[test]
+    fn score_skill_eval_default_overlay_and_validation() {
+        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
+        assert_eq!(cfg.score, ScoreConfig::default());
+        assert_eq!(cfg.score.skill_eval, SkillEvalConfig::default());
+
+        let overlay = "[score.skill_eval]\nk_hi = 1.60\ntail_slope = 0.05\n";
+        let merged =
+            MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("合法 skill_eval 覆盖应通过");
+        assert_eq!(merged.score.skill_eval.k_hi, 1.60);
+        assert_eq!(merged.score.skill_eval.tail_slope, 0.05);
+        assert_eq!(
+            merged.score.skill_eval.k_lo,
+            SkillEvalConfig::default().k_lo
+        );
+
+        for bad in [
+            "[score.skill_eval]\nk_hi = 0.0\n",
+            "[score.skill_eval]\nk_lo = -0.1\n",
+            "[score.skill_eval]\nknee_ratio = 0.0\n",
+            "[score.skill_eval]\nknee_ratio = 1.1\n",
+            "[score.skill_eval]\ntail_slope = -0.01\n",
+            "[score.skill_eval]\ninherit_skill_count = -1.0\n",
+            "[score.skill_eval]\npost_inherit_fixed_tail = -1.0\n",
+            "[score.skill_eval]\nfallback_base_cost = 0.0\n",
+            "[score.skill_eval]\nfallback_card_dedup_ratio = 0.0\n",
+            "[score.skill_eval]\nfallback_card_dedup_ratio = 1.2\n",
+            "[score.skill_eval]\nunknown = 1\n",
+        ] {
+            assert!(
+                MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
+                "非法 score.skill_eval 应被拒绝: {bad}"
+            );
+        }
     }
 }

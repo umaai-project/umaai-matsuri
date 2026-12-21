@@ -15,7 +15,7 @@ pub(crate) fn cmd_flat(env: &Env, args: &[String]) -> Result<()> {
     let (game, actions) = capture_root(env, &config, seed, turn)?;
     let game = Arc::new(game);
     let actions = Arc::new(actions);
-    let pt = config.deck.trainer.pt_favor_rate;
+    let pt = config.search.pt_favor_rate.unwrap_or(1.0);
     let trainer = Arc::new(MatsuriTrainer::new(config));
     let per = total.div_ceil(threads);
     let started = Instant::now();

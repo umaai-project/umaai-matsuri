@@ -57,6 +57,9 @@ struct BaseGameExtra {
     /// 事件与选项数据由接收端按自己的表还原。
     #[serde(default)]
     story_id: Option<i32>,
+    /// 已获得技能灵感表（`{skill_id: hint_level}`；旧插件不给）
+    #[serde(default)]
+    skill_hints: Option<BTreeMap<String, i32>>,
 }
 
 /// 一条训练预览真值
@@ -110,6 +113,8 @@ pub struct ParsedFrame {
     pub proper_ground: Vec<i32>,
     /// 距离适性 `[短, 英里, 中, 长]`（1–8 = G–S；空 = 帧未给）
     pub proper_distance: Vec<i32>,
+    /// 已获得技能灵感表（`skill_id → hint_level`；帧未给或为空时为 `None`）
+    pub skill_hints: Option<BTreeMap<u32, i32>>,
 }
 
 impl ParsedFrame {
@@ -131,6 +136,18 @@ impl ParsedFrame {
             .ok_or_else(|| anyhow!("帧内没有 `festa` 段：不是骏大祭的帧（拒绝计算）"))?;
         let extra = envelope.base_game.unwrap_or_default();
         let training = extra.training.unwrap_or_default();
+        let skill_hints = extra.skill_hints.and_then(|raw| {
+            let parsed: BTreeMap<u32, i32> = raw
+                .into_iter()
+                .filter_map(|(key, level)| {
+                    key.parse::<u32>()
+                        .ok()
+                        .filter(|&id| id > 0)
+                        .map(|id| (id, level))
+                })
+                .collect();
+            (!parsed.is_empty()).then_some(parsed)
+        });
         Ok(Self {
             status,
             festa,
@@ -140,6 +157,7 @@ impl ParsedFrame {
             story_id: extra.story_id,
             proper_ground: extra.proper_ground,
             proper_distance: extra.proper_distance,
+            skill_hints,
         })
     }
 
@@ -296,5 +314,33 @@ mod tests {
         let changed = FRAME.replace("\"turn\": 40", "\"turn\": 41");
         let c = ParsedFrame::parse(&changed).expect("解析");
         assert_ne!(a.digest, c.digest);
+    }
+
+    /// 层1：帧带 `skillHints` 时解析为正整数 `skill_id → level`；非正 / 非法键忽略
+    #[test]
+    fn parse_skill_hints() {
+        let frame = ParsedFrame::parse(&FRAME.replace(
+            "\"totalHints\": 20",
+            "\"totalHints\": 20, \"skillHints\": {\"203591\": 3, \"204911\": 3, \"0\": 1, \"bad\": 2}",
+        ))
+        .expect("带 skillHints 的帧应可解析");
+        let hints = frame.skill_hints.expect("应解析出非空 skill_hints");
+        assert_eq!(hints.len(), 2);
+        assert_eq!(hints.get(&203591), Some(&3));
+        assert_eq!(hints.get(&204911), Some(&3));
+    }
+
+    /// 层1：旧帧无 `skillHints` 或空对象时优雅退化为 `None`
+    #[test]
+    fn parse_missing_or_empty_skill_hints_is_none() {
+        let legacy = ParsedFrame::parse(FRAME).expect("旧帧应可解析");
+        assert!(legacy.skill_hints.is_none());
+
+        let empty = ParsedFrame::parse(&FRAME.replace(
+            "\"totalHints\": 20",
+            "\"totalHints\": 20, \"skillHints\": {}",
+        ))
+        .expect("空 skillHints 对象应可解析");
+        assert!(empty.skill_hints.is_none());
     }
 }

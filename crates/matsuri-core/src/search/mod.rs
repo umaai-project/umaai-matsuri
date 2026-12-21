@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use umaai_core::diag::DiagGuard;
 use umaai_core::gamedata::{EventChoice, EventData};
 use umaai_core::{Data, RolloutSeeds};
-use umasim::game::{Game, Trainer, UmaFlagsExt};
+use umasim::game::{Game, Trainer};
 use umasim::search::objective::risk::{self as risk, RiskContext, RiskGate, RiskPick};
 use umasim::search::{
     ActionResult, FlatSearch, FlatSearchGame, OrderedRollouts, RolloutOutcome, SearchConfig,
@@ -77,7 +77,7 @@ umasim::define_terminal_record!(
 );
 
 impl MatsuriTerminal {
-    /// 从终局局面提取展示用事实（`total_pt` / `calc_score` 失败只影响展示，记 0）
+    /// 从终局局面提取展示用事实（`calc_score` 失败只影响展示，记 0）
     fn of(game: &MatsuriGame) -> Self {
         let five = game.uma().five_status;
         Self {
@@ -86,11 +86,11 @@ impl MatsuriTerminal {
             power: f64::from(five[2]),
             guts: f64::from(five[3]),
             wisdom: f64::from(five[4]),
-            pt: f64::from(game.uma().total_pt().unwrap_or(0)),
+            pt: f64::from(game.uma().skill_pt),
             // 育成失败（自选赛未达标）是合法终局，不是 rollout 错误；单独记一维供在线告警
             career_failed: if game.career_failed { 1.0 } else { 0.0 },
-            // 官方终局评分（直接取 `calc_score`，不经 PT 偏好折算，供 TD 运气与 P90 统计）
-            official_score: f64::from(game.uma().calc_score().unwrap_or(0)),
+            // 官方终局评分（直接取 `Game::calc_score`，不经 PT 偏好折算，供 TD 运气与 P90 统计）
+            official_score: f64::from(game.calc_score().unwrap_or(0)),
         }
     }
 }
@@ -130,13 +130,15 @@ pub struct SearchCandidate {
     pub five: [f64; 5],
     /// 终局 PT 均值
     pub pt: f64,
-    /// 终局官方评分均值（直接累加 `Uma::calc_score`，不经 `pt_favor_rate` 折算；无样本时为 0.0）
+    /// 终局官方评分均值（直接累加 `Game::calc_score`，不经 `pt_favor_rate` 折算；无样本时为 0.0）
     pub official_score: f64,
     /// 终局官方评分样本标准差（无有效样本时为 0.0）
     pub official_stdev: f64,
     /// 育成失败（自选赛未达标）比例（0.0–1.0；无样本时为 0.0）
     pub career_failed_rate: f64,
-    /// 相对 `chosen` 的 CRN 配对差分标准误（`chosen` 自身及无 ≥2 对公共有效样本时为 `None`）
+    /// 相对 `chosen` 的 CRN 配对差分标准误（与 [`SearchSummary::display_score`] 同量纲；
+    /// 非效用模式为搜索分尺度，APEX 且 `pt_favor_rate == 1.0` 时经无损逆映射为官方分尺度；
+    /// `chosen` 自身、不可逆效用模式及无 ≥2 对公共有效样本时为 `None`）
     pub paired_se: Option<f64>,
     /// 该候选是否在 `Race` / `Sh` 搜索过程中被提前淘汰（存活至终局集或非淘汰制搜索为 `false`）
     pub eliminated: bool,
@@ -160,7 +162,7 @@ pub struct SearchSummary {
     pub baseline: f64,
     /// 单局终局分标准差（候选样本方差按样本数加权的合并；0 = 无有效样本）
     pub baseline_stdev: f64,
-    /// 期望分（**官方口径**：搜索分扣掉 PT 项放大差额，与终局得分同量纲）
+    /// 期望分（**官方口径**：候选 `official_score` 按样本数加权均值，与终局得分同量纲）
     pub expected_score: f64,
     /// 期望分对应的评价档次名（`constants.rank_names`；数据未初始化时为空串）
     pub expected_rank: String,
@@ -168,13 +170,13 @@ pub struct SearchSummary {
     pub darc: Option<DarcTrace>,
     /// 展示层专用分差基线（事件搜索时为无事件 no-op CRN 推算基准；其余决策面为 `None`，回落 `baseline`）
     pub display_baseline: Option<f64>,
-    /// 候选分与基线是否处于 SAU 效用尺度（`true` = `candidates[].score` / `baseline` 为 `U_τ`，
-    /// 面板与记录须改用 `official_score` / `expected_score`）
+    /// 候选分与基线是否处于终局效用尺度（SAU / APEX：`true` 时 `candidates[].score` / `baseline`
+    /// 为效用值，面板与记录须改用 `official_score` / `expected_score`）
     pub score_is_utility: bool,
 }
 
 impl SearchSummary {
-    /// 候选的展示/记录分：SAU 效用尺度下返回官方评分均值，其余返回搜索分
+    /// 候选的展示/记录分：SAU / APEX 效用尺度下返回官方评分均值，其余返回搜索分
     #[must_use]
     pub fn display_score(&self, candidate: &SearchCandidate) -> f64 {
         if self.score_is_utility {
@@ -184,7 +186,7 @@ impl SearchSummary {
         }
     }
 
-    /// 展示/记录用基线：SAU 下为按样本数加权的官方评分均值（无样本时回落 `expected_score`），
+    /// 展示/记录用基线：SAU / APEX 下为按样本数加权的官方评分均值（无样本时回落 `expected_score`），
     /// 其余沿用 `display_baseline` / `baseline`
     #[must_use]
     pub fn display_score_baseline(&self) -> f64 {
@@ -252,12 +254,16 @@ pub struct MatsuriSearchTrainer {
     unbiased_eval: Option<FlatSearch<MatsuriGame>>,
     /// 供 `with_unbiased_eval_n` 构造 rollout 教师的剧本配置快照
     rollout_config: MatsuriConfig,
-    /// 手写基策：fallback + rollout 教师（不带任何搜索）
+    /// 手写基策：fallback 决策与手写锚点（不带任何搜索）
     fallback: MatsuriTrainer,
+    /// 搜索 rollout 专用训练员（与 `FlatSearch` 共享 `for_rollout` 权重，供事件搜索等路径统一推演）
+    rollout_trainer: MatsuriTrainer,
     /// 搜索作用面（来自 `matsuri_config [search]`）
     scope: SearchScopeConfig,
     /// 搜索排序的 PT 偏好（与手写剪枝同口径）
     pt_favor_rate: f64,
+    /// APEX 指数效用平稳化参考分（由生效 `pt_favor_rate` 在构造期确定）
+    apex_ref_score: f64,
     /// 最近一次搜索摘要（在线档取候选分；`None` = 本次走了手写 fallback）
     last: Mutex<Option<SearchSummary>>,
     /// 引擎探针输出（每次搜索 push 一条；取最后一条算 rollout 健康度）
@@ -272,6 +278,73 @@ pub struct MatsuriSearchTrainer {
     external_luck: Mutex<Option<ExternalLuck>>,
 }
 
+impl MatsuriSearchTrainer {
+    /// 只读克隆外部运气上下文（供两段教诲 Stage 1 粗筛试算，不提前消费）
+    pub(crate) fn peek_external_luck(&self) -> Option<ExternalLuck> {
+        self.external_luck
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 只读读取当前局面的实时 `z_luck`（不消费外部上下文、不修改内部追踪器）
+    pub(crate) fn peek_current_z_luck(&self, turn: i32) -> Option<f64> {
+        match self.peek_external_luck() {
+            Some(ExternalLuck::Resolved { z_luck, .. }) => z_luck,
+            Some(ExternalLuck::Preview(tracker)) => tracker.z_luck(),
+            None => self
+                .offline_luck
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .current_z_luck(turn),
+        }
+    }
+
+    /// 构造当前局面的 D-ARC 安全门控
+    pub(crate) fn build_gate(&self, game: &MatsuriGame) -> RiskGate {
+        RiskGate {
+            early_turn: game.turn() < self.scope.darc.min_turn,
+            obligation_pending: game.is_obligation_pending(DARC_OBLIGATION_SLACK),
+            scenario_blocked: game.is_checkpoint_tight(DARC_GATE_HORIZON),
+            ill: !game.uma().flags.ill.is_empty(),
+        }
+    }
+
+    /// 是否处于终局效用排序模式（SAU 或 APEX）
+    #[must_use]
+    pub(crate) fn is_utility_mode(&self) -> bool {
+        self.scope.sau.is_enabled() || self.scope.apex.is_enabled()
+    }
+
+    /// 当前有序 rollout 效用样本是否可无损逆映射回官方分（APEX 且 `pt_favor_rate == 1.0`）
+    #[must_use]
+    pub(crate) fn can_invert_ordered_to_official(&self) -> bool {
+        self.scope.apex.is_enabled() && (self.pt_favor_rate - 1.0).abs() <= 1e-12
+    }
+
+    /// 将单条候选的 APEX 有序效用样本还原为官方分样本（调用前须确认 [`Self::can_invert_ordered_to_official`]）
+    pub(crate) fn map_ordered_row_for_display(&self, row: &[Option<f64>]) -> Vec<Option<f64>> {
+        row.iter()
+            .map(|slot| slot.and_then(|u| self.scope.apex.invert_score(u, self.apex_ref_score)))
+            .collect()
+    }
+
+    /// SAU / APEX 启用时把 rollout 的搜索分覆写为终局效用值；关闭时原样返回
+    pub(crate) fn with_utility_score(
+        &self,
+        mut out: RolloutOutcome<MatsuriTerminal>,
+    ) -> RolloutOutcome<MatsuriTerminal> {
+        if self.scope.sau.is_enabled() {
+            out.score = self.scope.sau.utility(out.terminal.official_score);
+        } else if self.scope.apex.is_enabled() {
+            out.score = self.scope.apex.utility(out.score, self.apex_ref_score);
+        }
+        out
+    }
+}
+
+mod advice;
+mod apex;
 mod darc;
 mod game;
 mod luck;

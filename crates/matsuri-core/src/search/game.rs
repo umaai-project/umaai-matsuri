@@ -77,14 +77,14 @@ impl FlatSearchGame for MatsuriGame {
         game
     }
 
-    /// 搜索口径 = 引擎默认单轴：技能 + PT×`pt_score_rate`×`pt_favor_rate` + 五维公式
+    /// 搜索口径：技能 + 有效区 PT 估值 × `pt_favor_rate` + 溢出区 PT 估值 + 五维公式
     ///
-    /// `pt_favor_rate = 1.0` 即官方评分；生产取 `[trainer].pt_favor_rate`，与手写剪枝
-    /// 的目标函数同口径。引擎默认实现会先乘 `pt_score_rate` 再乘 `pt_favor_rate`，
-    /// 这里显式展开，避免不同调用方对「PT 二次乘算」的理解分叉。
+    /// `pt_favor_rate = 1.0` 时严格等于 [`Game::calc_score`]；显式 `pt_favor_rate > 1`
+    /// 只放大有效区（`P <= C_max`），不放大溢出区斜率。
     fn search_score(&self, pt_favor_rate: f64) -> Result<f64> {
-        let parts = self.uma().score_parts()?;
-        let pt = (parts.pt as f32 * pt_favor_rate as f32) as i32;
+        let parts = self.score_parts()?;
+        let (eff, overflow) = self.eval_skill_score_parts();
+        let pt = (eff * pt_favor_rate + overflow).round() as i32;
         Ok((parts.skill + pt + parts.five_status.iter().sum::<i32>()) as f64)
     }
 }

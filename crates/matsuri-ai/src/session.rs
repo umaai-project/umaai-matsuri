@@ -788,6 +788,7 @@ impl OnlineSession {
                 )),
                 chara_effects: &frame.chara_effects,
                 story_id: frame.story_id,
+                skill_hints: frame.skill_hints.as_ref(),
             },
             Arc::clone(&self.data),
             self.config.clone(),
@@ -945,16 +946,10 @@ impl OnlineSession {
             .iter()
             .find(|c| c.index == summary.hand_index);
         let hand_official_score = hand_cand.map_or(summary.expected_score, |c| c.official_score);
-        let raw_best = summary
-            .candidates
-            .iter()
+        let best_official_score = chosen_cand
             .map(|c| c.official_score)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let best_official_score = if raw_best.is_finite() {
-            raw_best
-        } else {
-            summary.expected_score
-        };
+            .filter(|score| score.is_finite())
+            .unwrap_or(summary.expected_score);
         let rollout_stdev = chosen_cand
             .map(|c| c.official_stdev)
             .filter(|sd| sd.is_finite() && *sd > 0.0)
@@ -1182,6 +1177,7 @@ mod tests {
                 story_id: None,
                 proper_ground: Vec::new(),
                 proper_distance: Vec::new(),
+                skill_hints: None,
             };
             f.status.turn = turn;
             f.status.train_level_count[0] = train0_cnt;
@@ -1303,6 +1299,7 @@ mod tests {
                 story_id: None,
                 proper_ground: Vec::new(),
                 proper_distance: Vec::new(),
+                skill_hints: None,
             };
             f.status.turn = turn;
             f.status.train_level_count[2] = train2_cnt;
@@ -1459,6 +1456,7 @@ mod tests {
                 story_id: None,
                 proper_ground: Vec::new(),
                 proper_distance: Vec::new(),
+                skill_hints: None,
             };
             f.status.turn = turn;
             f

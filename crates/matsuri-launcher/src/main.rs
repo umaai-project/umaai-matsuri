@@ -43,11 +43,14 @@ const CHANNELS: [ChannelSpec; 3] = [
 ];
 
 /// 程序更新包内文件白名单（字典序；清单必须与它严格相等）
-const PROGRAM_FILES: [&str; 9] = [
+const PROGRAM_FILES: [&str; 12] = [
     "bin/matsuri.exe",
+    "data/advice_head_apex.toml",
+    "data/advice_head_darc.toml",
     "data/ai_config.toml",
     "data/constants.json",
-    "data/distilled.toml",
+    "data/distilled_apex.toml",
+    "data/distilled_darc.toml",
     "data/events.json",
     "data/manifest.json",
     "data/matsuri_config.toml",

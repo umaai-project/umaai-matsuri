@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use umaai_core::gamedata::{EventData, TriggerType};
 use umaai_core::{Array5, Data};
 
+use crate::skill_eval::{CARD_SKILL_POOL_FILE, CardSkillPool};
+
 /// 剧本数据文件名（放在宿主注入的剧本数据根下）
 pub const MATSURI_DATA_FILE: &str = "scenario_matsuri.json";
 
@@ -94,6 +96,9 @@ pub struct MatsuriData {
     /// （回退引擎 `max_hint_per_card`）。
     #[serde(skip)]
     pub card_skills: BTreeMap<u32, i32>,
+    /// 静态技能池资产（`cardSkillPool.json`；缺省为空池，供 PT 与技能两段凹函数估值）
+    #[serde(skip)]
+    pub(crate) skill_pool: CardSkillPool,
 }
 
 /// 属性上限与编成位数
@@ -599,11 +604,26 @@ pub struct FriendshipGain {
 
 impl MatsuriData {
     /// 从宿主注入的数据根载入并校验剧本资产；支援卡技能数由宿主另行注入。
+    ///
+    /// 同目录下若存在 `cardSkillPool.json` 则一并载入；缺失（如合成单测临时目录）回落为空池。
     pub fn load(root: impl AsRef<Path>) -> Result<Self> {
-        let path = root.as_ref().join(MATSURI_DATA_FILE);
+        let root = root.as_ref();
+        let path = root.join(MATSURI_DATA_FILE);
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("读取剧本数据失败: {}", path.display()))?;
-        Self::parse(&text).with_context(|| format!("剧本数据来源: {}", path.display()))
+        let mut data =
+            Self::parse(&text).with_context(|| format!("剧本数据来源: {}", path.display()))?;
+        let pool_path = root.join(CARD_SKILL_POOL_FILE);
+        if pool_path.exists() {
+            data.skill_pool = CardSkillPool::load(&pool_path)?;
+        }
+        Ok(data)
+    }
+
+    /// 静态技能池资产（只读访问）
+    #[must_use]
+    pub fn skill_pool(&self) -> &CardSkillPool {
+        &self.skill_pool
     }
 
     /// 解析并校验剧本资产。未注入支援卡技能数时使用全局灵感上限。

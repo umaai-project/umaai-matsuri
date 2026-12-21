@@ -2,10 +2,10 @@
 """从 `bench advice-diag --export-train` 导出的 JSONL 拟合轻量教诲宏观排序头 (`30 -> 24 -> 1` ReLU MLP)。
 
 训练目标：120 排列上的温度缩放 Softmax 交叉熵（ListNet KL），按 `seed` 做 5 折交叉验证选 L2 正则；
-导出权重 `data/advice_head.toml`（769 参数，`w2/b2` 乘以温度 `tau` 回到评分点量纲）。
+导出权重 `data/advice_head_darc.toml`（769 参数，`w2/b2` 乘以温度 `tau` 回到评分点量纲）。
 
 用法：
-    python scripts/fit_macro_advice.py logs/advice_train/*/train_data.jsonl --out data/advice_head.toml
+    python scripts/fit_macro_advice.py logs/advice_train/*/train_data.jsonl --out data/advice_head_darc.toml
 """
 
 from __future__ import annotations

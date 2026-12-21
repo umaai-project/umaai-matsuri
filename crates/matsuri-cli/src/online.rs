@@ -25,7 +25,7 @@ use matsuri_ai::{
     DeckProfile, FrameSource, OnlineSession, TrainerKind, TurnKind, connected_payload,
     error_payload, resolve_live_root,
 };
-use matsuri_core::luck::{LuckP90Snapshot, QuitReason, QuitStatus};
+use matsuri_core::luck::{LuckP90Snapshot, P90Config, QuitReason, QuitStatus};
 use matsuri_core::{MatsuriConfig, MatsuriData, SearchCandidate};
 use umaai::{Config, FrameKind};
 use umaai_cli::render::term;
@@ -342,8 +342,14 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
         )
     });
     if let Some(snap) = &output.luck_p90 {
-        let confirm = output.game.config.p90.confirm_turns;
-        render_luck_p90(stdout, output.turn, snap, confirm, expected, color)?;
+        render_luck_p90(
+            stdout,
+            output.turn,
+            snap,
+            &output.game.config.p90,
+            expected,
+            color,
+        )?;
     }
     if let Some(fusion) = record
         .extra
@@ -409,11 +415,7 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
             }
             let candidate_display = summary.display_score(candidate);
             let diff = candidate_display - display_base;
-            let resolution = if summary.score_is_utility {
-                resolution_official(chosen, candidate)
-            } else {
-                resolution(chosen, candidate)
-            };
+            let resolution = resolution(chosen, candidate, summary.score_is_utility);
             let code = candidate_color(
                 chosen_display,
                 candidate_display,
@@ -503,10 +505,12 @@ fn render_luck_p90(
     stdout: &mut impl Write,
     turn: i32,
     snap: &LuckP90Snapshot,
-    confirm_turns: u8,
+    p90: &P90Config,
     expected: Option<(f64, f64, &str)>,
     color: bool,
 ) -> Result<()> {
+    let confirm_turns = p90.confirm_turns;
+    let is_absolute = p90.target_score > 0.0;
     let total = snap.total_luck.round() as i64;
     let total_code = if total < 0 {
         "31"
@@ -521,7 +525,13 @@ fn render_luck_p90(
         .delta_luck
         .map_or_else(|| "--".to_string(), |d| format!("{d:+.0}"));
     let skill = snap.total_skill.round() as i64;
-    let p90_part = if snap.mid_entry {
+    let p90_part = if is_absolute {
+        format!(
+            "达标(>={:.1}k) {:.1}%",
+            p90.target_score / 1000.0,
+            snap.p90_prob * 100.0
+        )
+    } else if snap.mid_entry {
         "P90需从T0开启".to_string()
     } else {
         format!("P90 {:.1}%", snap.p90_prob * 100.0)
@@ -541,7 +551,11 @@ fn render_luck_p90(
                 QuitReason::HardCareerFailed => "自选赛必败".to_string(),
                 QuitReason::HardEventMissed { turn } => format!("T{turn}错失大成功"),
                 QuitReason::LowP90Probability { streak } => {
-                    format!("P90过低({streak}/{confirm_turns})")
+                    if is_absolute {
+                        format!("达标率过低({streak}/{confirm_turns})")
+                    } else {
+                        format!("P90过低({streak}/{confirm_turns})")
+                    }
                 }
             };
             format!(
@@ -577,8 +591,8 @@ fn render_luck_p90(
     Ok(())
 }
 
-/// 两候选差的 95% 分辨率（优先使用 CRN 配对标准误，无配对数据时回落独立标准误合成）
-fn resolution(chosen: &SearchCandidate, other: &SearchCandidate) -> f64 {
+/// 两候选差的 95% 分辨率（优先使用与展示分同量纲的 CRN 配对标准误，无配对数据时回落独立标准误合成）
+fn resolution(chosen: &SearchCandidate, other: &SearchCandidate, score_is_utility: bool) -> f64 {
     if let Some(paired_se) = other.paired_se
         && paired_se.is_finite()
     {
@@ -588,20 +602,12 @@ fn resolution(chosen: &SearchCandidate, other: &SearchCandidate) -> f64 {
         if candidate.n <= 1 {
             0.0
         } else {
-            candidate.stdev / f64::from(candidate.n).sqrt()
-        }
-    };
-    1.96 * se(chosen).hypot(se(other))
-}
-
-/// SAU 效用尺度下的展示分辨率：配对差与 `stdev` 都是效用尺度，
-/// 改用官方评分标准差按独立标准误合成
-fn resolution_official(chosen: &SearchCandidate, other: &SearchCandidate) -> f64 {
-    let se = |candidate: &SearchCandidate| {
-        if candidate.n <= 1 {
-            0.0
-        } else {
-            candidate.official_stdev / f64::from(candidate.n).sqrt()
+            let stdev = if score_is_utility {
+                candidate.official_stdev
+            } else {
+                candidate.stdev
+            };
+            stdev / f64::from(candidate.n).sqrt()
         }
     };
     1.96 * se(chosen).hypot(se(other))
@@ -827,20 +833,20 @@ mod tests {
         let chosen = mk(1600.0, 64, None);
         let paired = mk(1600.0, 64, Some(25.0));
         assert!(
-            (resolution(&chosen, &paired) - 1.96 * 25.0).abs() < 1e-9,
+            (resolution(&chosen, &paired, false) - 1.96 * 25.0).abs() < 1e-9,
             "有有限 paired_se 时优先使用 1.96 * paired_se"
         );
 
         let unpaired = mk(1600.0, 64, None);
         let expected_unpaired = 1.96 * 200.0_f64.hypot(200.0);
         assert!(
-            (resolution(&chosen, &unpaired) - expected_unpaired).abs() < 1e-9,
+            (resolution(&chosen, &unpaired, false) - expected_unpaired).abs() < 1e-9,
             "无 paired_se 时回落独立标准误合成"
         );
 
         let non_finite = mk(1600.0, 64, Some(f64::NAN));
         assert!(
-            (resolution(&chosen, &non_finite) - expected_unpaired).abs() < 1e-9,
+            (resolution(&chosen, &non_finite, false) - expected_unpaired).abs() < 1e-9,
             "非有限 paired_se 回落独立标准误合成"
         );
     }
@@ -952,7 +958,7 @@ mod tests {
             official_score: official,
             official_stdev: 1000.0,
             career_failed_rate: 0.0,
-            paired_se: Some(0.02),
+            paired_se: None,
             eliminated: false,
         };
         let game = matsuri_core::testing::sample_game();
@@ -1012,7 +1018,12 @@ mod tests {
 
     #[test]
     fn render_luck_p90_formats_three_states_and_mid_entry() {
-        use super::{LuckP90Snapshot, QuitReason, QuitStatus, render_luck_p90};
+        use super::{LuckP90Snapshot, P90Config, QuitReason, QuitStatus, render_luck_p90};
+        let rel_cfg = P90Config {
+            confirm_turns: 2,
+            target_score: 0.0,
+            ..P90Config::default()
+        };
         let base = LuckP90Snapshot {
             delta_luck: Some(120.0),
             total_luck: 350.0,
@@ -1031,7 +1042,7 @@ mod tests {
             &mut out,
             20,
             &base,
-            2,
+            &rel_cfg,
             Some((85000.0, 1800.0, "LG9")),
             false,
         )
@@ -1052,7 +1063,7 @@ mod tests {
             ..base
         };
         let mut out = Vec::new();
-        render_luck_p90(&mut out, 21, &warn, 2, None, true).expect("warn");
+        render_luck_p90(&mut out, 21, &warn, &rel_cfg, None, true).expect("warn");
         let text = String::from_utf8(out).expect("utf8");
         assert!(text.contains("\u{1b}[33m[预警 1/2]\u{1b}[0m"));
 
@@ -1064,18 +1075,70 @@ mod tests {
             ..base
         };
         let mut out = Vec::new();
-        render_luck_p90(&mut out, 22, &quit, 2, None, true).expect("quit");
+        render_luck_p90(&mut out, 22, &quit, &rel_cfg, None, true).expect("quit");
         let text = String::from_utf8(out).expect("utf8");
         assert!(text.contains("\u{1b}[93;41m[建议退出：P90过低(2/2)]\u{1b}[0m"));
 
-        // Mid-entry degradation
+        // Mid-entry degradation in relative mode
         let mid = LuckP90Snapshot {
             mid_entry: true,
             ..base
         };
         let mut out = Vec::new();
-        render_luck_p90(&mut out, 25, &mid, 2, None, false).expect("mid");
+        render_luck_p90(&mut out, 25, &mid, &rel_cfg, None, false).expect("mid");
         let text = String::from_utf8(out).expect("utf8");
         assert!(text.contains("P90需从T0开启"));
+
+        // Absolute target_score > 0: mid_entry 不应遮蔽目标达成率，文案显式带目标分
+        let abs_cfg = P90Config {
+            confirm_turns: 2,
+            target_score: 86_500.0,
+            ..P90Config::default()
+        };
+        let abs_quit = LuckP90Snapshot {
+            mid_entry: true,
+            quit_status: QuitStatus::Quit {
+                reason: QuitReason::LowP90Probability { streak: 2 },
+            },
+            ..base
+        };
+        let mut out = Vec::new();
+        render_luck_p90(&mut out, 25, &abs_quit, &abs_cfg, None, false).expect("abs mid");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(
+            text.contains("达标(>=86.5k) 23.4%"),
+            "绝对目标分文案: {text}"
+        );
+        assert!(!text.contains("P90需从T0开启"));
+        assert!(text.contains("[建议退出：达标率过低(2/2)]"));
+    }
+
+    #[test]
+    fn resolution_uses_paired_se_in_apex_and_falls_back_in_sau() {
+        let mk = |official_stdev: f64, paired_se: Option<f64>| SearchCandidate {
+            index: 0,
+            description: String::new(),
+            score: 1.0,
+            stdev: 0.2,
+            n: 100,
+            five: [0.0; 5],
+            pt: 0.0,
+            official_score: 85_000.0,
+            official_stdev,
+            career_failed_rate: 0.0,
+            paired_se,
+            eliminated: false,
+        };
+        let chosen = mk(1000.0, None);
+        // APEX（pt=1.0）有官方分 paired_se 时优先使用 CRN 配对分辨率
+        let apex_other = mk(1000.0, Some(45.0));
+        let res_apex = super::resolution(&chosen, &apex_other, true);
+        assert!((res_apex - 1.96 * 45.0).abs() < 1e-9);
+
+        // SAU 等不可逆效用模式 paired_se=None 时回落 official_stdev 独立合成（不用效用 stdev）
+        let sau_other = mk(1000.0, None);
+        let res_sau = super::resolution(&chosen, &sau_other, true);
+        let expected_ind = 1.96 * (100.0_f64).hypot(100.0);
+        assert!((res_sau - expected_ind).abs() < 1e-9);
     }
 }

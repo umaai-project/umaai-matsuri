@@ -2180,7 +2180,7 @@ fn handwritten_trainer_is_deterministic() -> Result<()> {
     assert_eq!(first.uma().skill_pt, second.uma().skill_pt, "PT 一致");
     assert_eq!(first.acts, second.acts, "演目账本一致");
     assert_eq!(first.check_points, second.check_points, "発表会结果一致");
-    let score = first.uma().calc_score()?;
+    let score = first.calc_score()?;
     println!(
         "手写训练员确定性 OK：评分 {score} / PT {} / 阶段 {}",
         first.uma().skill_pt,
@@ -2238,14 +2238,17 @@ fn inheritance_settles_stats_pt_and_limit() -> Result<()> {
     Ok(())
 }
 
-/// 育成前小切：配置开启 → 建局即带小切，评分 PT 项 ×1.04
+/// 育成前小切 / 切者：配置开启 → 建局带切标志，评分按两段凹函数与切折扣（0 / 0.04 / 0.10）计算
 #[test]
 fn pre_xiaoqie_flag_and_score_factor() -> Result<()> {
     let repo = Repo::load()?;
-    let plain = repo.game(repo.cfg.sim.uma)?;
-    let mut cfg = MatsuriConfig::default();
-    cfg.pre.qie = matsuri_core::Qie::Xiaoqie;
-    let small = repo.game(repo.cfg.sim.uma)?.with_config(cfg);
+    let mut plain = repo.game(repo.cfg.sim.uma)?;
+    let mut cfg_small = MatsuriConfig::default();
+    cfg_small.pre.qie = matsuri_core::Qie::Xiaoqie;
+    let mut small = repo.game(repo.cfg.sim.uma)?.with_config(cfg_small);
+    let mut cfg_big = MatsuriConfig::default();
+    cfg_big.pre.qie = matsuri_core::Qie::Qiezhe;
+    let mut big = repo.game(repo.cfg.sim.uma)?.with_config(cfg_big);
 
     assert!(
         !plain.uma().flags.xiaoqie && !plain.uma().flags.qiezhe,
@@ -2255,17 +2258,58 @@ fn pre_xiaoqie_flag_and_score_factor() -> Result<()> {
         small.uma().flags.xiaoqie && !small.uma().flags.qiezhe,
         "小切应在建局后带出"
     );
-
-    // 评分 PT 项 = total_pt × pt_score_rate × 折算系数（切者 1.1 / 小切 1.04）
-    let rate = Data::get()?.consts.pt_score_rate;
-    let pt = plain.uma().total_pt()? as f32;
-    let expect = (pt * rate * 1.04) as i32 - (pt * rate) as i32;
-    let diff = small.uma().calc_score()? - plain.uma().calc_score()?;
-    assert_eq!(
-        diff, expect,
-        "小切 PT 项增量应为 total_pt × pt_score_rate × 0.04（截断）"
+    assert!(
+        big.uma().flags.qiezhe && !big.uma().flags.xiaoqie,
+        "切者应在建局后带出"
     );
-    println!("育成前小切：标志成立，评分 +{diff}（PT {pt}）");
+
+    // 给足纯技能点与折扣等级，验证新两段凹函数公式精确对齐且严格满足 切者 > 小切 > 无切
+    for game in [&mut plain, &mut small, &mut big] {
+        game.uma_mut().skill_pt = 8_000;
+        game.uma_mut().total_hints = 360;
+    }
+    let s_plain = plain.calc_score()?;
+    let s_small = small.calc_score()?;
+    let s_big = big.calc_score()?;
+    assert!(
+        s_big > s_small && s_small > s_plain,
+        "切折扣应严格提升评分: plain={s_plain}, xiaoqie={s_small}, qiezhe={s_big}"
+    );
+
+    let params = &plain.config.score.skill_eval;
+    let (n_end, total_base_cost, total_hints) = matsuri_core::skill_eval::resolve_terminal_pool(
+        plain.skill_pool_prior(),
+        None,
+        plain.uma().total_hints,
+        params,
+    );
+    let (eff_plain, ov_plain) = matsuri_core::skill_eval::eval_skill_score_parts(
+        8_000.0,
+        n_end,
+        total_base_cost,
+        total_hints,
+        0.0,
+        params,
+    );
+    let (eff_small, ov_small) = matsuri_core::skill_eval::eval_skill_score_parts(
+        8_000.0,
+        n_end,
+        total_base_cost,
+        total_hints,
+        0.04,
+        params,
+    );
+    let expect_diff = (eff_small + ov_small).round() as i32 - (eff_plain + ov_plain).round() as i32;
+    assert_eq!(
+        s_small - s_plain,
+        expect_diff,
+        "小切评分增量应严格等于两段凹函数估值差"
+    );
+    println!(
+        "育成前切状态：plain={s_plain} / xiaoqie={s_small} (+{}) / qiezhe={s_big} (+{})",
+        s_small - s_plain,
+        s_big - s_plain
+    );
     Ok(())
 }
 

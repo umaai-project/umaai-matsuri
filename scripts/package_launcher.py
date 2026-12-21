@@ -8,7 +8,7 @@
     python3 scripts/package_launcher.py --release-dir target/release --out dist/matsuri-ai
 
 约定：
-- 产物布局：matsuri-ai.exe / bin/matsuri.exe / data/<九个运行时文件> / LICENSE（仓根许可证）。
+- 产物布局：matsuri-ai.exe / bin/matsuri.exe / data/<十三个运行时文件> / LICENSE（仓根许可证）。
 - 附加资源默认取 dist/extra/（被 /dist/ 忽略）：**整个目录递归**拷到发布包根目录，
   保留相对路径与空目录（.portable/PluginData/SendGameStatusPlugin 必须是目录，
   否则核心 CLI 的 FileChannel::open 会报「小黑板数据目录不存在」）。
@@ -45,7 +45,10 @@ REPO = Path(__file__).resolve().parents[1]
 DATA_FILES = (
     "ai_config.toml",
     "matsuri_config.toml",
-    "distilled.toml",
+    "distilled_darc.toml",
+    "distilled_apex.toml",
+    "advice_head_darc.toml",
+    "advice_head_apex.toml",
     "scenario_matsuri.json",
     "manifest.json",
     "umaDB.json",
@@ -61,12 +64,15 @@ LICENSE_FILE = "LICENSE"
 # 程序更新包内的文件（清单与启动器 PROGRAM_FILES 必须逐字一致）
 PROGRAM_FILES = (
     "bin/matsuri.exe",
+    "data/advice_head_apex.toml",
+    "data/advice_head_darc.toml",
     "data/ai_config.toml",
     "data/constants.json",
+    "data/distilled_apex.toml",
+    "data/distilled_darc.toml",
     "data/events.json",
     "data/manifest.json",
     "data/matsuri_config.toml",
-    "data/distilled.toml",
     "data/scenario_matsuri.json",
     "matsuri-ai.exe",
 )

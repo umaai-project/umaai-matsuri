@@ -10,8 +10,11 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-/// 搜索蒸馏权重默认文件名（与 `matsuri_config.toml` 同目录；存在才加载）
-pub const DISTILLED_FILE: &str = "distilled.toml";
+/// D-ARC / 默认搜索方案的蒸馏权重文件名（与 `matsuri_config.toml` 同目录；存在才加载）
+pub const DISTILLED_DARC_FILE: &str = "distilled_darc.toml";
+
+/// APEX 搜索方案的冲顶蒸馏权重文件名（与 `matsuri_config.toml` 同目录；开启 APEX 时加载）
+pub const DISTILLED_APEX_FILE: &str = "distilled_apex.toml";
 
 /// 当前蒸馏权重格式版本号
 pub const DISTILLED_VERSION: u32 = 3;
