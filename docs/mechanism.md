@@ -205,7 +205,7 @@
 - **溢出与末段排练**（旋钮数值见 `data/matsuri_config.toml`）：
   - `[trainer.overflow]`：按生效上限 `five_status_limit` 与 `margin` 判定近顶轴，对非近顶轴放大 `1 + tilt × 近顶轴数 / 5`，主属性近顶时副属性与 PT 保留 `keep` 加权（仅作用于训练估值）；
   - `[trainer.endgame]`：作用于第三年合宿后至 `T71` 的普通回合，`pressure = max(0, (pending − normal_turns) / pending)`，对满槽 `ActTrain` 加 `keiko × (1 + scarcity × pressure)`、未满 `act Lv` 加 `level × min(gap, 2)`、普通 `Train` 扣 `normal_penalty × pressure`。
-- **事件与教诲决策**：`select_event_choice` 对 `17` 个 `player_select` 点统一按 `prob` 求期望（含 `ExtraStatus`、状态增删与友人加成）；`decide_advice_assignment` 在数据目录存在 `advice_head.toml` 时优先用轻量 769 参宏观排序头（`heads/advice_head.rs`，30→24→1 ReLU MLP，0 堆分配、独立于静态 `route` 先验）计算 5×5 槽价值矩阵，否则回落 `value/model.rs::slot_value` 与 `route` 先验，并执行 `801` 硬约束，全程确定性、不耗决策随机流。
+- **事件与教诲决策**：`select_event_choice` 对 `17` 个 `player_select` 点统一按 `prob` 求期望（含 `ExtraStatus`、状态增删与友人加成）；`decide_advice_assignment` 在数据目录存在对应搜索方案的 `advice_head_{darc,apex}.toml` 时优先用轻量 769 参宏观排序头（`heads/advice_head.rs`，30→24→1 ReLU MLP，0 堆分配、独立于静态 `route` 先验）计算 5×5 槽价值矩阵，否则回落 `value/model.rs::slot_value` 与 `route` 先验，并执行 `801` 硬约束，全程确定性、不耗决策随机流。
 
 ### 6.2 搜索训练员（`MatsuriSearchTrainer`）
 

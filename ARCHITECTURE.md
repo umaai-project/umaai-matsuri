@@ -37,8 +37,8 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 - **AI 决策与估值**：
   - `value/`：训练员估值层（官方评分边际、`pt_favor` 与动作/事件折算）——`mod.rs` 放 `Model` 与上下文结构，`model.rs` 放估值方法与单测。
   - `advice_effect.rs`：教诲槽效果纯值类型（`AdviceSlotEffect`，`game/advice.rs` 计算、教诲特征头与估值共用，不依赖 `game`）。
-  - `heads/advice_head.rs`：纯栈 769 参教诲宏观排序头（`30→24→1` ReLU MLP，无环叶模块，支持按演目预计算偏置、0 堆分配，载入 `advice_head.toml`）。
-  - `heads/distilled_head.rs`：纯栈 1,009 参 v3 动作残差头（`State 12 + Cand 13 + group_bias[15][24] → ReLU(24) → clamp(±1500)`，无环叶模块，预计算状态隐藏层 + 无分支 SIMD 累加、0 堆分配，载入 `distilled.toml`）。
+  - `heads/advice_head.rs`：纯栈 769 参教诲宏观排序头（`30→24→1` ReLU MLP，无环叶模块，支持按演目预计算偏置、0 堆分配，按搜索方案载入 `advice_head_{darc,apex}.toml`）。
+  - `heads/distilled_head.rs`：纯栈 1,009 参 v3 动作残差头（`State 12 + Cand 13 + group_bias[15][24] → ReLU(24) → clamp(±1500)`，无环叶模块，预计算状态隐藏层 + 无分支 SIMD 累加、0 堆分配，按搜索方案载入 `distilled_{darc,apex}.toml`）。
   - `trainer.rs`：手写训练员（守门链、打分表、教诲分配/融合基线与 rollout 基策）。
   - `search.rs` + `search/`：搜索面按职责分文件——`search.rs`（公共类型、常量与 `MatsuriSearchTrainer` 结构）、`trainer.rs`（搜索执行与 `Trainer` 契约）、`game.rs`（`FlatSearchGame` 契约适配）、`darc.rs`（D-ARC 排序中间结构）、`luck.rs`（在线运气注入与零漂移状态）、`tests.rs` / `tests_extra.rs`（单测）。Race 的首轮采样与续跑均在引擎；剧本在首轮归约后提供固定风险上下文，并负责候选（含全 120 教诲两阶段调引擎粗筛）、结果解释与运气结算。
 
@@ -61,7 +61,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 
 ### `crates/matsuri-tools`（外围离线工具）
 
-- **工具 bin（`src/bin/`）**：`bench/`（性能测量与快门禁，`main.rs` + 按子命令分文件：`baseline` / `game` / `luck` / `distill` / `diverge` / `advice` / `micro` / `allocs` / `production` / `prof`）、`sweep`（开局因子扫参）、`cardtest`（测卡与配对跑测）、`review`（局包复盘：`open` / `eval` / `infer` / `curve` / `report`）、`rhythm`（演目 Lv 与友人节奏统计）。
+- **工具 bin（`src/bin/`）**：`bench/`（性能测量与快门禁，`main.rs` + 按子命令分文件：`baseline` / `game` / `luck` / `distill` / `diverge` / `advice` / `rl_sample` / `rl_advice_sample` / `micro` / `allocs` / `production` / `prof`）、`sweep`（开局因子扫参）、`cardtest`（测卡与配对跑测）、`review`（局包复盘：`open` / `eval` / `infer` / `curve` / `report`）、`rhythm`（演目 Lv 与友人节奏统计）。
 - **复盘模块（`src/review/`）**：`discover` / `facts` / `derive` / `curve` / `eval` / `infer` / `brief` / `report` / `tuning`，将在线/模拟局包解析为事实层并按需重算估值报告；遵循 `measured` / `online` / `recomputed(N=...)` / `pending` / `unavailable` 五态口径，重算点缓存至 `<game>/recompute/turn{NN}_{seq}.json`（带 seed / 配置指纹 / 版本 / N 校验）。
 
 ### `crates/matsuri-launcher`（发布启动器，bin `matsuri-ai`）

@@ -33,7 +33,7 @@ matsuri-ai/
 
 | 频道 | 目标目录 | 守卫白名单 | 边界 / 禁止触碰 |
 |---|---|---|---|
-| `program` | 安装根 + `bin/` | 整包 zip（`matsuri-ai.exe` + `bin/matsuri.exe` + 6 个程序资产），清单严格相等 | 不含 URA exe、`.portable/**`、三张基础表 |
+| `program` | 安装根 + `bin/` | 整包 zip（`matsuri-ai.exe` + `bin/matsuri.exe` + 10 个程序资产，含 `distilled_{darc,apex}.toml` 与 `advice_head_{darc,apex}.toml`），清单严格相等 | 不含 URA exe、`.portable/**`、三张基础表 |
 | `ai_data` | `<安装根>/data/` | 仅 `umaDB.json`、`cardDB.json`、`text_data_dict.json`（schema 读 `data/manifest.json`） | 不碰 `events.json`、`constants.json`、`*_config.toml`、`scenario_matsuri.json` |
 | `ura_data` | `<安装根>/.portable/` | 仅 `.br` 根文件（拒绝子目录） | 不碰 `PluginData/`、`config.yaml` |
 | `ura_plugins` | `<安装根>/.portable/` | 仅 `Plugins/<单段>.zip` 与根 `version.json` | 不碰 `PluginData/`；协议不表达删除，插件下线须手工清理 |
