@@ -48,6 +48,7 @@ QUANTILE_POINTS: tuple[tuple[str, float], ...] = (
     ("p99", 0.99),
 )
 PRIMARY_METRICS: tuple[str, ...] = ("bon", "p90", "p95", "p99")
+UCVAR_ALPHA = 0.10
 Z_CRIT_95 = 1.959963984540054
 
 # Two-sided 95% Student's t critical values (df = 1..30)
@@ -440,6 +441,24 @@ def bon_u_stat(values: Sequence[float], k: int) -> float:
     return bon_u_stat_sorted(sorted(values), k)
 
 
+def ucvar_sorted(sorted_values: Sequence[float], alpha: float = UCVAR_ALPHA) -> float:
+    """Exact continuous empirical upper-CVaR (mean of top `alpha` tail) on ascending values."""
+    n = len(sorted_values)
+    if n == 0:
+        raise ValueError("Cannot compute UCVaR of empty sequence")
+    if not (0.0 < alpha <= 1.0):
+        raise ValueError(f"UCVaR alpha must be in (0, 1], got {alpha}")
+    m = alpha * n
+    k_full = int(math.floor(m))
+    rem = m - k_full
+    if k_full >= n:
+        return float(math.fsum(sorted_values) / n)
+    total = math.fsum(sorted_values[n - k_full :]) if k_full > 0 else 0.0
+    if rem > 0.0:
+        total += rem * float(sorted_values[n - k_full - 1])
+    return float(total / m)
+
+
 def _quantile_plan(n: int, q: float) -> tuple[int, int, float]:
     pos = q * (n - 1)
     lo = int(math.floor(pos))
@@ -471,6 +490,8 @@ def paired_bootstrap_ci95(
         for label, q in QUANTILE_POINTS:
             d = quantile_sorted(arm_sorted, q) - quantile_sorted(base_sorted, q)
             out[label] = [d, d]
+        uc_d = ucvar_sorted(arm_sorted, UCVAR_ALPHA) - ucvar_sorted(base_sorted, UCVAR_ALPHA)
+        out["ucvar10"] = [uc_d, uc_d]
         if has_bon and weights is not None:
             bd = bon_u_stat_sorted(arm_sorted, bon_k, weights) - bon_u_stat_sorted(
                 base_sorted, bon_k, weights
@@ -483,6 +504,12 @@ def paired_bootstrap_ci95(
     q_plans = [(label, *_quantile_plan(n, q)) for label, q in QUANTILE_POINTS]
     q_diffs: dict[str, list[float]] = {label: [] for label, _, _, _ in q_plans}
     bon_diffs: list[float] = []
+    ucvar_diffs: list[float] = []
+    uc_m = UCVAR_ALPHA * n
+    uc_k = int(math.floor(uc_m))
+    uc_rem = uc_m - uc_k
+    uc_tail_start = n - uc_k
+    uc_rem_idx = uc_tail_start - 1
 
     pairs = list(zip(base_scores, arm_scores))
     rng = random.Random(seed)
@@ -499,6 +526,9 @@ def paired_bootstrap_ci95(
             qb = b_s[lo] if lo == hi else b_s[lo] + (b_s[hi] - b_s[lo]) * frac
             qa = a_s[lo] if lo == hi else a_s[lo] + (a_s[hi] - a_s[lo]) * frac
             q_diffs[label].append(qa - qb)
+        ub = (sum(b_s[uc_tail_start:]) if uc_k > 0 else 0.0) + (uc_rem * b_s[uc_rem_idx] if uc_rem > 0.0 else 0.0)
+        ua = (sum(a_s[uc_tail_start:]) if uc_k > 0 else 0.0) + (uc_rem * a_s[uc_rem_idx] if uc_rem > 0.0 else 0.0)
+        ucvar_diffs.append((ua - ub) / uc_m)
         if has_bon and weights is not None:
             bb = sum(map(mul, weights, b_s[k_offset:]))
             ba = sum(map(mul, weights, a_s[k_offset:]))
@@ -508,6 +538,8 @@ def paired_bootstrap_ci95(
     for label, _, _, _ in q_plans:
         s_diffs = sorted(q_diffs[label])
         result[label] = [quantile_sorted(s_diffs, 0.025), quantile_sorted(s_diffs, 0.975)]
+    s_uc = sorted(ucvar_diffs)
+    result["ucvar10"] = [quantile_sorted(s_uc, 0.025), quantile_sorted(s_uc, 0.975)]
     if has_bon:
         s_bon = sorted(bon_diffs)
         result["bon"] = [quantile_sorted(s_bon, 0.025), quantile_sorted(s_bon, 0.975)]
@@ -612,6 +644,16 @@ def compute_paired_comparison(
             "ci95_bootstrap": None,
         }
 
+    uc_b = ucvar_sorted(base_sorted, UCVAR_ALPHA)
+    uc_a = ucvar_sorted(arm_sorted, UCVAR_ALPHA)
+    ucvar10_entry = {
+        "alpha": UCVAR_ALPHA,
+        "base": uc_b,
+        "arm": uc_a,
+        "diff": uc_a - uc_b,
+        "ci95_bootstrap": boot_cis["ucvar10"],
+    }
+
     mean_stats = compute_paired_mean_stats(base_scores, arm_scores)
     pt_stats = compute_paired_mean_stats(base_pts, arm_pts)
 
@@ -648,6 +690,7 @@ def compute_paired_comparison(
     return {
         "n": n,
         "bon": bon_entry,
+        "ucvar10": ucvar10_entry,
         "quantiles": quantiles,
         "mean": mean_stats,
         "pt": {
@@ -681,6 +724,9 @@ def _metric_value_and_ci(comp: dict[str, Any], metric: str) -> tuple[float | Non
     if metric == "bon":
         b = comp["bon"]
         return b["diff"], b["ci95_bootstrap"]
+    if metric == "ucvar10":
+        u = comp["ucvar10"]
+        return u["diff"], u["ci95_bootstrap"]
     if metric in comp["quantiles"]:
         q = comp["quantiles"][metric]
         return q["diff"], q["ci95_bootstrap"]
@@ -695,9 +741,10 @@ def evaluate_shadow_directional_check(
     present_shadow_decks: Sequence[str],
     per_deck_comp: dict[str, dict[str, Any]],
     shadow_agg_comp: dict[str, Any] | None,
+    shadow_centered_comp: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Directional check on blind shadow decks (`stamina_shadow`, `wisdom_shadow`)."""
-    metrics = ("bon", "p90", "p95", "p99", "mean", "p50")
+    metrics = ("bon", "ucvar10", "p90", "p95", "p99", "mean", "p50")
     per_metric: dict[str, dict[str, Any]] = {}
     any_primary_sig_reg = False
     all_primary_positive = bool(present_shadow_decks)
@@ -728,6 +775,10 @@ def evaluate_shadow_directional_check(
         pooled_ci = None
         if shadow_agg_comp is not None:
             pooled_diff, pooled_ci = _metric_value_and_ci(shadow_agg_comp, metric)
+        centered_diff = None
+        centered_ci = None
+        if shadow_centered_comp is not None:
+            centered_diff, centered_ci = _metric_value_and_ci(shadow_centered_comp, metric)
 
         all_pos = bool(present_shadow_decks) and all(
             d is not None and d > 0 for d in deck_diffs.values()
@@ -741,6 +792,8 @@ def evaluate_shadow_directional_check(
             "any_sig_regression": any_reg,
             "pooled_diff": pooled_diff,
             "pooled_ci95": pooled_ci,
+            "centered_diff": centered_diff,
+            "centered_ci95": centered_ci,
         }
 
     if not present_shadow_decks:
@@ -847,6 +900,7 @@ def analyze_experiment(
                 if total_games >= bon_k
                 else None
             ),
+            "ucvar10": ucvar_sorted(sorted_scores, UCVAR_ALPHA),
             "quantiles": {
                 label: quantile_sorted(sorted_scores, q)
                 for label, q in QUANTILE_POINTS
@@ -892,6 +946,8 @@ def analyze_experiment(
         per_deck: dict[str, dict[str, Any]] = {}
         agg_base_scores: list[int] = []
         agg_arm_scores: list[int] = []
+        agg_base_centered: list[float] = []
+        agg_arm_centered: list[float] = []
         agg_base_pts: list[int] = []
         agg_arm_pts: list[int] = []
         agg_base_ms: list[tuple[float | None, int]] = []
@@ -930,6 +986,9 @@ def analyze_experiment(
 
             agg_base_scores.extend(b_scores)
             agg_arm_scores.extend(a_scores)
+            deck_base_mean = math.fsum(b_scores) / len(b_scores)
+            agg_base_centered.extend(s - deck_base_mean for s in b_scores)
+            agg_arm_centered.extend(s - deck_base_mean for s in a_scores)
             agg_base_pts.extend(b_pts)
             agg_arm_pts.extend(a_pts)
             agg_base_ms.append((base_run.mean_ms, len(seeds)))
@@ -957,9 +1016,26 @@ def analyze_experiment(
             arm_early_end=agg_arm_early,
         )
 
+        aggregate_centered = compute_paired_comparison(
+            base_scores=agg_base_centered,
+            arm_scores=agg_arm_centered,
+            base_pts=agg_base_pts,
+            arm_pts=agg_arm_pts,
+            bon_k=bon_k,
+            bootstrap_iters=bootstrap_iters,
+            bootstrap_seed=bootstrap_seed,
+            base_mean_ms=_weighted_optional_mean(agg_base_ms),
+            arm_mean_ms=_weighted_optional_mean(agg_arm_ms),
+            base_rollouts=_weighted_optional_mean(agg_base_ro),
+            arm_rollouts=_weighted_optional_mean(agg_arm_ro),
+            arm_ess=summarize_ess(agg_ess),
+            base_early_end=agg_base_early,
+            arm_early_end=agg_arm_early,
+        )
+
         # Unweighted macro-average of per-deck point deltas (diagnostic complement to pooled aggregate)
         macro_avg_diffs: dict[str, float | None] = {}
-        for metric in ("bon", "p90", "p95", "p99", "mean", "p50"):
+        for metric in ("bon", "ucvar10", "p90", "p95", "p99", "mean", "p50"):
             vals = [_metric_value_and_ci(per_deck[d], metric)[0] for d in decks]
             macro_avg_diffs[metric] = (
                 math.fsum(float(v) for v in vals if v is not None) / len(vals)
@@ -967,11 +1043,14 @@ def analyze_experiment(
                 else None
             )
 
-        # Blind shadow decks pooled aggregate + directional check
+        # Blind shadow decks pooled + deck-centered aggregate + directional check
         shadow_agg: dict[str, Any] | None = None
+        shadow_centered: dict[str, Any] | None = None
         if present_shadow:
             sh_b_scores: list[int] = []
             sh_a_scores: list[int] = []
+            sh_b_centered: list[float] = []
+            sh_a_centered: list[float] = []
             sh_b_pts: list[int] = []
             sh_a_pts: list[int] = []
             sh_b_ms: list[tuple[float | None, int]] = []
@@ -985,8 +1064,13 @@ def analyze_experiment(
                 seeds = seeds_by_deck[deck]
                 base_run = runs[deck][baseline]
                 arm_run = runs[deck][arm]
-                sh_b_scores.extend(base_run.rows_by_seed[s].score for s in seeds)
-                sh_a_scores.extend(arm_run.rows_by_seed[s].score for s in seeds)
+                b_sc = [base_run.rows_by_seed[s].score for s in seeds]
+                a_sc = [arm_run.rows_by_seed[s].score for s in seeds]
+                sh_b_scores.extend(b_sc)
+                sh_a_scores.extend(a_sc)
+                d_mean = math.fsum(b_sc) / len(b_sc)
+                sh_b_centered.extend(x - d_mean for x in b_sc)
+                sh_a_centered.extend(x - d_mean for x in a_sc)
                 sh_b_pts.extend(base_run.rows_by_seed[s].pt for s in seeds)
                 sh_a_pts.extend(arm_run.rows_by_seed[s].pt for s in seeds)
                 sh_b_ms.append((base_run.mean_ms, len(seeds)))
@@ -1013,17 +1097,35 @@ def analyze_experiment(
                 base_early_end=sh_b_early,
                 arm_early_end=sh_a_early,
             )
+            shadow_centered = compute_paired_comparison(
+                base_scores=sh_b_centered,
+                arm_scores=sh_a_centered,
+                base_pts=sh_b_pts,
+                arm_pts=sh_a_pts,
+                bon_k=bon_k,
+                bootstrap_iters=bootstrap_iters,
+                bootstrap_seed=bootstrap_seed,
+                base_mean_ms=_weighted_optional_mean(sh_b_ms),
+                arm_mean_ms=_weighted_optional_mean(sh_a_ms),
+                base_rollouts=_weighted_optional_mean(sh_b_ro),
+                arm_rollouts=_weighted_optional_mean(sh_a_ro),
+                arm_ess=summarize_ess(sh_ess),
+                base_early_end=sh_b_early,
+                arm_early_end=sh_a_early,
+            )
 
         shadow_check = evaluate_shadow_directional_check(
             arm=arm,
             present_shadow_decks=present_shadow,
             per_deck_comp=per_deck,
             shadow_agg_comp=shadow_agg,
+            shadow_centered_comp=shadow_centered,
         )
 
         comparisons[arm] = {
             "per_deck": per_deck,
             "aggregate": aggregate,
+            "aggregate_centered": aggregate_centered,
             "macro_avg_diffs": macro_avg_diffs,
             "shadow_check": shadow_check,
         }
@@ -1113,8 +1215,8 @@ def format_markdown(report: dict[str, Any]) -> str:
     lines.extend([
         "## 1. Cross-Arm Aggregate Overview (All Paired Games)",
         "",
-        f"| Arm | Games | Early End | Mean Score | P50 | P90 | P95 | P99 | BoN({bon_k}) | PT Mean | ms/game | Rollouts/game |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        f"| Arm | Games | Early End | Mean Score | P50 | P90 | P95 | P99 | UCVaR10 | BoN({bon_k}) | PT Mean | ms/game | Rollouts/game |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ])
     for arm in arms:
         t = report["arm_totals"][arm]
@@ -1127,7 +1229,7 @@ def format_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| `{arm}` | {t['games']} | {early_str} | {t['mean_score']:.1f} | "
             f"{q['p50']:.1f} | {q['p90']:.1f} | {q['p95']:.1f} | {q['p99']:.1f} | "
-            f"{_fmt_opt_float(t['bon'], 1)} | {t['mean_pt']:.1f} | "
+            f"{t['ucvar10']:.1f} | {_fmt_opt_float(t['bon'], 1)} | {t['mean_pt']:.1f} | "
             f"{_fmt_opt_float(t['mean_ms'], 1)} | {_fmt_opt_float(t['rollouts_per_game'], 1)} |"
         )
     lines.append("")
@@ -1137,21 +1239,24 @@ def format_markdown(report: dict[str, Any]) -> str:
         comp_group = report["comparisons"][arm]
         per_deck = comp_group["per_deck"]
         agg = comp_group["aggregate"]
+        agg_centered = comp_group["aggregate_centered"]
         macro = comp_group["macro_avg_diffs"]
 
         lines.extend([
             f"## 2.{idx} Paired CRN Primary Tail & BoN({bon_k}): `{arm}` vs `{baseline}`",
             "",
-            f"| Deck | N | BoN({bon_k}) Δ [95% Boot CI] | P90 Δ [95% Boot CI] | P95 Δ [95% Boot CI] | P99 Δ [95% Boot CI] |",
-            "|---|---:|---:|---:|---:|---:|",
+            f"| Deck | N | BoN({bon_k}) Δ [95% Boot CI] | UCVaR10 Δ [95% Boot CI] | P90 Δ [95% Boot CI] | P95 Δ [95% Boot CI] | P99 Δ [95% Boot CI] |",
+            "|---|---:|---:|---:|---:|---:|---:|",
         ])
 
         def _primary_row(label: str, c: dict[str, Any]) -> str:
             b = c["bon"]
+            u = c["ucvar10"]
             q = c["quantiles"]
             return (
                 f"| {label} | {c['n']} | "
                 f"{_fmt_diff_ci(b['diff'], b['ci95_bootstrap'])} | "
+                f"{_fmt_diff_ci(u['diff'], u['ci95_bootstrap'])} | "
                 f"{_fmt_diff_ci(q['p90']['diff'], q['p90']['ci95_bootstrap'])} | "
                 f"{_fmt_diff_ci(q['p95']['diff'], q['p95']['ci95_bootstrap'])} | "
                 f"{_fmt_diff_ci(q['p99']['diff'], q['p99']['ci95_bootstrap'])} |"
@@ -1160,9 +1265,11 @@ def format_markdown(report: dict[str, Any]) -> str:
         for deck in decks:
             lines.append(_primary_row(f"`{deck}`", per_deck[deck]))
         lines.append(_primary_row("**Aggregate (Pooled)**", agg))
+        lines.append(_primary_row("**Aggregate (Centered)**", agg_centered))
         lines.append(
             f"| *Macro Avg ({len(decks)}-Deck Mean Δ)* | - | "
             f"{_fmt_diff_ci(macro['bon'], None)} | "
+            f"{_fmt_diff_ci(macro['ucvar10'], None)} | "
             f"{_fmt_diff_ci(macro['p90'], None)} | "
             f"{_fmt_diff_ci(macro['p95'], None)} | "
             f"{_fmt_diff_ci(macro['p99'], None)} |"
@@ -1228,11 +1335,12 @@ def format_markdown(report: dict[str, Any]) -> str:
             lines.extend([
                 f"### `{arm}` vs `{baseline}` — Verdict: **{sc['verdict']}**",
                 "",
-                f"| Metric | {shadow_hdr_decks} | Pooled Shadow Δ [95% CI] | Signs Agree (+) | Sig Regression? |",
-                f"|---| {shadow_sep_decks} |---:|---:|---:|",
+                f"| Metric | {shadow_hdr_decks} | Pooled Shadow Δ [95% CI] | Centered Shadow Δ [95% CI] | Signs Agree (+) | Sig Regression? |",
+                f"|---| {shadow_sep_decks} |---:|---:|---:|---:|",
             ])
             metric_labels = (
                 ("bon", f"BoN({bon_k})"),
+                ("ucvar10", "UCVaR10"),
                 ("p90", "P90"),
                 ("p95", "P95"),
                 ("p99", "P99"),
@@ -1248,10 +1356,11 @@ def format_markdown(report: dict[str, Any]) -> str:
                     reg = " (!)" if me["deck_sig_regression"][d] else ""
                     deck_cells.append("N/A" if dv is None else f"{dv:+.1f} ({sign}){reg}")
                 pooled_str = _fmt_diff_ci(me["pooled_diff"], me["pooled_ci95"])
+                centered_str = _fmt_diff_ci(me["centered_diff"], me["centered_ci95"])
                 agree_str = "YES" if me["all_positive"] else "NO"
                 reg_str = "**YES**" if me["any_sig_regression"] else "no"
                 lines.append(
-                    f"| {label} | {' | '.join(deck_cells)} | {pooled_str} | {agree_str} | {reg_str} |"
+                    f"| {label} | {' | '.join(deck_cells)} | {pooled_str} | {centered_str} | {agree_str} | {reg_str} |"
                 )
             lines.append("")
 
@@ -1622,9 +1731,56 @@ class _SelfTestSuite(unittest.TestCase):
             # Verify Markdown contains key sections and flags
             self.assertIn("VIOLATION DETECTED", md_text)
             self.assertIn("BoN(10)", md_text)
+            self.assertIn("UCVaR10", md_text)
+            self.assertIn("Aggregate (Centered)", md_text)
             self.assertIn("Blind Shadow Deck Directional Check", md_text)
             self.assertIn("ALL_POSITIVE", md_text)
             self.assertIn("ESS (med / p10 / min)", md_text)
+
+    def test_ucvar_and_centered_aggregate_shift_invariance(self) -> None:
+        # Exact continuous empirical UCVaR10: n=10 -> max; n=25 -> (x24+x23+0.5*x22)/2.5
+        vals10 = [float(i) for i in range(1, 11)]
+        self.assertAlmostEqual(ucvar_sorted(vals10, 0.10), 10.0, places=9)
+        self.assertAlmostEqual(ucvar_sorted(vals10, 1.0), 5.5, places=9)
+        vals25 = [float(i) for i in range(1, 26)]
+        self.assertAlmostEqual(ucvar_sorted(vals25, 0.10), (25.0 + 24.0 + 0.5 * 23.0) / 2.5, places=9)
+
+        # Deck baseline offset invariance for aggregate_centered
+        seeds = list(range(100, 120))
+        with tempfile.TemporaryDirectory() as tmp:
+            d1 = Path(tmp) / "unshifted"
+            d2 = Path(tmp) / "shifted"
+            d1.mkdir()
+            d2.mkdir()
+            for deck, shift in (("default", 0), ("stamina_build", 4000)):
+                for out_dir, extra_shift in ((d1, 0), (d2, shift)):
+                    (out_dir / f"base_{deck}.txt").write_text(
+                        self._make_bench_output(
+                            seeds,
+                            lambda i, _s, sh=extra_shift: 80000 + sh + i * 100,
+                            lambda i, _s: 10000,
+                            lambda i, _s: 77,
+                        ),
+                        encoding="utf-8",
+                    )
+                    (out_dir / f"arm_{deck}.txt").write_text(
+                        self._make_bench_output(
+                            seeds,
+                            lambda i, _s, sh=extra_shift, dk=deck: (
+                                80000 + sh + i * 100 + (300 if dk == "default" else -100)
+                            ),
+                            lambda i, _s: 10000,
+                            lambda i, _s: 77,
+                        ),
+                        encoding="utf-8",
+                    )
+            r1 = analyze_experiment(d1, ["base", "arm"], ["default", "stamina_build"], "base", bon_k=10, bootstrap_iters=200)
+            r2 = analyze_experiment(d2, ["base", "arm"], ["default", "stamina_build"], "base", bon_k=10, bootstrap_iters=200)
+            c1 = r1["comparisons"]["arm"]["aggregate_centered"]
+            c2 = r2["comparisons"]["arm"]["aggregate_centered"]
+            self.assertAlmostEqual(c1["bon"]["diff"], c2["bon"]["diff"], places=6)
+            self.assertAlmostEqual(c1["ucvar10"]["diff"], c2["ucvar10"]["diff"], places=6)
+            self.assertAlmostEqual(c1["mean"]["diff"], c2["mean"]["diff"], places=6)
 
 
 def run_self_test() -> int:

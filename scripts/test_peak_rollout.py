@@ -80,7 +80,7 @@ class TestPeakRollout(unittest.TestCase):
 
     def test_unfuse_and_refuse_roundtrip_exact(self) -> None:
         repo_root = SCRIPT_DIR.parent
-        distilled_path = repo_root / "data" / "distilled.toml"
+        distilled_path = repo_root / "data" / "distilled_darc.toml"
         fused_orig = load_v3_toml(distilled_path)
 
         rng = np.random.default_rng(123)
@@ -227,7 +227,7 @@ class TestPeakRollout(unittest.TestCase):
             np.testing.assert_array_equal(loaded["cands"]["group"], [0, 11, 1, 2, 11])
 
             # 验证 pack_rl_batch 端到端正常
-            ref_fused = load_v3_toml(SCRIPT_DIR.parent / "data" / "distilled.toml")
+            ref_fused = load_v3_toml(SCRIPT_DIR.parent / "data" / "distilled_darc.toml")
             batch, stats, metrics = pack_rl_batch([("default", loaded)], k_val=1, ref_fused=ref_fused, temp=200.0)
             self.assertEqual(batch["n_dec"], 2)
             self.assertEqual(batch["total_rows"], 5)

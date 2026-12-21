@@ -15,6 +15,24 @@ pub(crate) fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
     if args.iter().any(|arg| arg == "--rollout-distilled") && rollout_policy_file.is_none() {
         bail!("--rollout-distilled 需要权重文件路径");
     }
+    let advice_head_file = parse_arg(args, "--advice-head");
+    if args.iter().any(|arg| arg == "--advice-head") && advice_head_file.is_none() {
+        bail!("--advice-head 需要权重文件路径");
+    }
+    let rollout_advice_head_file = parse_arg(args, "--rollout-advice-head");
+    if args.iter().any(|arg| arg == "--rollout-advice-head") && rollout_advice_head_file.is_none() {
+        bail!("--rollout-advice-head 需要权重文件路径");
+    }
+    let no_advice_head = args.iter().any(|arg| arg == "--no-advice-head");
+    if advice_head_file.is_some() && no_advice_head {
+        bail!("--advice-head 与 --no-advice-head 互斥");
+    }
+    if rollout_advice_head_file.is_some() && no_advice_head {
+        bail!("--rollout-advice-head 与 --no-advice-head 互斥");
+    }
+    if advice_head_file.is_some() && rollout_advice_head_file.is_some() {
+        bail!("--advice-head 与 --rollout-advice-head 互斥");
+    }
     let no_distilled = args.iter().any(|arg| arg == "--no-distilled");
     if policy_file.is_some() && no_distilled {
         bail!("--distilled-policy 与 --no-distilled 互斥");
@@ -36,6 +54,9 @@ pub(crate) fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
     }
     if rollout_policy_file.is_some() && search_n == 0 {
         bail!("--rollout-distilled 仅用于 --search-n > 0；无搜索自检请改用 --distilled-policy");
+    }
+    if rollout_advice_head_file.is_some() && search_n == 0 {
+        bail!("--rollout-advice-head 仅用于 --search-n > 0；无搜索自检请改用 --advice-head");
     }
 
     let mut config = env.config.clone();
@@ -65,15 +86,21 @@ pub(crate) fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
     } else if args.iter().any(|arg| arg == "--no-dynamic-fusion") {
         config.search.dynamic_fusion = false;
     }
-    if args.iter().any(|arg| arg == "--no-advice-head") {
+    if no_advice_head {
         config.advice_head = None;
-    } else if let Some(path) = parse_arg(args, "--advice-head") {
+        config.rollout_advice_head = None;
+    } else if let Some(path) = advice_head_file {
         config.advice_head = Some(Arc::new(matsuri_core::AdviceHead::load_file(Path::new(
             &path,
         ))?));
     }
+    if let Some(path) = rollout_advice_head_file {
+        let head = matsuri_core::AdviceHead::load_file(Path::new(&path))?;
+        config.rollout_advice_head = Some(Arc::new(head));
+    }
     if no_distilled {
         config.distilled = None;
+        config.rollout_distilled = None;
     }
     if let Some(path) = rollout_policy_file {
         let policy = matsuri_core::DistilledPolicy::load_file(Path::new(&path))?;

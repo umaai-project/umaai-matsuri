@@ -15,9 +15,9 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use umaai::config::{OverlayConfig, parse_with_overlay};
 
-use crate::advice_head::{ADVICE_HEAD_FILE, AdviceHead};
+use crate::advice_head::{ADVICE_HEAD_APEX_FILE, ADVICE_HEAD_DARC_FILE, AdviceHead};
 use crate::deck_config::{DeckParams, DeckTable};
-pub use crate::distilled_head::{DISTILLED_FILE, DistilledPolicy};
+pub use crate::distilled_head::{DISTILLED_APEX_FILE, DISTILLED_DARC_FILE, DistilledPolicy};
 use crate::luck::P90Config;
 use crate::risk_config::DarcConfig;
 
@@ -40,9 +40,9 @@ pub struct MatsuriConfig {
     /// 终局评分参数（`[score]`）
     #[serde(default)]
     pub score: ScoreConfig,
-    /// 搜索蒸馏权重（独立 `distilled.toml`；`None` = 纯手写打分）
+    /// 搜索蒸馏权重（独立 `distilled_{darc,apex}.toml`；`None` = 纯手写打分）
     ///
-    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录读取。
+    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 按当前搜索方案从同目录读取。
     #[serde(skip)]
     pub distilled: Option<Arc<DistilledPolicy>>,
     /// 搜索 rollout 教师专用蒸馏权重（`None` = 沿用 `distilled`）
@@ -50,11 +50,16 @@ pub struct MatsuriConfig {
     /// 仅由 [`crate::MatsuriTrainer::for_rollout`] 消费，与根部 `fallback` / 运气追踪锚点解耦。
     #[serde(skip)]
     pub rollout_distilled: Option<Arc<DistilledPolicy>>,
-    /// 轻量教诲宏观排序头权重（独立 `advice_head.toml`；`None` = 使用手写 `slot_value`）
+    /// 轻量教诲宏观排序头权重（独立 `advice_head_{darc,apex}.toml`；`None` = 使用手写 `slot_value`）
     ///
-    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 从同目录按需读取。
+    /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 按当前搜索方案从同目录按需读取。
     #[serde(skip)]
     pub advice_head: Option<Arc<AdviceHead>>,
+    /// 搜索 rollout 教师专用教诲宏观排序头权重（`None` = 沿用 `advice_head`）
+    ///
+    /// 仅由 [`crate::MatsuriTrainer::for_rollout`] 消费，与根部 `fallback` / 运气锚点及粗筛预剪解耦。
+    #[serde(skip)]
+    pub rollout_advice_head: Option<Arc<AdviceHead>>,
     /// 按卡组的参数表（`[decks.*]`；载入时解析完成）
     ///
     /// `Arc`：`MatsuriGame` 每次 rollout 克隆只拷指针，不深拷贝整张表。
@@ -553,6 +558,39 @@ impl MatsuriConfig {
         Ok(config)
     }
 
+    /// 按当前搜索方案返回应加载的蒸馏权重文件名（APEX 用 `distilled_apex.toml`，其余用 `distilled_darc.toml`）
+    #[must_use]
+    pub fn distilled_file_name(&self) -> &'static str {
+        if self.search.apex.is_enabled() {
+            DISTILLED_APEX_FILE
+        } else {
+            DISTILLED_DARC_FILE
+        }
+    }
+
+    /// 按当前搜索方案返回应加载的教诲宏观排序头文件名（APEX 用 `advice_head_apex.toml`，其余用 `advice_head_darc.toml`）
+    #[must_use]
+    pub fn advice_head_file_name(&self) -> &'static str {
+        if self.search.apex.is_enabled() {
+            ADVICE_HEAD_APEX_FILE
+        } else {
+            ADVICE_HEAD_DARC_FILE
+        }
+    }
+
+    /// 从指定目录按当前搜索方案载入同名蒸馏与教诲权重（存在才覆盖）
+    fn load_weights_from_dir(&mut self, dir: &Path) -> Result<()> {
+        let policy = dir.join(self.distilled_file_name());
+        if policy.exists() {
+            self.distilled = Some(Arc::new(DistilledPolicy::load_file(&policy)?));
+        }
+        let head = dir.join(self.advice_head_file_name());
+        if head.exists() {
+            self.advice_head = Some(Arc::new(AdviceHead::load_file(&head)?));
+        }
+        Ok(())
+    }
+
     /// 载入：默认层文件 + 显式指定的覆盖层文件（给了就必须存在）
     pub fn load(base: impl AsRef<Path>, overlay: Option<&Path>) -> Result<Self> {
         let base = base.as_ref();
@@ -568,14 +606,7 @@ impl MatsuriConfig {
         let mut config = Self::parse(&base_text, overlay_text.as_deref())
             .with_context(|| format!("剧本配置来源: {}", base.display()))?;
         if let Some(dir) = base.parent() {
-            let policy = dir.join(DISTILLED_FILE);
-            if policy.exists() {
-                config.distilled = Some(Arc::new(DistilledPolicy::load_file(&policy)?));
-            }
-            let head = dir.join(ADVICE_HEAD_FILE);
-            if head.exists() {
-                config.advice_head = Some(Arc::new(AdviceHead::load_file(&head)?));
-            }
+            config.load_weights_from_dir(dir)?;
         }
         Ok(config)
     }
@@ -593,14 +624,7 @@ impl MatsuriConfig {
             base_dir.as_ref().join(MATSURI_CONFIG_FILE),
             overlay.as_deref(),
         )?;
-        let overlay_policy = dir.as_ref().join(DISTILLED_FILE);
-        if overlay_policy.exists() {
-            config.distilled = Some(Arc::new(DistilledPolicy::load_file(&overlay_policy)?));
-        }
-        let overlay_head = dir.as_ref().join(ADVICE_HEAD_FILE);
-        if overlay_head.exists() {
-            config.advice_head = Some(Arc::new(AdviceHead::load_file(&overlay_head)?));
-        }
+        config.load_weights_from_dir(dir.as_ref())?;
         Ok(config)
     }
 
@@ -658,6 +682,9 @@ impl MatsuriConfig {
             policy.validate()?;
         }
         if let Some(head) = &self.advice_head {
+            head.validate()?;
+        }
+        if let Some(head) = &self.rollout_advice_head {
             head.validate()?;
         }
         if let Some(rate) = self.search.pt_favor_rate {
@@ -738,6 +765,7 @@ impl Default for MatsuriConfig {
             distilled: None,
             rollout_distilled: None,
             advice_head: None,
+            rollout_advice_head: None,
             decks: Arc::new(DeckTable::default()),
             deck: Arc::new(DeckParams::default()),
         }
@@ -830,17 +858,32 @@ mod tests {
         );
     }
 
-    /// 蒸馏权重：只认同目录 distilled.toml，配置文本不出现该段
+    /// 蒸馏权重：按搜索方案读取同目录 `*_darc.toml` / `*_apex.toml`，配置文本不出现该段
     #[test]
     fn distilled_policy_loads_from_sibling_file() {
-        let cfg = MatsuriConfig::load_with_overlay_file(crate::testing::data_dir(), ".")
-            .expect("默认层 + 蒸馏文件应可载入");
+        let data_dir = crate::testing::data_dir();
+        let cfg = MatsuriConfig::load_with_overlay_file(&data_dir, ".")
+            .expect("默认层 + D-ARC 蒸馏文件应可载入");
+        assert_eq!(cfg.distilled_file_name(), DISTILLED_DARC_FILE);
+        assert_eq!(cfg.advice_head_file_name(), ADVICE_HEAD_DARC_FILE);
         let policy = cfg
             .distilled
             .as_ref()
-            .expect("data/distilled.toml 应被读取");
+            .expect("data/distilled_darc.toml 应被读取");
         assert_eq!(policy.version(), crate::DISTILLED_VERSION);
-        policy.validate().expect("蒸馏权重应有效");
+        policy.validate().expect("D-ARC 蒸馏权重应有效");
+        let head = cfg
+            .advice_head
+            .as_ref()
+            .expect("data/advice_head_darc.toml 应被读取");
+        head.validate().expect("D-ARC 教诲头权重应有效");
+
+        let expected_darc_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_DARC_FILE))
+            .expect("加载 distilled_darc.toml");
+        let expected_darc_head = AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_DARC_FILE))
+            .expect("加载 advice_head_darc.toml");
+        assert_eq!(policy.as_ref(), &expected_darc_policy);
+        assert_eq!(head.as_ref(), &expected_darc_head);
 
         // 权重不再写进 matsuri_config.toml：覆盖层写 [distilled] 应严格报错
         let bad = "[distilled]\nversion = 3\n";
@@ -848,6 +891,49 @@ mod tests {
             MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
             "蒸馏权重只认独立文件，配置段应被拒绝"
         );
+    }
+
+    /// 覆盖层启用 APEX 时自动切换到同目录 `distilled_apex.toml` / `advice_head_apex.toml`
+    #[test]
+    fn apex_overlay_loads_apex_weights() {
+        let data_dir = crate::testing::data_dir();
+        let tmp = std::env::temp_dir().join(format!("matsuri_apex_weights_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).expect("建临时覆盖目录");
+        std::fs::write(
+            tmp.join(MATSURI_CONFIG_FILE),
+            "[search.darc]\nenabled = false\n[search.apex]\nenabled = true\n",
+        )
+        .expect("写 APEX 覆盖配置");
+
+        let cfg = MatsuriConfig::load_with_overlay_file(&data_dir, &tmp)
+            .expect("APEX 覆盖层 + APEX 权重应可载入");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(cfg.search.apex.is_enabled());
+        assert_eq!(cfg.distilled_file_name(), DISTILLED_APEX_FILE);
+        assert_eq!(cfg.advice_head_file_name(), ADVICE_HEAD_APEX_FILE);
+        assert!(cfg.rollout_distilled.is_none());
+        assert!(cfg.rollout_advice_head.is_none());
+
+        let expected_apex_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_APEX_FILE))
+            .expect("加载 distilled_apex.toml");
+        let expected_apex_head = AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_APEX_FILE))
+            .expect("加载 advice_head_apex.toml");
+        let expected_darc_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_DARC_FILE))
+            .expect("加载 distilled_darc.toml");
+        let expected_darc_head = AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_DARC_FILE))
+            .expect("加载 advice_head_darc.toml");
+
+        assert_eq!(
+            cfg.distilled.as_deref().expect("APEX 蒸馏权重应被读取"),
+            &expected_apex_policy
+        );
+        assert_eq!(
+            cfg.advice_head.as_deref().expect("APEX 教诲头权重应被读取"),
+            &expected_apex_head
+        );
+        assert_ne!(expected_apex_policy, expected_darc_policy);
+        assert_ne!(expected_apex_head, expected_darc_head);
     }
 
     #[test]

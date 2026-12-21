@@ -39,10 +39,12 @@ pub use game::{
     TurnView, URA_START_TURN, UmaView, build_game, build_game_with_aptitude,
     restore_displayed_gain,
 };
-pub use heads::advice_head::{self, ADVICE_FEAT_DIM, ADVICE_HEAD_FILE, AdviceHead};
+pub use heads::advice_head::{
+    self, ADVICE_FEAT_DIM, ADVICE_HEAD_APEX_FILE, ADVICE_HEAD_DARC_FILE, AdviceHead,
+};
 pub use heads::distilled_head::{
-    self, DISTILLED_CAND_DIM, DISTILLED_FILE, DISTILLED_GROUPS, DISTILLED_HIDDEN_DIM,
-    DISTILLED_STATE_DIM, DISTILLED_VERSION, DistilledPolicy,
+    self, DISTILLED_APEX_FILE, DISTILLED_CAND_DIM, DISTILLED_DARC_FILE, DISTILLED_GROUPS,
+    DISTILLED_HIDDEN_DIM, DISTILLED_STATE_DIM, DISTILLED_VERSION, DistilledPolicy,
 };
 pub use luck::{
     ActualChoiceInput, DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker, P90Config,

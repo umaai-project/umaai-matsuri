@@ -3,7 +3,7 @@
 # 两层：
 #   1. 全局运行设置：[pre]（局外切 / 心情盾）、[search]（搜索预算与作用面）
 #   2. 卡组参数：[decks.<name>]；[decks.default] 是完整默认档（原 speed_build / 21101），
-#   3. 搜索蒸馏权重：同目录 distilled.toml（存在才加载，不写进本文件）。
+#   3. 搜索蒸馏权重：同目录 distilled_{darc,apex}.toml / advice_head_{darc,apex}.toml（按搜索方案加载，不写进本文件）。
 #      其他档只写差异，深合并到 default；variant = true 只用于扫参，必须按名字显式选。
 # 未匹配任何非 variant 档的 comp 自动走 default。
 #

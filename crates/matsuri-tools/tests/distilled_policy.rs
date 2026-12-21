@@ -1,6 +1,6 @@
 //! 搜索蒸馏档经 bench game 加载的回归覆盖。
 //!
-//! 断言只锁「关系」（同目录 `distilled.toml` == 文件加载、关闭 == 纯手写、零权重 == 纯手写），
+//! 断言只锁「关系」（同目录 `distilled_{darc,apex}.toml` == 文件加载、关闭 == 纯手写、零权重 == 纯手写），
 //! 不锁具体分数，避免数据 / 版本漂移导致门禁误红。
 use std::process::{Command, Output};
 
@@ -30,7 +30,7 @@ fn score(out: &Output) -> i32 {
 
 #[test]
 fn policy_sources_agree_and_switch_off_returns_to_plain() {
-    const V3_POLICY: &str = "data/distilled.toml";
+    const V3_POLICY: &str = "data/distilled_darc.toml";
     let inline = game(&["--search-n", "0"]);
     let file_v3 = game(&["--distilled-policy", V3_POLICY]);
     let plain = game(&["--search-n", "0", "--no-distilled"]);
@@ -50,7 +50,7 @@ fn policy_sources_agree_and_switch_off_returns_to_plain() {
     assert_eq!(
         score(&inline),
         score(&file_v3),
-        "同目录 distilled.toml 与文件加载必须同分"
+        "同目录 distilled_darc.toml 与文件加载必须同分"
     );
     assert_ne!(
         score(&inline),
@@ -98,7 +98,7 @@ fn zero_weights_match_plain_trainer() {
 
 #[test]
 fn conflicting_flags_are_rejected() {
-    const POLICY: &str = "data/distilled.toml";
+    const POLICY: &str = "data/distilled_darc.toml";
     let search_conflict = game(&["--distilled-policy", POLICY, "--search-n", "64"]);
     assert!(!search_conflict.status.success());
     assert!(String::from_utf8_lossy(&search_conflict.stderr).contains("--distilled-policy"));
@@ -112,7 +112,8 @@ fn conflicting_flags_are_rejected() {
 fn external_matsuri_config_falls_back_to_repo_distilled() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ext_matsuri_cfg");
     std::fs::create_dir_all(&dir).expect("建临时目录");
-    let _ = std::fs::remove_file(dir.join("distilled.toml"));
+    let _ = std::fs::remove_file(dir.join("distilled_darc.toml"));
+    let _ = std::fs::remove_file(dir.join("advice_head_darc.toml"));
     let src = matsuri_core::testing::repo_root().join("data/matsuri_config.toml");
     let ext_cfg = dir.join("matsuri_config.toml");
     std::fs::copy(&src, &ext_cfg).expect("复制 matsuri_config.toml 到临时目录");
@@ -138,11 +139,59 @@ fn external_matsuri_config_falls_back_to_repo_distilled() {
     assert_eq!(
         score(&ext),
         score(&inline),
-        "外部 --matsuri-config 无同目录 distilled.toml 时必须回退仓内 data/distilled.toml"
+        "外部 --matsuri-config 无同目录 distilled_darc.toml 时必须回退仓内 data/distilled_darc.toml"
     );
     assert_eq!(
         score(&ext_plain),
         score(&plain),
         "外部 --matsuri-config 配合 --no-distilled 必须仍可显式关闭蒸馏"
+    );
+}
+
+#[test]
+fn apex_config_auto_loads_apex_weights() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ext_apex_cfg");
+    std::fs::create_dir_all(&dir).expect("建临时目录");
+    let _ = std::fs::remove_file(dir.join("distilled_apex.toml"));
+    let _ = std::fs::remove_file(dir.join("advice_head_apex.toml"));
+    let base_text = std::fs::read_to_string(
+        matsuri_core::testing::repo_root().join("data/matsuri_config.toml"),
+    )
+    .expect("读默认 matsuri_config.toml")
+    .replace("\r\n", "\n");
+    let apex_text = base_text
+        .replacen(
+            "[search.darc]\nenabled = true",
+            "[search.darc]\nenabled = false",
+            1,
+        )
+        .replacen(
+            "[search.apex]\nenabled = false",
+            "[search.apex]\nenabled = true",
+            1,
+        );
+    assert_ne!(apex_text, base_text, "应成功切换为 APEX 配置");
+    let apex_cfg = dir.join("matsuri_config.toml");
+    std::fs::write(&apex_cfg, apex_text).expect("写 APEX 配置");
+    let apex_path = apex_cfg.to_string_lossy().to_string();
+
+    let apex_auto = game(&["--search-n", "0", "--matsuri-config", apex_path.as_str()]);
+    let apex_explicit = game(&[
+        "--distilled-policy",
+        "data/distilled_apex.toml",
+        "--advice-head",
+        "data/advice_head_apex.toml",
+    ]);
+    for out in [&apex_auto, &apex_explicit] {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(
+        score(&apex_auto),
+        score(&apex_explicit),
+        "APEX 配置必须自动回退并载入 data/distilled_apex.toml 与 data/advice_head_apex.toml"
     );
 }

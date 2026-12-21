@@ -2,7 +2,7 @@
 """纯 NumPy PKPO (max@K LOO) + CeSoR + PPO-Clip + 反向 KL 锚定闭环训练脚本。
 
 针对 `DistilledPolicy` v3（1,009 参数纯栈 MLP 残差头）：
-1. 从 `data/distilled.toml` 无损反融标准化后热启（第 0 步残差逐位一致）；
+1. 从 `data/distilled_darc.toml` 无损反融标准化后热启（第 0 步残差逐位一致）；
 2. 每轮在 3 套主训练卡组（`default` / `stamina_build` / `wisdom_build`，严禁影子卡组）上
    调用 `target/release/bench.exe rl-sample` 并行采样紧凑 `.rlsamp` 轨迹；
 3. 按卡组独立计算精确无偏连续 `max@K` 留一优势（`lgamma` O(M) 前缀/后缀和），
@@ -408,7 +408,7 @@ def pack_rl_batch(
     S = (states_raw - s_mean[None, :]) / s_std[None, :]
     C = (cands_raw - c_mean[None, :]) / c_std[None, :]
 
-    # 预计算参考策略（data/distilled.toml）的 log_q_ref 与 argmax
+    # 预计算参考策略（data/distilled_darc.toml）的 log_q_ref 与 argmax
     ref_res = predict_residuals_raw(
         {"states": states_raw, "cands": cands_raw, "groups": groups}, ref_fused
     )
@@ -681,7 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="default,stamina_build,wisdom_build",
         help="训练卡组（逗号分隔，仅允许主卡组，禁止 shadow）",
     )
-    p.add_argument("--init-policy", type=Path, default=Path("data/distilled.toml"), help="热启与 KL 锚定权重路径")
+    p.add_argument("--init-policy", type=Path, default=Path("data/distilled_darc.toml"), help="热启与 KL 锚定权重路径")
     p.add_argument("--bench-exe", type=Path, default=Path("target/release/bench.exe"), help="Release bench 可执行文件")
     p.add_argument("--threads", type=int, default=0, help="Rust 采样线程数（0=自动）")
     p.add_argument("--keep-samples", action="store_true", help="保留中间 .rlsamp 二进制（默认每轮覆盖节省空间）")

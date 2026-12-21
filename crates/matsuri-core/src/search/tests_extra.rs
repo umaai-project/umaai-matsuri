@@ -1773,3 +1773,86 @@ fn rollout_distilled_isolates_root_fallback_and_keeps_default_exact() {
         "rollout_distilled 不应改变根部 fallback 的 hand_index"
     );
 }
+
+/// `rollout_advice_head` 为 `None` 时教诲搜索结果逐位一致；设置时仅替换 rollout 教师，不改变根部 `hand_index`
+#[test]
+fn rollout_advice_head_isolates_root_fallback_and_keeps_default_exact() {
+    let mut game = crate::testing::sample_game();
+    game.turn = 23;
+    game.stage = Stage::End;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    let actions: Vec<Action> = game
+        .assignment_candidates()
+        .into_iter()
+        .take(6)
+        .map(Action::AssignAdvice)
+        .collect();
+
+    let zero_row = format!("[{}]", vec!["0.0"; crate::ADVICE_FEAT_DIM].join(", "));
+    let zero_w1 = vec![zero_row.as_str(); crate::advice_head::ADVICE_HIDDEN_DIM].join(",\n  ");
+    let zero_h = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM].join(", ");
+    let zero_toml = format!(
+        "version = 1\nw1 = [\n  {zero_w1}\n]\nb1 = [{zero_h}]\nw2 = [{zero_h}]\nb2 = 0.0\n"
+    );
+    let zero_head = crate::AdviceHead::parse_toml(&zero_toml).expect("解析零教诲头");
+
+    let mut base_cfg = game.config.clone();
+    base_cfg.search.scheme = SearchSchemeKind::Race;
+    base_cfg.search.search_n = 16;
+    base_cfg.search.darc.enabled = false;
+    base_cfg.search.advice_full_race = false;
+    base_cfg.advice_head = Some(Arc::new(zero_head.clone()));
+    base_cfg.rollout_advice_head = None;
+
+    let base_trainer =
+        MatsuriSearchTrainer::new(base_cfg.clone(), SearchConfig::default().with_search_n(16))
+            .expect("base trainer");
+    let mut rng_a = StdRng::seed_from_u64(9960);
+    let pick_a = base_trainer
+        .select_action(&game, &actions, &mut rng_a)
+        .expect("base advice search");
+    let sum_a = base_trainer.last_search().expect("base advice summary");
+
+    let mut same_cfg = base_cfg.clone();
+    same_cfg.rollout_advice_head = Some(Arc::new(zero_head));
+    let same_trainer =
+        MatsuriSearchTrainer::new(same_cfg, SearchConfig::default().with_search_n(16))
+            .expect("same trainer");
+    let mut rng_b = StdRng::seed_from_u64(9960);
+    let pick_b = same_trainer
+        .select_action(&game, &actions, &mut rng_b)
+        .expect("same advice search");
+    let sum_b = same_trainer.last_search().expect("same advice summary");
+    assert_eq!(pick_a, pick_b);
+    assert_eq!(sum_a, sum_b);
+
+    let mut peak_w1_rows = vec![zero_row; crate::advice_head::ADVICE_HIDDEN_DIM];
+    let mut r0 = vec!["0.0"; crate::ADVICE_FEAT_DIM];
+    r0[0] = "1.0";
+    r0[18] = "1.0";
+    peak_w1_rows[0] = format!("[{}]", r0.join(", "));
+    let mut w2_v = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM];
+    w2_v[0] = "500.0";
+    let peak_toml = format!(
+        "version = 1\nw1 = [\n  {}\n]\nb1 = [{zero_h}]\nw2 = [{}]\nb2 = 0.0\n",
+        peak_w1_rows.join(",\n  "),
+        w2_v.join(", ")
+    );
+    let peak_head = crate::AdviceHead::parse_toml(&peak_toml).expect("解析冲顶教诲头");
+
+    let mut peak_cfg = base_cfg;
+    peak_cfg.rollout_advice_head = Some(Arc::new(peak_head));
+    let peak_trainer =
+        MatsuriSearchTrainer::new(peak_cfg, SearchConfig::default().with_search_n(16))
+            .expect("peak trainer");
+    let mut rng_c = StdRng::seed_from_u64(9960);
+    peak_trainer
+        .select_action(&game, &actions, &mut rng_c)
+        .expect("peak advice search");
+    let sum_c = peak_trainer.last_search().expect("peak advice summary");
+    assert_eq!(
+        sum_c.hand_index, sum_a.hand_index,
+        "rollout_advice_head 不应改变根部 fallback 的 hand_index"
+    );
+}

@@ -246,7 +246,7 @@ def fmt_num(v: float, digits: int = 1) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Part A 离线分歧/残差/守门/分位聚合分析")
     ap.add_argument("dirs", nargs="+", type=Path, help="bench diverge 输出目录列表")
-    ap.add_argument("--distilled", type=Path, default=Path("data/distilled.toml"))
+    ap.add_argument("--distilled", type=Path, default=Path("data/distilled_darc.toml"))
     ap.add_argument("--min-delta", type=float, default=150.0)
     ap.add_argument("--min-z", type=float, default=2.0)
     ap.add_argument("--top", type=int, default=15)
