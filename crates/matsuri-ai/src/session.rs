@@ -1283,6 +1283,7 @@ mod tests {
         );
         let mut config = MatsuriConfig::load_with_overlay_file(&data_root, ".").expect("config");
         config.search.search_n = 4;
+        config.search.apex.enabled = false;
         config.search.darc.enabled = true;
         let mut session = OnlineSession::new(&engine_cfg, data, config, TrainerKind::Search, false)
             .expect("session");

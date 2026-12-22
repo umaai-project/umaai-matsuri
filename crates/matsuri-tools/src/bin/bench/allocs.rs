@@ -257,7 +257,7 @@ pub(crate) fn cmd_allocs(env: &Env, args: &[String]) -> Result<()> {
 /// 校验 3 项确定性/单调性不变量（任一失败非零退出）：
 /// 1. 蒸馏正向收益：CRN 配对断言 `distilled > plain`（95% CI 下界 > 0）；
 /// 2. 切状态单调性：CRN 配对断言 `qiezhe > xiaoqie > none`（95% CI 下界 > 0）；
-/// 3. 生产搜索确定性：默认 `Race + D-ARC` 固定根同种子两跑零 rollout 失败且逐位一致。
+/// 3. 生产搜索确定性：默认 `Race + APEX` 固定根同种子两跑零 rollout 失败且逐位一致。
 pub(crate) fn cmd_gate(env: &Env, args: &[String]) -> Result<()> {
     let games = parse_usize(args, "--games", 64)?;
     let seed0 = parse_usize(args, "--seed", 30_000_000)? as u64;
@@ -331,10 +331,12 @@ pub(crate) fn cmd_gate(env: &Env, args: &[String]) -> Result<()> {
         d_qx.ci95
     );
 
-    // 3. 生产搜索 Race + D-ARC 固定根确定性与零 rollout 失败
+    // 3. 生产搜索 Race + APEX 固定根确定性与零 rollout 失败
     let mut search_cfg = env.config.clone();
     search_cfg.search.scheme = SearchSchemeKind::Race;
-    search_cfg.search.darc = matsuri_core::DarcConfig::default();
+    search_cfg.search.darc = matsuri_core::DarcConfig::OFF;
+    search_cfg.search.sau.enabled = false;
+    search_cfg.search.apex.enabled = true;
     search_cfg.search.search_n = search_n;
     let (root_game, actions) = capture_root(env, &search_cfg, seed0, 32)?;
     let eng_search = env.engine.search.clone().with_search_n(search_n);
@@ -347,19 +349,19 @@ pub(crate) fn cmd_gate(env: &Env, args: &[String]) -> Result<()> {
     let h1 = t1.last_health().context("缺少首次搜索健康统计")?;
     let h2 = t2.last_health().context("缺少复跑搜索健康统计")?;
     println!(
-        "[gate] race_darc_determinism: turn=32 search_n={search_n} chosen={c1} planned={} failed={}",
+        "[gate] race_apex_determinism: turn=32 search_n={search_n} chosen={c1} planned={} failed={}",
         h1.planned, h1.failed
     );
     anyhow::ensure!(
         h1.failed == 0 && h2.failed == 0,
-        "Race+D-ARC 搜索出现 rollout 失败: run1={} run2={}",
+        "Race+APEX 搜索出现 rollout 失败: run1={} run2={}",
         h1.failed,
         h2.failed
     );
-    anyhow::ensure!(c1 == c2, "Race+D-ARC 同种子决策不一致: {c1} != {c2}");
+    anyhow::ensure!(c1 == c2, "Race+APEX 同种子决策不一致: {c1} != {c2}");
     anyhow::ensure!(
         t1.last_search() == t2.last_search(),
-        "Race+D-ARC 同种子搜索摘要不一致"
+        "Race+APEX 同种子搜索摘要不一致"
     );
     println!("# gate: ALL PASS");
     Ok(())

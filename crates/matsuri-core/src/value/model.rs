@@ -1,4 +1,4 @@
-//! 估值模型的 inherent 方法与单测（拆分自 `value`）
+﻿//! 估值模型的 inherent 方法与单测（拆分自 `value`）
 //!
 //! 类型、常量与上下文结构在父模块；本文件只放 [`Model`](super::Model) 的实现与测试。
 
@@ -16,11 +16,19 @@ impl<'a> Model<'a> {
             .get(2)
             .map_or(0.0, |w| f64::from((w.start - turn).max(0)));
 
+        // `Stage::End` 已完成当前回合発表会结算，教诲窗口须瞄准下一检查点（修复 W2/W4 读到旧检查点）
+        let in_end_stage = matches!(game.stage, Stage::End);
         let checkpoint = game
             .data
             .schedule
             .iter()
-            .find(|schedule| schedule.turn >= turn)
+            .find(|schedule| {
+                if in_end_stage {
+                    schedule.turn > turn
+                } else {
+                    schedule.turn >= turn
+                }
+            })
             .map(|schedule| CheckpointCtx {
                 required: schedule.need_act_level,
                 turns_left: f64::from((schedule.turn - turn).max(0)),
@@ -278,6 +286,18 @@ impl<'a> Model<'a> {
         })
     }
 
+    /// 当前亮起演目数（供 v4 特征提取复用，零额外循环）
+    #[inline]
+    pub(crate) fn lit_count(&self) -> usize {
+        self.ctx.lit_count
+    }
+
+    /// 末段满槽超额压力（供 v4 特征提取复用，零额外循环）
+    #[inline]
+    pub(crate) fn endgame_pressure(&self) -> f64 {
+        self.ctx.endgame_pressure
+    }
+
     /// 单动作估值（评分点）
     pub(crate) fn action_value(&self, action: &Action) -> f64 {
         self.action_with_board(action, |_, _| 0.0)
@@ -286,7 +306,7 @@ impl<'a> Model<'a> {
     pub(crate) fn action_with_board(
         &self,
         action: &Action,
-        correction: impl FnOnce(&crate::TrainingPreview, usize) -> f64,
+        correction: impl FnOnce(&crate::TrainingPreview, &crate::game::train::TrainSlotEval) -> f64,
     ) -> f64 {
         match action {
             Action::Train(train) => {
@@ -309,41 +329,55 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// 单遍同时求动作纯手写基线分与预期体力变化（v3 特征热路径用，零重复事件/查表遍历）
-    pub(crate) fn action_eval_v3(
+    /// 单遍同时求动作纯手写基线分、预期体力变化与预期 PT 增益（v4 特征热路径用，零重复遍历）
+    pub(crate) fn action_eval_v4(
         &self,
         action: &Action,
-        mut on_train: impl FnMut(&crate::TrainingPreview, usize),
-    ) -> (f64, f64) {
+        mut on_train: impl FnMut(&crate::TrainingPreview, &crate::game::train::TrainSlotEval),
+    ) -> (f64, f64, f64) {
         match action {
             Action::Train(train) => {
                 let mut vital_delta = 0.0;
-                let score = self.train_value(usize::from(*train), false, action, |p, sh| {
+                let mut pt_gain = 0.0;
+                let score = self.train_value(usize::from(*train), false, action, |p, scan| {
                     vital_delta = f64::from(p.value.vital);
-                    on_train(p, sh);
+                    pt_gain = f64::from(p.value.status_pt[5]);
+                    on_train(p, scan);
                     0.0
                 });
-                (score, vital_delta)
+                (score, vital_delta, pt_gain)
             }
             Action::ActTrain(act) => {
                 let act = usize::from(*act);
                 let Some(row) = self.game.data.acts.get(act) else {
-                    return (f64::NEG_INFINITY, 0.0);
+                    return (f64::NEG_INFINITY, 0.0, 0.0);
                 };
                 let mut vital_delta = 0.0;
-                let score = self.train_value(row.train, true, action, |p, sh| {
+                let mut pt_gain = 0.0;
+                let score = self.train_value(row.train, true, action, |p, scan| {
                     vital_delta = f64::from(p.value.vital);
-                    on_train(p, sh);
+                    pt_gain = f64::from(p.value.status_pt[5]);
+                    on_train(p, scan);
                     0.0
                 });
-                (score, vital_delta)
+                (score, vital_delta, pt_gain)
             }
-            Action::Race => (self.race_value(), -15.0),
-            Action::Rest => self.rest_value_and_vital(),
-            Action::NormalOuting => (self.normal_outing_value(), normal_outing_expected_vital()),
-            Action::FriendOuting => self.friend_outing_value_and_vital(),
-            Action::Clinic => (self.clinic_value(), 20.0),
-            Action::AssignAdvice(_) | Action::ChooseFusion(_) => (f64::NEG_INFINITY, 0.0),
+            Action::Race => {
+                let (val, pt) = self.race_value_and_pt();
+                (val, -15.0, pt)
+            }
+            Action::Rest => {
+                let (val, vital) = self.rest_value_and_vital();
+                (val, vital, 0.0)
+            }
+            Action::NormalOuting => (
+                self.normal_outing_value(),
+                self.normal_outing_expected_vital(),
+                0.0,
+            ),
+            Action::FriendOuting => self.friend_outing_eval(),
+            Action::Clinic => (self.clinic_value(), 20.0, 0.0),
+            Action::AssignAdvice(_) | Action::ChooseFusion(_) => (f64::NEG_INFINITY, 0.0, 0.0),
         }
     }
 
@@ -398,9 +432,11 @@ impl<'a> Model<'a> {
         Ok(model)
     }
 
-    /// 提取当前教诲窗口全部 5×5 槽位对的 30 维无量纲特征（供离线采样与宏观头推理共用）
-    pub(crate) fn advice_slot_features(&self) -> [[[f32; ADVICE_FEAT_DIM]; 5]; 5] {
-        let actx = self.build_advice_ctx();
+    /// 构造 v2 教诲窗口全局特征与 5 演目上下文特征（供采样导出与三级预计算推理共享）
+    fn build_advice_v2_inputs(
+        &self,
+        actx: &AdviceCtx,
+    ) -> (AdviceGlobalInputs, [AdviceActInputs; 5]) {
         let turn = self.game.turn();
         let next_window = self
             .game
@@ -411,29 +447,63 @@ impl<'a> Model<'a> {
             .find(|&w| w > turn)
             .unwrap_or_else(|| self.game.max_turn());
         let ura_flag = next_window >= 72 && turn < 72;
+        let (pt_sat, hint_sat, qie_norm) = self.game.skill_pool_economy();
+        let global = AdviceGlobalInputs {
+            turn,
+            horizon: actx.horizon,
+            camp_turns: actx.camp_turns,
+            ura_flag,
+            pt_sat,
+            hint_sat,
+            qie_norm,
+        };
         let cp_need = self.ctx.checkpoint.as_ref().map_or(0, |cp| cp.required);
+        let min_level = self
+            .game
+            .acts
+            .level
+            .iter()
+            .map(|&lv| lv.clamp(1, 10))
+            .min()
+            .unwrap_or(1);
+        let mean_rem_ratio = actx.rem_ratio.iter().sum::<f64>() / 5.0;
+        let uma = self.game.uma();
+        let acts = std::array::from_fn(|act| {
+            let level = self.game.acts.level[act].clamp(1, 10);
+            AdviceActInputs {
+                act_level: level,
+                act_gauge: self.game.acts.gauge[act],
+                persons: actx.persons[act],
+                cards: actx.cards[act],
+                avg_friend: actx.avg_friend[act],
+                rem_ratio: actx.rem_ratio[act],
+                act_cp_gap: (cp_need - level).max(0),
+                is_wit: act == 4,
+                persons_share: actx.share[act],
+                unbonded_cards: actx.unbonded_cards[act],
+                native_cards: actx.native_cards[act],
+                act_level_rel: f64::from(level - min_level) / 5.0,
+                headroom_rel: actx.rem_ratio[act] - mean_rem_ratio,
+                status_norm: f64::from(uma.five_status[act].max(0)) / 3200.0,
+            }
+        });
+        (global, acts)
+    }
+
+    /// 提取当前教诲窗口全部 5×5 槽位对的 36 维无量纲特征（供离线采样与宏观头推理共用）
+    pub(crate) fn advice_slot_features(&self) -> [[[f32; ADVICE_FEAT_DIM]; 5]; 5] {
+        let actx = self.build_advice_ctx();
+        let camp_active = actx.camp_turns > 0.0;
+        let (global_in, acts_in) = self.build_advice_v2_inputs(&actx);
+        let global_feats = extract_global_features(&global_in);
         let mut out = [[[0.0f32; ADVICE_FEAT_DIM]; 5]; 5];
         for (act, row) in out.iter_mut().enumerate() {
-            let level = self.game.acts.level[act].clamp(1, 10);
-            let gauge = self.game.acts.gauge[act];
-            let act_cp_gap = (cp_need - level).max(0);
+            let level = acts_in[act].act_level as usize;
+            let act_feats = extract_act_features(&acts_in[act]);
             for (source, cell) in row.iter_mut().enumerate() {
-                let effect = self.game.advice_effect_of(source, level as usize);
-                *cell = extract_slot_features(&AdviceSlotInputs {
-                    effect,
-                    act_level: level,
-                    act_gauge: gauge,
-                    persons: actx.persons[act],
-                    cards: actx.cards[act],
-                    avg_friend: actx.avg_friend[act],
-                    headroom: actx.headroom[act],
-                    stat_weight: self.cfg.status_weights[act],
-                    act_cp_gap,
-                    turn,
-                    horizon: actx.horizon,
-                    camp_turns: actx.camp_turns,
-                    ura_flag,
-                });
+                let effect = self.game.advice_effect_of(source, level);
+                let eff_feats = extract_effect_features(&effect, camp_active);
+                *cell = concat_slot_features(&eff_feats, &act_feats, &global_feats);
             }
         }
         out
@@ -490,18 +560,34 @@ impl<'a> Model<'a> {
         let non_special = (horizon - camp_turns - ura_keiko).max(0.0);
         let keiko_turns = camp_turns + ura_keiko + non_special * 0.25;
         let train_turns = (non_special * 0.72).max(horizon * 0.20);
+        // `Stage::End` 教诲窗口支配下一回合起的新周期：T47 End 按 T48 判定，正确纳入第 2 批 5 名神驹
+        let effective_turn = if matches!(self.game.stage, Stage::End) {
+            turn + 1
+        } else {
+            turn
+        };
         let mut persons = [0.0f64; 5];
         let mut cards = [0.0f64; 5];
+        let mut unbonded_cards = [0.0f64; 5];
+        let mut native_cards = [0.0f64; 5];
         let mut friend_sum = [0.0f64; 5];
+        let deck_len = self.game.base.deck.len();
         for (index, person) in self.game.persons.iter().enumerate() {
             let Some(act) = person.act else { continue };
-            if act >= 5 || !self.game.person_is_available(index) {
+            if act >= 5 || !self.game.person_is_available_at(index, effective_turn) {
                 continue;
             }
             persons[act] += 1.0;
             if person.origin == PersonOrigin::Card {
                 cards[act] += 1.0;
-                friend_sum[act] += f64::from(person.friendship());
+                let fs = person.friendship();
+                friend_sum[act] += f64::from(fs);
+                if fs < 80 {
+                    unbonded_cards[act] += 1.0;
+                }
+                if index < deck_len && self.game.base.deck[index].card_type == act as i32 {
+                    native_cards[act] += 1.0;
+                }
             }
         }
         let total: f64 = persons.iter().sum();
@@ -523,6 +609,11 @@ impl<'a> Model<'a> {
             let rem = (limit - uma.five_status[act]).max(0);
             (f64::from(rem) / 600.0).clamp(0.15, 1.0)
         });
+        let rem_ratio = std::array::from_fn(|act| {
+            let limit = uma.five_status_limit[act].max(1);
+            let rem = (limit - uma.five_status[act]).max(0);
+            f64::from(rem) / f64::from(limit)
+        });
         AdviceCtx {
             horizon,
             train_turns,
@@ -533,6 +624,9 @@ impl<'a> Model<'a> {
             avg_friend,
             share,
             headroom,
+            unbonded_cards,
+            native_cards,
+            rem_ratio,
         }
     }
 
@@ -541,37 +635,17 @@ impl<'a> Model<'a> {
         let mut slot = [[0.0f64; 5]; 5];
         let actx = self.build_advice_ctx();
         if let Some(head) = self.advice_head {
-            let turn = self.game.turn();
-            let next_window = self
-                .game
-                .data
-                .advice_windows
-                .iter()
-                .copied()
-                .find(|&w| w > turn)
-                .unwrap_or_else(|| self.game.max_turn());
-            let ura_flag = next_window >= 72 && turn < 72;
-            let cp_need = self.ctx.checkpoint.as_ref().map_or(0, |cp| cp.required);
+            let camp_active = actx.camp_turns > 0.0;
+            let (global_in, acts_in) = self.build_advice_v2_inputs(&actx);
+            let global_feats = extract_global_features(&global_in);
+            let global_bias = head.precompute_global_bias(&global_feats);
             for (act, row) in slot.iter_mut().enumerate() {
-                let level = self.game.acts.level[act].clamp(1, 10);
-                let act_feats = extract_act_features(&AdviceActInputs {
-                    act_level: level,
-                    act_gauge: self.game.acts.gauge[act],
-                    persons: actx.persons[act],
-                    cards: actx.cards[act],
-                    avg_friend: actx.avg_friend[act],
-                    headroom: actx.headroom[act],
-                    stat_weight: self.cfg.status_weights[act],
-                    act_cp_gap: (cp_need - level).max(0),
-                    turn,
-                    horizon: actx.horizon,
-                    camp_turns: actx.camp_turns,
-                    ura_flag,
-                });
-                let act_bias = head.precompute_act_bias(&act_feats);
+                let level = acts_in[act].act_level as usize;
+                let act_feats = extract_act_features(&acts_in[act]);
+                let act_bias = head.precompute_act_bias(&global_bias, &act_feats);
                 for (source, cell) in row.iter_mut().enumerate() {
-                    let effect = self.game.advice_effect_of(source, level as usize);
-                    let eff_feats = extract_effect_features(&effect);
+                    let effect = self.game.advice_effect_of(source, level);
+                    let eff_feats = extract_effect_features(&effect, camp_active);
                     *cell = head.eval_slot_with_act_bias(&eff_feats, &act_bias);
                 }
             }
@@ -634,7 +708,7 @@ impl<'a> Model<'a> {
         train: usize,
         keiko: bool,
         action: &Action,
-        correction: impl FnOnce(&crate::TrainingPreview, usize) -> f64,
+        correction: impl FnOnce(&crate::TrainingPreview, &crate::game::train::TrainSlotEval) -> f64,
     ) -> f64 {
         let Ok((preview, scan)) = self.game.preview_training_eval(
             train,
@@ -652,6 +726,14 @@ impl<'a> Model<'a> {
             self.train_resource_value(&scan.gauge_add)
         };
         let lesson = scan.advice.relationship_gain;
+        let all_hint = keiko
+            && self.game.deck_has_five_types()
+            && self.game.act_effect(self.game.act_of_train(train)).all_hint;
+        let effective_hints = if all_hint {
+            scan.hint_count
+        } else {
+            scan.hint_count.min(1)
+        };
         let friendship_val = (scan.fs_base_weighted
             + if lesson > 0 {
                 f64::from(lesson) * scan.fs_lesson_weight
@@ -659,7 +741,7 @@ impl<'a> Model<'a> {
                 0.0
             })
             * self.weights.friendship
-            + f64::from(scan.hint_count) * self.weights.hint
+            + f64::from(effective_hints) * self.weights.hint
             + shining as f64 * SHINING_BONUS;
         let kensan_val = if scan.kensan_hit {
             KENSAN_TRIGGER_BONUS
@@ -701,7 +783,7 @@ impl<'a> Model<'a> {
         {
             expected -= self.cfg.endgame.normal_penalty * self.ctx.endgame_pressure;
         }
-        expected + correction(&preview, shining)
+        expected + correction(&preview, &scan)
     }
 
     /// 训练动作对应的主属性轴（ActionResult 的下标）
@@ -719,7 +801,7 @@ impl<'a> Model<'a> {
     }
 
     /// 第三年合宿结束～T71 的满槽稽古加分（URA 不进入 `ctx.endgame`）
-    fn endgame_keiko_bonus(&self, action: &Action) -> f64 {
+    pub(super) fn endgame_keiko_bonus(&self, action: &Action) -> f64 {
         if !self.ctx.endgame || self.ctx.endgame_pressure <= 0.0 {
             return 0.0;
         }
@@ -751,7 +833,10 @@ impl<'a> Model<'a> {
     fn rest_value_and_vital(&self) -> (f64, f64) {
         let vital = self.game.uma().vital;
         let (mut value, expected_vital) = if self.game.plan.camp_rest {
-            (self.vital_gain(vital, 40) + self.weights.motivation, 40.0)
+            let cur_mot = self.game.uma().motivation;
+            let mot_gain = f64::from((cur_mot + 1).clamp(1, 5) - cur_mot) * self.weights.motivation;
+            let fat_gain = if self.is_fat() { self.weights.fat } else { 0.0 };
+            (self.vital_gain(vital, 40) + mot_gain + fat_gain, 40.0)
         } else {
             let probs = &self.consts.rest_probs;
             let expected = if probs.len() >= 3 {
@@ -780,20 +865,43 @@ impl<'a> Model<'a> {
         (value, expected_vital)
     }
 
-    /// 普通出行估值（出行事件期望 + 演目槽 +1）
+    /// 普通出行是否具备抓娃娃触发条件（`turn >= 24 && !uma.flags.doll`）
+    fn can_trigger_doll(&self) -> bool {
+        self.game.turn() >= 24 && !self.game.uma().flags.doll
+    }
+
+    /// 普通出行预期体力变化（按当前能否触发抓娃娃动态计算）
+    fn normal_outing_expected_vital(&self) -> f64 {
+        let cache = normal_outing_cache();
+        cache.base_vital
+            + if self.can_trigger_doll() {
+                cache.doll_prob * cache.doll_vital
+            } else {
+                0.0
+            }
+    }
+
+    /// 普通出行估值（常规 1–3 等权期望 + 条件叠加抓娃娃期望 + 演目槽 +1）
     fn normal_outing_value(&self) -> f64 {
-        let events = normal_outing_events();
-        let expected = if events.is_empty() {
+        let cache = normal_outing_cache();
+        let mut expected = if cache.base.is_empty() {
             60.0
         } else {
             let mut sum = 0.0;
-            for event in events {
+            for event in &cache.base {
                 if let Some(group) = event.choices.first() {
                     sum += self.event_choice_value(0, 0, group);
                 }
             }
-            sum / events.len() as f64
+            sum / cache.base.len() as f64
         };
+        if self.can_trigger_doll()
+            && cache.doll_prob > 0.0
+            && let Some(doll) = cache.doll
+            && let Some(group) = doll.choices.first()
+        {
+            expected += cache.doll_prob * self.event_choice_value(0, 0, group);
+        }
         let mut value = expected + self.resource_value(&Action::NormalOuting);
         // 满体力闲逛惩罚（GA 验证：vital ≥ 70 时普通出行是浪费）
         value -= self.idle_penalty(self.game.uma().vital);
@@ -802,13 +910,13 @@ impl<'a> Model<'a> {
 
     /// 友人出行估值（段事件最优期望 + 最低演目 Lv+1 + 槽 +1 − 满体满心情闲置惩罚）
     fn friend_outing_value(&self) -> f64 {
-        self.friend_outing_value_and_vital().0
+        self.friend_outing_eval().0
     }
 
-    /// 友人出行估值与最优选项预期回体（单遍共享，避免热路径重复遍历事件选项）
-    fn friend_outing_value_and_vital(&self) -> (f64, f64) {
+    /// 友人出行估值、最优选项预期回体与预期 PT 增益（单遍共享，避免热路径重复遍历事件选项）
+    fn friend_outing_eval(&self) -> (f64, f64, f64) {
         if self.game.friend_outing_add_level().is_none() {
-            return (f64::NEG_INFINITY, 0.0);
+            return (f64::NEG_INFINITY, 0.0, 0.0);
         }
         let step = self
             .game
@@ -825,9 +933,9 @@ impl<'a> Model<'a> {
                 .get(step.saturating_sub(1))
                 .and_then(|key| data.events.friend_events.get(*key))
         });
-        let (expected, expected_vital) = match event {
-            None => (50.0, 20.0),
-            Some(event) if event.choices.is_empty() => (0.0, 0.0),
+        let (expected, expected_vital, expected_pt) = match event {
+            None => (50.0, 20.0, 0.0),
+            Some(event) if event.choices.is_empty() => (0.0, 0.0, 0.0),
             Some(event) => {
                 let mut best_val = f64::NEG_INFINITY;
                 let mut best_idx = 0usize;
@@ -843,14 +951,20 @@ impl<'a> Model<'a> {
                     .iter()
                     .map(|row| f64::from(row.prob.max(0)))
                     .sum::<f64>();
-                let raw_vital = if total_prob > 0.0 {
-                    group
+                let (raw_vital, raw_pt) = if total_prob > 0.0 {
+                    let v = group
                         .iter()
                         .map(|row| f64::from(row.value.vital) * f64::from(row.prob.max(0)))
                         .sum::<f64>()
-                        / total_prob
+                        / total_prob;
+                    let p = group
+                        .iter()
+                        .map(|row| f64::from(row.value.status_pt[5]) * f64::from(row.prob.max(0)))
+                        .sum::<f64>()
+                        / total_prob;
+                    (v, p)
                 } else {
-                    0.0
+                    (0.0, 0.0)
                 };
                 let vital_bonus = self.game.friend.vital_bonus;
                 let adj_vital = if raw_vital > 0.0
@@ -861,7 +975,7 @@ impl<'a> Model<'a> {
                 } else {
                     raw_vital
                 };
-                (best_val, adj_vital)
+                (best_val, adj_vital, raw_pt)
             }
         };
         let mut value = expected + self.resource_value(&Action::FriendOuting);
@@ -904,7 +1018,7 @@ impl<'a> Model<'a> {
         if self.cfg.friend_outing_early {
             value += FRIEND_OUTING_EARLY_BONUS;
         }
-        (value, expected_vital)
+        (value, expected_vital, expected_pt)
     }
 
     /// 自选比赛义务紧迫度（0–1）：区间剩余需打场数 / 剩余可赛回合数
@@ -926,6 +1040,10 @@ impl<'a> Model<'a> {
     /// `free_race_urgency × urgency × 保底分`；`self_race = false` 时只保留义务补足相关价值，
     /// 纯额外自由赛不参与比较。
     fn race_value(&self) -> f64 {
+        self.race_value_and_pt().0
+    }
+
+    fn race_value_and_pt(&self) -> (f64, f64) {
         let forced = self.game.plan.race;
         let urgency = if forced {
             0.0
@@ -933,14 +1051,15 @@ impl<'a> Model<'a> {
             self.free_race_urgency()
         };
         if !forced && !self.cfg.self_race && urgency <= 0.0 {
-            return f64::NEG_INFINITY;
+            return (f64::NEG_INFINITY, 0.0);
         }
-        let mut value = self.estimated_race_reward() + self.resource_value(&Action::Race);
+        let (reward, expected_pt) = self.estimated_race_reward_and_pt();
+        let mut value = reward + self.resource_value(&Action::Race);
         if forced {
             value += FORCED_RACE_BASE;
         }
         value += self.cfg.free_race_urgency * urgency * FORCED_RACE_BASE;
-        value
+        (value, expected_pt)
     }
 
     /// 治病估值（生病 / 不擅长时才有价值；纯变胖按回体 + 解胖价值 − 满体闲置折算）
@@ -962,8 +1081,8 @@ impl<'a> Model<'a> {
         value
     }
 
-    /// 比赛奖励期望（目标赛 / URA 决赛 / 自选赛按等级取事件；五维与 PT 分别吃倍率）
-    fn estimated_race_reward(&self) -> f64 {
+    /// 比赛奖励期望与期望 PT 增益（目标赛 / URA 决赛 / 自选赛按等级取事件；五维与 PT 分别吃倍率）
+    fn estimated_race_reward_and_pt(&self) -> (f64, f64) {
         let key = if self.game.plan.ura_race {
             match self.game.turn() {
                 73 => "race_ura_qualifier",
@@ -984,19 +1103,20 @@ impl<'a> Model<'a> {
             .ok()
             .and_then(|data| data.events.system_events.get(key))
         else {
-            return 80.0;
+            return (80.0, 0.0);
         };
         let Some(group) = event.choices.first() else {
-            return 0.0;
+            return (0.0, 0.0);
         };
         if group.is_empty() {
-            return 0.0;
+            return (0.0, 0.0);
         }
         // 五维与 PT 倍率不同（铁心 PT ×0.46）：直接在栈上缩放面板，避免深拷贝 EventData
         let stats_scale = self.game.race_scale();
         let pt_scale = stats_scale * self.game.race_pt_rate();
         let total_prob: i32 = group.iter().map(|row| row.prob.max(0)).sum();
         let mut total = 0.0;
+        let mut pt_total = 0.0;
         for row in group {
             let weight = if total_prob > 0 {
                 f64::from(row.prob.max(0)) / f64::from(total_prob)
@@ -1013,8 +1133,9 @@ impl<'a> Model<'a> {
                 + self.flags_value(row.add_flags.as_ref(), 1.0)
                 + self.flags_value(row.remove_flags.as_ref(), -1.0);
             total += weight * row_val;
+            pt_total += weight * f64::from(scaled.status_pt[5]);
         }
-        total
+        (total, pt_total)
     }
 
     // ------------------------------------------------------------------
@@ -1023,7 +1144,7 @@ impl<'a> Model<'a> {
 
     /// 五维增量评分（含策略权重 `status_weights`）
     #[inline]
-    fn status_gain(&self, gains: &[i32; 5]) -> f64 {
+    pub(super) fn status_gain(&self, gains: &[i32; 5]) -> f64 {
         self.status_gain_with(gains, false)
     }
 
@@ -1101,17 +1222,19 @@ impl<'a> Model<'a> {
     }
 
     /// 一次 `ActionValue` 的评分折算（属性 + PT + 体力 + 干劲 + 羁绊 + 灵感）
-    fn value_of(&self, value: &ActionValue) -> f64 {
+    pub(super) fn value_of(&self, value: &ActionValue) -> f64 {
         self.value_of_with(value, false)
     }
 
     /// `ActionValue` 折算；`training` = 是否套用溢出层的非近顶轴放大
     fn value_of_with(&self, value: &ActionValue, training: bool) -> f64 {
         let gains: [i32; 5] = std::array::from_fn(|axis| value.status_pt[axis]);
+        let cur_mot = self.game.uma().motivation;
+        let mot_delta = (cur_mot + value.motivation).clamp(1, 5) - cur_mot;
         self.status_gain_with(&gains, training)
             + self.pt_gain(value.status_pt[5])
             + self.vital_gain(self.game.uma().vital, value.vital)
-            + f64::from(value.motivation) * self.weights.motivation
+            + f64::from(mot_delta) * self.weights.motivation
             + f64::from(value.friendship) * self.weights.friendship
             + f64::from(value.hint_level) * self.weights.hint
     }
@@ -1160,7 +1283,7 @@ impl<'a> Model<'a> {
     }
 
     #[cfg(test)]
-    fn kensan_bonus(&self, action: &Action) -> f64 {
+    pub(super) fn kensan_bonus(&self, action: &Action) -> f64 {
         let Some(kensan_act) = self.ctx.kensan_act else {
             return 0.0;
         };
@@ -1188,7 +1311,7 @@ impl<'a> Model<'a> {
     }
 
     /// 动作的演目资源价值（槽 / Lv / 达标急迫 / 亮起囤积惩罚；跳过 DiagGuard 原子操作与重复计算）
-    fn resource_value(&self, action: &Action) -> f64 {
+    pub(super) fn resource_value(&self, action: &Action) -> f64 {
         if matches!(
             action,
             Action::Clinic | Action::AssignAdvice(_) | Action::ChooseFusion(_)
@@ -1296,7 +1419,7 @@ impl<'a> Model<'a> {
     }
 
     /// 状态增删的估值（`sign`：+1 = 移除（收益），-1 = 添加（惩罚））
-    fn flags_value(&self, flags: Option<&UmaFlags>, sign: f64) -> f64 {
+    pub(super) fn flags_value(&self, flags: Option<&UmaFlags>, sign: f64) -> f64 {
         let Some(flags) = flags else {
             return 0.0;
         };
@@ -1494,495 +1617,5 @@ impl<'a> Model<'a> {
             urgency = urgency.max(((30.0 - self.ctx.senior_camp_left).max(0.0) / 30.0).min(1.0));
         }
         urgency
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::sample_game;
-
-    #[test]
-    fn flags_value_signs_benefit_and_harm() {
-        let game = sample_game();
-        let cfg = TrainerConfig::default();
-        let model = Model::new(&game, &cfg).expect("模型");
-        let good = UmaFlags {
-            good_trainer: true,
-            ..Default::default()
-        };
-        let bad = UmaFlags {
-            bad_trainer: true,
-            ill: Ill::BAD_TRAINER,
-            ..Default::default()
-        };
-        assert!(
-            model.flags_value(Some(&good), 1.0) > 0.0,
-            "加好调应为正收益"
-        );
-        assert!(model.flags_value(Some(&bad), 1.0) < 0.0, "加不调应为负收益");
-        assert_eq!(
-            model.flags_value(Some(&bad), -1.0),
-            -model.flags_value(Some(&bad), 1.0),
-            "移除与添加应反号"
-        );
-        assert_eq!(
-            model.flags_value(Some(&bad), 1.0),
-            -40.0,
-            "BAD_TRAINER 不应双计"
-        );
-    }
-
-    #[test]
-    fn assignment_value_rejects_out_of_range_slots() {
-        let game = sample_game();
-        let cfg = TrainerConfig::default();
-        let model = Model::new(&game, &cfg).expect("模型");
-        assert!(
-            model
-                .assignment_value(&AdviceAssignment([9, 0, 0, 0, 0]))
-                .is_infinite()
-        );
-    }
-
-    /// 义务自选赛参与打分：有 freeRaces 的马娘在区间内 Race 可比较；无义务 + self_race=false 时不参与
-    #[test]
-    fn race_value_uses_free_race_urgency() {
-        let mut game = crate::testing::sample_game_with_uma(102102);
-        game.turn = 47;
-        game.plan = game.derive_plan();
-        let model = Model::new(&game, &game.config.deck.trainer).expect("模型");
-        assert!(
-            model.action_value(&Action::Race).is_finite(),
-            "义务补足时自选赛应参与打分"
-        );
-
-        // 100101（特别周）无义务自选赛；显式指定，避免受默认测试马娘切换影响
-        let mut plain = crate::testing::sample_game_with_uma(100101);
-        plain.turn = 47;
-        plain.plan = plain.derive_plan();
-        let model = Model::new(&plain, &plain.config.deck.trainer).expect("模型");
-        assert!(
-            model.action_value(&Action::Race).is_infinite(),
-            "无义务 + self_race=false 时自选赛不参与比较"
-        );
-    }
-
-    /// 大胃王：体力充足时避开变胖风险；体力见底时吃大份
-    #[test]
-    fn big_eater_choice_follows_vital() {
-        let mut game = sample_game();
-        let event = Data::get()
-            .expect("数据已初始化")
-            .events
-            .uma_events
-            .iter()
-            .find(|event| event.id == 5010)
-            .expect("大胃王事件")
-            .clone();
-        game.uma_mut().vital = 90;
-        let model = Model::new(&game, &game.config.deck.trainer).expect("模型");
-        let high_small = model.event_choice_value(5010, 0, &event.choices[0]);
-        let high_big = model.event_choice_value(5010, 1, &event.choices[1]);
-        assert!(high_small > high_big, "体力充足时避免变胖风险");
-        game.uma_mut().vital = 5;
-        let model = Model::new(&game, &game.config.deck.trainer).expect("模型");
-        let low_small = model.event_choice_value(5010, 0, &event.choices[0]);
-        let low_big = model.event_choice_value(5010, 1, &event.choices[1]);
-        assert!(low_big > low_small, "体力见底时吃大份");
-    }
-
-    /// 追加稽古兑现判断：稽古也按「训练位参与者」判定（与 `try_kensan` 同口径）
-    #[test]
-    fn kensan_bonus_uses_participants_for_keiko() {
-        let mut game = sample_game();
-        game.acquire_advice();
-        game.set_advice_fused([701, 0, 0, 0, 0]);
-        game.acts.level = [5; 5];
-        game.kensan_pending = true;
-        let person = game
-            .persons
-            .iter()
-            .position(|person| person.act == Some(0))
-            .expect("演目 0 应有担当");
-        // 研鑽担当放在训练位 2（非它自己的演目位）
-        game.base.distribution = vec![vec![], vec![], vec![person as i32], vec![], vec![]];
-        let model = Model::new(&game, &game.config.deck.trainer).expect("模型");
-        assert!(
-            model.kensan_bonus(&Action::ActTrain(2)) > 0.0,
-            "稽古训练位的参与者含研鑽担当 → 应兑现追加稽古"
-        );
-        assert_eq!(
-            model.kensan_bonus(&Action::ActTrain(0)),
-            0.0,
-            "研鑽演目自己的稽古位没有担当 → 不应兑现"
-        );
-        assert!(
-            model.kensan_bonus(&Action::Train(2)) > 0.0,
-            "普通训练与稽古同口径"
-        );
-        assert_eq!(model.kensan_bonus(&Action::Race), 0.0);
-    }
-
-    /// 教诲分配：价值矩阵会把 801 槽放到担当数最多的演目（与 apply_assignment 硬约束同口径）
-    #[test]
-    fn assignment_puts_801_on_most_assigned_act() {
-        let mut game = sample_game();
-        game.acquire_advice();
-        game.set_advice_fused([801, 0, 0, 0, 0]);
-        let model = Model::new(&game, &game.config.deck.trainer).expect("模型");
-        let candidates = game.assignment_candidates();
-        let best = candidates
-            .iter()
-            .max_by(|left, right| {
-                model
-                    .assignment_value(left)
-                    .partial_cmp(&model.assignment_value(right))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .expect("120 个候选")
-            .to_owned();
-        let mut probe = game.clone();
-        probe.apply_assignment(&best).expect("合法分配");
-        let counts: Vec<usize> = (0..5)
-            .map(|act| {
-                probe
-                    .persons
-                    .iter()
-                    .filter(|person| person.act == Some(act))
-                    .count()
-            })
-            .collect();
-        let target = (0..5)
-            .max_by_key(|act| (counts[*act], usize::MAX - *act))
-            .expect("5 演目");
-        let slot = (0..5)
-            .find(|act| probe.advice_fused()[*act] == 801)
-            .expect("801 已分配");
-        assert_eq!(slot, target, "801 应落在担当数最多的演目（{counts:?}）");
-    }
-
-    /// 五维边际评分：正增量有分、到上限后为 0
-    #[test]
-    fn status_marginal_saturates_at_limit() {
-        let mut game = sample_game();
-        let model = Model::new(&game, &game.config.deck.trainer).expect("模型");
-        assert!(model.status_gain(&[50, 0, 0, 0, 0]) > 0.0, "速度增量应有分");
-        let limit = game.uma().five_status_limit[0];
-        game.uma_mut().five_status[0] = limit;
-        let model = Model::new(&game, &game.config.deck.trainer).expect("模型");
-        assert_eq!(
-            model.status_gain(&[50, 0, 0, 0, 0]),
-            0.0,
-            "到上限后边际为 0"
-        );
-    }
-
-    /// 溢出层：按生效上限标记近顶轴，只放大非近顶轴；全 0 时因子恒 1
-    #[test]
-    fn overflow_tilts_away_from_capped_axis() {
-        let mut game = sample_game();
-        let limit = game.uma().five_status_limit[0];
-        game.uma_mut().five_status[0] = limit;
-        let mut cfg = game.config.deck.trainer.clone();
-        cfg.overflow = crate::deck_config::OverflowConfig {
-            margin: 0.01,
-            tilt: 0.5,
-            keep: 0.0,
-        };
-        let model = Model::new(&game, &cfg).expect("模型");
-        assert!(model.ctx.near_cap[0], "速顶满应标记近顶");
-        assert_eq!(model.ctx.overflow_factor[0], 1.0, "近顶轴不再额外压低");
-        assert!(
-            model.ctx.overflow_factor[3] > 1.0,
-            "非近顶轴应被放大: {:?}",
-            model.ctx.overflow_factor
-        );
-
-        cfg.overflow = crate::deck_config::OverflowConfig::default();
-        let model = Model::new(&game, &cfg).expect("模型");
-        assert_eq!(model.ctx.overflow_factor, [1.0; 5], "全 0 = 关闭");
-    }
-
-    /// 溢出保留：主属性顶满时，速训练的副属性 / PT 仍给 `keep` 加分
-    #[test]
-    fn overflow_keep_preserves_secondary_value_when_main_capped() {
-        let mut game = sample_game();
-        game.uma_mut().five_status[0] = game.uma().five_status_limit[0];
-        let mut cfg = game.config.deck.trainer.clone();
-        cfg.overflow = crate::deck_config::OverflowConfig {
-            margin: 0.0,
-            tilt: 0.0,
-            keep: 0.0,
-        };
-        let without = Model::new(&game, &cfg)
-            .expect("模型")
-            .action_value(&Action::Train(0));
-        cfg.overflow.keep = 0.2;
-        let with = Model::new(&game, &cfg)
-            .expect("模型")
-            .action_value(&Action::Train(0));
-        assert!(
-            with > without,
-            "keep 应保留速训练的副属性 / PT 价值: {without} -> {with}"
-        );
-    }
-
-    /// 末段稽古：第三年合宿后～T71 的普通回合，满槽数超过剩余普通回合时给满槽加分
-    #[test]
-    fn endgame_keiko_pressure_boosts_full_gauges() {
-        let mut game = crate::testing::sample_game_with_uma(106301);
-        game.turn = 70;
-        game.plan = game.derive_plan();
-        game.acts.gauge = [5; 5];
-        game.acts.level = [9; 5];
-        let mut cfg = game.config.deck.trainer.clone();
-        cfg.endgame = crate::deck_config::EndgameConfig {
-            keiko: 250.0,
-            scarcity: 1.0,
-            level: 80.0,
-            normal_penalty: 120.0,
-        };
-        let model = Model::new(&game, &cfg).expect("模型");
-        assert!(model.ctx.endgame, "T70 应进入末段窗口");
-        assert!(
-            model.ctx.endgame_pressure > 0.0,
-            "满槽 5 > 剩余普通回合 1，应有超额压力"
-        );
-        assert!(
-            model.endgame_keiko_bonus(&Action::ActTrain(3)) > 0.0,
-            "满槽稽古应有加分"
-        );
-        assert_eq!(
-            model.endgame_keiko_bonus(&Action::Train(3)),
-            0.0,
-            "普通训练不吃稽古加分"
-        );
-
-        // 普通训练的机会成本：pressure 越高扣得越多
-        let before = model.action_value(&Action::Train(3));
-        cfg.endgame.normal_penalty = 0.0;
-        let model = Model::new(&game, &cfg).expect("模型");
-        let after = model.action_value(&Action::Train(3));
-        assert!(
-            before < after,
-            "普通训练应被末段机会成本压低: {before} vs {after}"
-        );
-    }
-
-    /// 末段窗口不含 URA：T72 起不进入，避免了把全稽古回合当成“浪费”
-    #[test]
-    fn endgame_window_excludes_ura() {
-        let mut game = crate::testing::sample_game_with_uma(106301);
-        game.turn = 72;
-        game.plan = game.derive_plan();
-        game.acts.gauge = [5; 5];
-        let mut cfg = game.config.deck.trainer.clone();
-        cfg.endgame = crate::deck_config::EndgameConfig {
-            keiko: 250.0,
-            scarcity: 1.0,
-            level: 80.0,
-            normal_penalty: 120.0,
-        };
-        let model = Model::new(&game, &cfg).expect("模型");
-        assert!(!model.ctx.endgame, "URA 回合不进入末段窗口");
-        assert_eq!(model.ctx.endgame_pressure, 0.0);
-        assert_eq!(model.endgame_keiko_bonus(&Action::ActTrain(3)), 0.0);
-    }
-
-    /// 末段窗口从第三年合宿结束时开始：T63（合宿中）不进入，T64 进入
-    #[test]
-    fn endgame_window_starts_after_third_camp() {
-        let mut game = crate::testing::sample_game_with_uma(106301);
-        game.turn = 63;
-        game.plan.camp_zone = true;
-        game.plan.race = false;
-        game.plan.ura_period = false;
-        game.forced_rest = false;
-        let cfg = game.config.deck.trainer.clone();
-        let model = Model::new(&game, &cfg).expect("模型");
-        assert!(!model.ctx.endgame, "合宿中不进入末段窗口");
-
-        game.turn = 64;
-        game.plan.camp_zone = false;
-        let model = Model::new(&game, &cfg).expect("模型");
-        assert!(model.ctx.endgame, "第三年合宿结束时起进入末段窗口");
-    }
-
-    /// 友人出行满体满心情闲置惩罚：满体绝好调扣分；低体 / 掉心情 / 检查点紧迫豁免；scale=0 关闭；固定门槛 55 精确生效
-    #[test]
-    fn friend_outing_idle_penalty_applies_and_exempts() {
-        let mut game = sample_game();
-        game.turn = 10;
-        game.plan = game.derive_plan();
-        game.uma_mut().vital = 90;
-        game.uma_mut().motivation = 5;
-        assert!(
-            !game.is_checkpoint_tight(FRIEND_OUTING_CHECKPOINT_HORIZON),
-            "T10 不应处于检查点紧迫窗口"
-        );
-
-        let cfg_on = TrainerConfig {
-            friend_outing_early: false,
-            friend_outing_idle_scale: 1.0,
-            friend_outing_idle_vital: 0,
-            ..TrainerConfig::default()
-        };
-
-        let mut cfg_off = cfg_on.clone();
-        cfg_off.friend_outing_idle_scale = 0.0;
-
-        let penalized = Model::new(&game, &cfg_on)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        let unpenalized = Model::new(&game, &cfg_off)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        assert!(
-            penalized < unpenalized - 100.0,
-            "满体绝好调非检查点紧迫时应扣分: {penalized} vs {unpenalized}"
-        );
-
-        // 低体豁免
-        game.uma_mut().vital = 30;
-        let low_on = Model::new(&game, &cfg_on)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        let low_off = Model::new(&game, &cfg_off)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        assert_eq!(low_on, low_off, "低体应豁免满体惩罚");
-
-        // 掉心情（motivation <= 4）豁免
-        game.uma_mut().vital = 90;
-        game.uma_mut().motivation = 4;
-        let mood_on = Model::new(&game, &cfg_on)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        let mood_off = Model::new(&game, &cfg_off)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        assert_eq!(mood_on, mood_off, "干劲 <= 4 应豁免满体惩罚");
-
-        // 检查点紧迫（is_checkpoint_tight(6)）豁免：T18 距 T23 检查点 5 回合且演目未达标
-        game.turn = 18;
-        game.plan = game.derive_plan();
-        game.acts.level = [1; 5];
-        game.uma_mut().vital = 90;
-        game.uma_mut().motivation = 5;
-        assert!(
-            game.is_checkpoint_tight(FRIEND_OUTING_CHECKPOINT_HORIZON),
-            "T18 Lv1 应命中检查点紧迫"
-        );
-        let tight_on = Model::new(&game, &cfg_on)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        let tight_off = Model::new(&game, &cfg_off)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        assert_eq!(tight_on, tight_off, "检查点紧迫时应豁免满体惩罚");
-
-        // 默认固定门槛 55 精确生效：54 不扣，55 扣分
-        game.turn = 10;
-        game.plan = game.derive_plan();
-        let cfg_fixed = TrainerConfig::default();
-        assert_eq!(cfg_fixed.friend_outing_idle_vital, 55);
-        game.uma_mut().vital = 54;
-        let at_54 = Model::new(&game, &cfg_fixed)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        let at_54_off = Model::new(&game, &cfg_off)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        assert_eq!(at_54, at_54_off, "固定门槛 55 下 vital=54 不应扣分");
-
-        game.uma_mut().vital = 55;
-        let at_55 = Model::new(&game, &cfg_fixed)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        let at_55_off = Model::new(&game, &cfg_off)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        assert!(
-            (at_55_off - at_55 - HIGH_VITAL_IDLE_PENALTY).abs() < 1e-6,
-            "固定门槛 55 下 vital=55 应精确扣除基础闲置惩罚: diff={}",
-            at_55_off - at_55
-        );
-    }
-
-    /// 第 3 段（809052013）高体时能看到选项 2 收益，同时仍按选项 1 回体施加满体惩罚
-    #[test]
-    fn friend_outing_step3_sees_choice2_and_keeps_idle_penalty() {
-        let mut game = sample_game();
-        game.turn = 10;
-        game.plan = game.derive_plan();
-        game.friend.out_used = vec![true, true, false, false, false];
-        game.uma_mut().vital = game.uma().max_vital;
-        game.uma_mut().motivation = 5;
-
-        let event = Data::get()
-            .expect("数据已初始化")
-            .events
-            .friend_events
-            .get("3")
-            .expect("友人第 3 段事件");
-        assert!(event.choices.len() >= 2, "友人第 3 段应有双选项");
-
-        let cfg_off = TrainerConfig {
-            friend_outing_early: false,
-            friend_outing_idle_scale: 0.0,
-            friend_outing_idle_vital: 0,
-            ..TrainerConfig::default()
-        };
-
-        let model_off = Model::new(&game, &cfg_off).expect("模型");
-        let c0 = model_off.event_choice_value(event.id, 0, &event.choices[0]);
-        let c1 = model_off.event_choice_value(event.id, 1, &event.choices[1]);
-        assert!(
-            c1 > c0,
-            "满体时第 3 段选项 2（三维/PT）期望应高于选项 1（回体）: c0={c0}, c1={c1}"
-        );
-        let val_off = model_off.action_value(&Action::FriendOuting);
-        let expected_off = c1 + model_off.resource_value(&Action::FriendOuting);
-        assert!(
-            (val_off - expected_off).abs() < 1e-6,
-            "friend_outing_value 应取全选项最优期望: val={val_off}, expected={expected_off}"
-        );
-
-        // 动态门槛下仍按选项 1 的大回体（base_vital=50）计算溢出门槛（clamp 到 50），vital=55 仍受惩罚
-        game.uma_mut().vital = 55;
-        let mut cfg_on = cfg_off.clone();
-        cfg_on.friend_outing_idle_scale = 1.0;
-        let val_on = Model::new(&game, &cfg_on)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        let val_off_55 = Model::new(&game, &cfg_off)
-            .expect("模型")
-            .action_value(&Action::FriendOuting);
-        assert!(
-            val_on < val_off_55 - 100.0,
-            "第 3 段 vital=55 应按选项 1 回体门槛受满体惩罚: on={val_on}, off={val_off_55}"
-        );
-    }
-
-    /// 纯变胖（`Ill::FAT`）保健室估值应随体力单调下降，高体时施加满体闲置惩罚
-    #[test]
-    fn clinic_value_fat_penalizes_high_vital() {
-        let mut game = sample_game();
-        game.uma_mut().flags.ill.insert(Ill::FAT);
-        let cfg = TrainerConfig::default();
-
-        game.uma_mut().vital = 30;
-        let low = Model::new(&game, &cfg)
-            .expect("模型")
-            .action_value(&Action::Clinic);
-        game.uma_mut().vital = 90;
-        let high = Model::new(&game, &cfg)
-            .expect("模型")
-            .action_value(&Action::Clinic);
-        assert!(
-            low > high + 200.0 && high < 0.0,
-            "纯变胖高体保健室应显著低于低体且为负: low={low}, high={high}"
-        );
     }
 }

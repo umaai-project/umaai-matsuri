@@ -114,13 +114,13 @@ pub struct SearchScopeConfig {
     /// 只作用于搜索排序有效区（`P <= C_max`）；手写训练员（剪枝 / fallback / rollout 教师）
     /// 仍读 `[decks.<档>].trainer.pt_favor_rate`。
     pub pt_favor_rate: Option<f64>,
-    /// D-ARC 阶段 1 分布风险控制配置（默认开启；关闭时走引擎原生快路径）
+    /// D-ARC 阶段 1 分布风险控制配置（默认关闭；APEX 为默认方案）
     #[serde(default)]
     pub darc: DarcConfig,
-    /// SAU 平滑效用排序配置（默认关闭；开启后要求 `scheme = race` 且关闭 D-ARC）
+    /// SAU 平滑效用排序配置（默认关闭；开启后要求 `scheme = race` 且关闭 D-ARC 与 APEX）
     #[serde(default)]
     pub sau: SauConfig,
-    /// APEX 指数效用排序配置（默认关闭；开启后要求 `scheme = race` 且关闭 D-ARC 与 SAU）
+    /// APEX 指数效用排序配置（默认开启；要求 `scheme = race` 且关闭 D-ARC 与 SAU）
     #[serde(default)]
     pub apex: ApexConfig,
     /// 120 候选教诲两阶段粗筛增强配置（默认关闭；开启后要求 `advice_full_race = true`）
@@ -232,7 +232,7 @@ impl SauConfig {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ApexConfig {
-    /// 是否启用 APEX 排序（默认 `false`；开启后必须 `scheme = race` 且关闭 D-ARC 与 SAU）
+    /// 是否启用 APEX 排序（默认 `true`；开启后必须 `scheme = race` 且关闭 D-ARC 与 SAU）
     pub enabled: bool,
     /// 指数效用温度 T > 0（默认 `2500.0`）
     pub temperature: f64,
@@ -241,10 +241,10 @@ pub struct ApexConfig {
 }
 
 impl Default for ApexConfig {
-    /// 与仓内默认层 `[search.apex]` 段同值（默认关闭）
+    /// 与仓内默认层 `[search.apex]` 段同值（默认开启）
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             temperature: 2500.0,
             ref_score: None,
         }
@@ -578,21 +578,40 @@ impl MatsuriConfig {
         }
     }
 
-    /// 从指定目录按当前搜索方案载入同名蒸馏与教诲权重（存在才覆盖）
-    fn load_weights_from_dir(&mut self, dir: &Path) -> Result<()> {
-        let policy = dir.join(self.distilled_file_name());
-        if policy.exists() {
-            self.distilled = Some(Arc::new(DistilledPolicy::load_file(&policy)?));
+    /// 从指定目录按当前搜索方案载入同名蒸馏与教诲权重（存在才覆盖；可按需跳过某头）
+    fn load_weights_from_dir_opts(
+        &mut self,
+        dir: &Path,
+        skip_distilled: bool,
+        skip_advice_head: bool,
+    ) -> Result<()> {
+        if !skip_distilled {
+            let policy = dir.join(self.distilled_file_name());
+            if policy.exists() {
+                self.distilled = Some(Arc::new(DistilledPolicy::load_file(&policy)?));
+            }
         }
-        let head = dir.join(self.advice_head_file_name());
-        if head.exists() {
-            self.advice_head = Some(Arc::new(AdviceHead::load_file(&head)?));
+        if !skip_advice_head {
+            let head = dir.join(self.advice_head_file_name());
+            if head.exists() {
+                self.advice_head = Some(Arc::new(AdviceHead::load_file(&head)?));
+            }
         }
         Ok(())
     }
 
     /// 载入：默认层文件 + 显式指定的覆盖层文件（给了就必须存在）
     pub fn load(base: impl AsRef<Path>, overlay: Option<&Path>) -> Result<Self> {
+        Self::load_opts(base, overlay, false, false)
+    }
+
+    /// 载入默认层与显式覆盖层，并允许跳过同目录蒸馏或教诲权重自动加载（离线重训 / 覆盖启动用）
+    pub fn load_opts(
+        base: impl AsRef<Path>,
+        overlay: Option<&Path>,
+        skip_distilled: bool,
+        skip_advice_head: bool,
+    ) -> Result<Self> {
         let base = base.as_ref();
         let base_text = std::fs::read_to_string(base)
             .with_context(|| format!("读取剧本配置失败: {}", base.display()))?;
@@ -606,7 +625,7 @@ impl MatsuriConfig {
         let mut config = Self::parse(&base_text, overlay_text.as_deref())
             .with_context(|| format!("剧本配置来源: {}", base.display()))?;
         if let Some(dir) = base.parent() {
-            config.load_weights_from_dir(dir)?;
+            config.load_weights_from_dir_opts(dir, skip_distilled, skip_advice_head)?;
         }
         Ok(config)
     }
@@ -618,13 +637,25 @@ impl MatsuriConfig {
         base_dir: impl AsRef<Path>,
         dir: impl AsRef<Path>,
     ) -> Result<Self> {
+        Self::load_with_overlay_file_opts(base_dir, dir, false, false)
+    }
+
+    /// 载入默认层与约定覆盖层，并允许跳过默认蒸馏或教诲权重自动解析（离线采样与重训用）
+    pub fn load_with_overlay_file_opts(
+        base_dir: impl AsRef<Path>,
+        dir: impl AsRef<Path>,
+        skip_distilled: bool,
+        skip_advice_head: bool,
+    ) -> Result<Self> {
         let overlay = dir.as_ref().join(MATSURI_CONFIG_FILE);
         let overlay = overlay.exists().then_some(overlay);
-        let mut config = Self::load(
+        let mut config = Self::load_opts(
             base_dir.as_ref().join(MATSURI_CONFIG_FILE),
             overlay.as_deref(),
+            skip_distilled,
+            skip_advice_head,
         )?;
-        config.load_weights_from_dir(dir.as_ref())?;
+        config.load_weights_from_dir_opts(dir.as_ref(), skip_distilled, skip_advice_head)?;
         Ok(config)
     }
 
@@ -858,60 +889,62 @@ mod tests {
         );
     }
 
-    /// 蒸馏权重：按搜索方案读取同目录 `*_darc.toml` / `*_apex.toml`，配置文本不出现该段
+    /// 蒸馏权重：按搜索方案读取同目录 `*_apex.toml` / `*_darc.toml`，配置文本不出现该段
     #[test]
     fn distilled_policy_loads_from_sibling_file() {
         let data_dir = crate::testing::data_dir();
         let cfg = MatsuriConfig::load_with_overlay_file(&data_dir, ".")
-            .expect("默认层 + D-ARC 蒸馏文件应可载入");
-        assert_eq!(cfg.distilled_file_name(), DISTILLED_DARC_FILE);
-        assert_eq!(cfg.advice_head_file_name(), ADVICE_HEAD_DARC_FILE);
+            .expect("默认层 + APEX 蒸馏文件应可载入");
+        assert!(cfg.search.apex.is_enabled(), "生产默认开启 APEX");
+        assert_eq!(cfg.distilled_file_name(), DISTILLED_APEX_FILE);
+        assert_eq!(cfg.advice_head_file_name(), ADVICE_HEAD_APEX_FILE);
         let policy = cfg
             .distilled
             .as_ref()
-            .expect("data/distilled_darc.toml 应被读取");
+            .expect("data/distilled_apex.toml 应被读取");
         assert_eq!(policy.version(), crate::DISTILLED_VERSION);
-        policy.validate().expect("D-ARC 蒸馏权重应有效");
+        policy.validate().expect("APEX 蒸馏权重应有效");
         let head = cfg
             .advice_head
             .as_ref()
-            .expect("data/advice_head_darc.toml 应被读取");
-        head.validate().expect("D-ARC 教诲头权重应有效");
+            .expect("data/advice_head_apex.toml 应被读取");
+        head.validate().expect("APEX 教诲头权重应有效");
 
-        let expected_darc_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_DARC_FILE))
-            .expect("加载 distilled_darc.toml");
-        let expected_darc_head = AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_DARC_FILE))
-            .expect("加载 advice_head_darc.toml");
-        assert_eq!(policy.as_ref(), &expected_darc_policy);
-        assert_eq!(head.as_ref(), &expected_darc_head);
+        let expected_apex_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_APEX_FILE))
+            .expect("加载 distilled_apex.toml");
+        let expected_apex_head = AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_APEX_FILE))
+            .expect("加载 advice_head_apex.toml");
+        assert_eq!(policy.as_ref(), &expected_apex_policy);
+        assert_eq!(head.as_ref(), &expected_apex_head);
 
         // 权重不再写进 matsuri_config.toml：覆盖层写 [distilled] 应严格报错
-        let bad = "[distilled]\nversion = 3\n";
+        let bad = "[distilled]\nversion = 4\n";
         assert!(
             MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
             "蒸馏权重只认独立文件，配置段应被拒绝"
         );
     }
 
-    /// 覆盖层启用 APEX 时自动切换到同目录 `distilled_apex.toml` / `advice_head_apex.toml`
+    /// 覆盖层切回 D-ARC 时自动切换到同目录 `distilled_darc.toml` / `advice_head_darc.toml`
     #[test]
-    fn apex_overlay_loads_apex_weights() {
+    fn darc_overlay_loads_darc_weights() {
         let data_dir = crate::testing::data_dir();
-        let tmp = std::env::temp_dir().join(format!("matsuri_apex_weights_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("matsuri_darc_weights_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).expect("建临时覆盖目录");
         std::fs::write(
             tmp.join(MATSURI_CONFIG_FILE),
-            "[search.darc]\nenabled = false\n[search.apex]\nenabled = true\n",
+            "[search.apex]\nenabled = false\n[search.darc]\nenabled = true\n",
         )
-        .expect("写 APEX 覆盖配置");
+        .expect("写 D-ARC 覆盖配置");
 
         let cfg = MatsuriConfig::load_with_overlay_file(&data_dir, &tmp)
-            .expect("APEX 覆盖层 + APEX 权重应可载入");
+            .expect("D-ARC 覆盖层 + D-ARC 权重应可载入");
         let _ = std::fs::remove_dir_all(&tmp);
 
-        assert!(cfg.search.apex.is_enabled());
-        assert_eq!(cfg.distilled_file_name(), DISTILLED_APEX_FILE);
-        assert_eq!(cfg.advice_head_file_name(), ADVICE_HEAD_APEX_FILE);
+        assert!(!cfg.search.apex.is_enabled());
+        assert!(cfg.search.darc.is_enabled());
+        assert_eq!(cfg.distilled_file_name(), DISTILLED_DARC_FILE);
+        assert_eq!(cfg.advice_head_file_name(), ADVICE_HEAD_DARC_FILE);
         assert!(cfg.rollout_distilled.is_none());
         assert!(cfg.rollout_advice_head.is_none());
 
@@ -925,12 +958,14 @@ mod tests {
             .expect("加载 advice_head_darc.toml");
 
         assert_eq!(
-            cfg.distilled.as_deref().expect("APEX 蒸馏权重应被读取"),
-            &expected_apex_policy
+            cfg.distilled.as_deref().expect("D-ARC 蒸馏权重应被读取"),
+            &expected_darc_policy
         );
         assert_eq!(
-            cfg.advice_head.as_deref().expect("APEX 教诲头权重应被读取"),
-            &expected_apex_head
+            cfg.advice_head
+                .as_deref()
+                .expect("D-ARC 教诲头权重应被读取"),
+            &expected_darc_head
         );
         assert_ne!(expected_apex_policy, expected_darc_policy);
         assert_ne!(expected_apex_head, expected_darc_head);
@@ -957,12 +992,14 @@ mod tests {
     #[test]
     fn search_darc_default_overlay_and_validation() {
         let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
-        assert!(cfg.search.darc.enabled, "生产默认开启 D-ARC");
+        assert!(!cfg.search.darc.enabled, "生产默认关闭 D-ARC（改走 APEX）");
+        assert!(cfg.search.apex.enabled, "生产默认开启 APEX");
         assert_eq!(cfg.search.darc, DarcConfig::default());
 
-        let overlay = "[search]\nsearch_n = 2048\n[search.darc]\nenabled = true\nalpha = 0.20\nlambda_max = 0.40\n";
+        let overlay = "[search]\nsearch_n = 2048\n[search.apex]\nenabled = false\n[search.darc]\nenabled = true\nalpha = 0.20\nlambda_max = 0.40\n";
         let merged = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("覆盖层应可合并");
         assert_eq!(merged.search.search_n, 2048);
+        assert!(!merged.search.apex.enabled);
         assert!(merged.search.darc.enabled);
         assert_eq!(merged.search.darc.alpha, 0.20);
         assert_eq!(merged.search.darc.lambda_max, 0.40);
@@ -991,13 +1028,15 @@ mod tests {
         assert_eq!(cfg.search.scheme, SearchSchemeKind::Race);
         assert_eq!(cfg.search.search_n, 8192);
 
-        let overlay_sh = "[search]\nscheme = \"sh\"\nsearch_n = 4096\n";
+        let overlay_sh =
+            "[search]\nscheme = \"sh\"\nsearch_n = 4096\n[search.apex]\nenabled = false\n";
         let merged =
             MatsuriConfig::parse(&repo_text(), Some(overlay_sh)).expect("sh 覆盖层应可合并");
         assert_eq!(merged.search.scheme, SearchSchemeKind::Sh);
         assert_eq!(merged.search.search_n, 4096);
 
-        let overlay_ucb = "[search]\nscheme = \"ucb\"\nsearch_n = 2048\n";
+        let overlay_ucb =
+            "[search]\nscheme = \"ucb\"\nsearch_n = 2048\n[search.apex]\nenabled = false\n";
         let merged_ucb =
             MatsuriConfig::parse(&repo_text(), Some(overlay_ucb)).expect("ucb 覆盖层应可合并");
         assert_eq!(merged_ucb.search.scheme, SearchSchemeKind::Ucb);
@@ -1015,7 +1054,7 @@ mod tests {
         );
     }
 
-    /// `[search.sau]` 默认关闭、字段与默认层同值；开启须满足 scheme=race / D-ARC 关闭 / pt_favor_rate<=1
+    /// `[search.sau]` 默认关闭、字段与默认层同值；开启须满足 scheme=race / D-ARC 与 APEX 关闭 / pt_favor_rate<=1
     #[test]
     fn search_sau_default_overlay_and_validation() {
         let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
@@ -1031,7 +1070,7 @@ mod tests {
             "阶段 A 默认保守档"
         );
 
-        let overlay = "[search]\nsearch_n = 64\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\npass_bonus = 150.0\nupside_c = 0.25\neps = 0.03\nsmooth_temperature = 200.0\n";
+        let overlay = "[search]\nsearch_n = 64\n[search.apex]\nenabled = false\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\npass_bonus = 150.0\nupside_c = 0.25\neps = 0.03\nsmooth_temperature = 200.0\n";
         let merged = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("SAU 覆盖层应可合并");
         assert!(merged.search.sau.enabled);
         assert_eq!(merged.search.sau.target_score, 9000.0);
@@ -1040,8 +1079,7 @@ mod tests {
         assert_eq!(merged.search.sau.eps, 0.03);
         assert_eq!(merged.search.sau.smooth_temperature, 200.0);
 
-        let base =
-            "[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
+        let base = "[search.apex]\nenabled = false\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
         let bad_target = base.replace("target_score = 9000.0", "target_score = 0.0");
         assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_target)).is_err());
         let bad_neg_target = base.replace("target_score = 9000.0", "target_score = -1.0");
@@ -1066,17 +1104,22 @@ mod tests {
             "target_score = 9000.0\nsmooth_temperature = 0.0",
         );
         assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_temp)).is_err());
-        let darc_on = "[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
+        let apex_on = "[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some(apex_on)).is_err(),
+            "SAU 开启必须关闭 APEX"
+        );
+        let darc_on = "[search.apex]\nenabled = false\n[search.darc]\nenabled = true\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
         assert!(
             MatsuriConfig::parse(&repo_text(), Some(darc_on)).is_err(),
             "SAU 开启必须关闭 D-ARC"
         );
-        let sh = "[search]\nscheme = \"sh\"\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
+        let sh = "[search]\nscheme = \"sh\"\n[search.apex]\nenabled = false\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
         assert!(
             MatsuriConfig::parse(&repo_text(), Some(sh)).is_err(),
             "SAU 仅支持 race"
         );
-        let pt = "[search]\npt_favor_rate = 5.0\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
+        let pt = "[search]\npt_favor_rate = 5.0\n[search.apex]\nenabled = false\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
         assert!(
             MatsuriConfig::parse(&repo_text(), Some(pt)).is_err(),
             "SAU 下 pt_favor_rate 不得大于 1"

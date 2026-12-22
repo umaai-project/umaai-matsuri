@@ -65,9 +65,9 @@ event = true
 # 刷 PT 档示例：pt_favor_rate = 5.0（配合 --search-n 才有意义）
 # pt_favor_rate = 5.0
 
-# D-ARC 阶段 1 分布风险控制（默认开启，配合 Race 存活集与右尾保护按实时运气 Z 调度右尾权重）
+# D-ARC 阶段 1 分布风险控制（默认关闭；APEX 为默认生产方案，按需关闭 APEX 后开启 D-ARC）
 [search.darc]
-enabled = true
+enabled = false
 alpha = 0.15
 lambda_max = 0.35
 k = 2.5
@@ -91,11 +91,11 @@ upside_c = 0.0
 eps = 0.05
 smooth_temperature = 250.0
 
-# APEX 指数效用排序（默认关闭；开启需 scheme = "race" 且关闭 D-ARC 与 SAU）
+# APEX 指数效用排序（默认开启；要求 scheme = "race" 且关闭 D-ARC 与 SAU）
 # U(S) = exp(clamp((S - ref_score) / temperature, -50, 50))，S 保留当前 pt_favor_rate 口径
 # ref_score 省略时按 pt_favor_rate 自动推导（85000 + (pt_favor_rate - 1) * 26000）
 [search.apex]
-enabled = false
+enabled = true
 temperature = 2500.0
 # ref_score = 109230.0
 

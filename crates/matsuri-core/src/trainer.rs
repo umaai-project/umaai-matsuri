@@ -172,9 +172,10 @@ impl MatsuriTrainer {
             })
     }
 
-    /// v3 局面全局状态特征（前 11 维；第 12 维 `best_train_shining` 在扫描候选后回填）
-    fn state_features_v3(
+    /// v4 局面全局状态特征（24 维；`state[11] best_train_shining` 与 `state[17] best_train_base_norm` 在候选扫描后回填）
+    fn state_features_v4(
         game: &MatsuriGame,
+        model: &Model<'_>,
         next_cp: Option<(i32, i32)>,
         friend_available: bool,
     ) -> [f32; DISTILLED_STATE_DIM] {
@@ -208,14 +209,47 @@ impl MatsuriTrainer {
         } else {
             0.0
         };
-        let min_headroom = uma
-            .five_status_limit
-            .iter()
-            .zip(uma.five_status.iter())
-            .map(|(&limit, &stat)| (limit - stat).max(0))
-            .min()
-            .unwrap_or(0);
-        let min_headroom_ratio = (min_headroom as f32 * 0.002).clamp(0.0, 1.0);
+        let mut min_headroom = i32::MAX;
+        let mut stat_sum = 0i32;
+        let mut cap_hits = 0usize;
+        for (&limit, &stat) in uma.five_status_limit.iter().zip(uma.five_status.iter()) {
+            let rem = (limit - stat).max(0);
+            if rem < min_headroom {
+                min_headroom = rem;
+            }
+            if rem == 0 {
+                cap_hits += 1;
+            }
+            stat_sum += stat.max(0);
+        }
+        let min_headroom_ratio = (min_headroom.max(0) as f32 * 0.002).clamp(0.0, 1.0);
+        let (pt_sat, hint_sat, qie_norm) = game.skill_pool_economy();
+        let stat_sum_norm = (stat_sum as f32 * 0.0001).clamp(0.0, 1.5);
+        let stat_cap_hits = cap_hits as f32 * 0.2;
+        let lit_count_norm = model.lit_count() as f32 * 0.2;
+        let endgame_pressure = (model.endgame_pressure() as f32).clamp(0.0, 2.0);
+        let mut card_total = 0usize;
+        let mut card_unmaxed = 0usize;
+        for person in &game.persons {
+            if person.origin == crate::PersonOrigin::Card {
+                card_total += 1;
+                if person.friendship() < 80 {
+                    card_unmaxed += 1;
+                }
+            }
+        }
+        let unmaxed_card_ratio = if card_total > 0 {
+            card_unmaxed as f32 / card_total as f32
+        } else {
+            0.0
+        };
+        let positive_thinking_flag = if uma.flags.positive_thinking_count > 0 {
+            1.0
+        } else {
+            0.0
+        };
+        let fatigue_recovery_flag = if game.fatigue_recovery { 1.0 } else { 0.0 };
+        let assist_support_norm = (game.assist_support_left.clamp(0, 3) as f32) * (1.0 / 3.0);
         [
             turn_norm,
             vital_ratio,
@@ -228,12 +262,24 @@ impl MatsuriTrainer {
             friend_avail,
             ill_flag,
             min_headroom_ratio,
-            0.0,
+            0.0, // [11] best_train_shining（扫描候选后回填）
+            pt_sat,
+            hint_sat,
+            qie_norm,
+            stat_sum_norm,
+            stat_cap_hits,
+            0.0, // [17] best_train_base_norm（扫描候选后回填）
+            lit_count_norm,
+            endgame_pressure,
+            unmaxed_card_ratio,
+            positive_thinking_flag,
+            fatigue_recovery_flag,
+            assist_support_norm,
         ]
     }
 
-    /// 提取普通决策点全部合法候选的 v3 无量纲特征与纯手写基线分（纯栈 0 堆分配）
-    fn build_v3_features(
+    /// 提取普通决策点全部合法候选的 v4 无量纲特征与纯手写基线分（纯栈 0 堆分配）
+    fn build_v4_features(
         game: &MatsuriGame,
         model: &Model<'_>,
         actions: &[Action],
@@ -249,6 +295,13 @@ impl MatsuriTrainer {
             let headroom = (uma.five_status_limit[i] - uma.five_status[i]).max(200) as f32;
             1.0 / headroom
         });
+        let gauge_max = game.act_gauge_max();
+        let scenario_started = game.scenario_started();
+        let lowest_lv_act = game.lowest_act();
+        let lowest_gauge_act = (0..5)
+            .filter(|&i| game.acts.gauge[i] < gauge_max)
+            .min_by_key(|&i| (game.acts.level[i], game.acts.gauge[i], i));
+        let five_types = game.deck_has_five_types();
 
         let mut candidates = [DistillCandidateFeatures::EMPTY; DISTILL_MAX_CANDIDATES];
         let mut len = 0usize;
@@ -268,31 +321,105 @@ impl MatsuriTrainer {
                 break;
             }
             let slot = Self::action_slot(action);
+            let is_keiko = matches!(action, Action::ActTrain(_));
             let mut cand = [0.0_f32; DISTILLED_CAND_DIM];
             let mut is_train_like = false;
 
-            let (hand_base_score, v_delta) = model.action_eval_v3(action, |preview, shining| {
-                is_train_like = true;
-                max_shining = max_shining.max(shining);
-                let failure = preview.failure_rate * 0.01;
-                let success = 1.0 - failure;
-                for (dst, (&gain, &inv_h)) in cand[..5]
-                    .iter_mut()
-                    .zip(preview.value.status_pt[..5].iter().zip(inv_headroom.iter()))
-                {
-                    *dst = gain as f32 * success * inv_h;
-                }
-                cand[5] = preview.value.status_pt[5] as f32 * success * 0.01;
-                cand[8] = failure;
-                cand[9] = (shining as f32 * (1.0 / 3.0)).clamp(0.0, 1.5);
-                cand[10] = match (slot, next_need_lv) {
-                    (Some(idx), Some(need_lv)) => {
-                        let lv = game.acts.level.get(idx).copied().unwrap_or(need_lv);
-                        (need_lv - lv).max(0) as f32 * 0.2
+            let (hand_base_score, v_delta, expected_pt) =
+                model.action_eval_v4(action, |preview, scan| {
+                    is_train_like = true;
+                    max_shining = max_shining.max(scan.shining);
+                    let failure = preview.failure_rate * 0.01;
+                    let success = 1.0 - failure;
+                    for (dst, (&gain, &inv_h)) in cand[..5]
+                        .iter_mut()
+                        .zip(preview.value.status_pt[..5].iter().zip(inv_headroom.iter()))
+                    {
+                        *dst = gain as f32 * success * inv_h;
                     }
-                    _ => 0.0,
-                };
-            });
+                    cand[5] = preview.value.status_pt[5] as f32 * success * 0.01;
+                    cand[8] = failure;
+                    cand[9] = (scan.shining as f32 * (1.0 / 3.0)).clamp(0.0, 1.5);
+                    cand[10] = match (slot, next_need_lv) {
+                        (Some(idx), Some(need_lv)) => {
+                            let lv = game.acts.level.get(idx).copied().unwrap_or(need_lv);
+                            (need_lv - lv).max(0) as f32 * 0.2
+                        }
+                        _ => 0.0,
+                    };
+                    if !is_keiko && scenario_started {
+                        let mut eff_gauge_sum = 0i32;
+                        let mut lights_new = false;
+                        for act in 0..5 {
+                            let add = scan.gauge_add[act];
+                            if add <= 0 {
+                                continue;
+                            }
+                            let old = game.acts.gauge[act];
+                            let new = (old + add).min(gauge_max);
+                            eff_gauge_sum += (new - old).max(0);
+                            if old < gauge_max && new >= gauge_max {
+                                lights_new = true;
+                            }
+                        }
+                        cand[13] = (eff_gauge_sum as f32 * 0.2).clamp(0.0, 2.0);
+                        cand[14] = if lights_new { 1.0 } else { 0.0 };
+                    }
+                    let lesson = scan.advice.relationship_gain;
+                    let fs_total = scan.fs_base_weighted
+                        + if lesson > 0 {
+                            f64::from(lesson) * scan.fs_lesson_weight
+                        } else {
+                            0.0
+                        };
+                    cand[15] = (fs_total as f32 * (1.0 / 30.0)).clamp(0.0, 2.0);
+                    cand[16] = if scan.friend_on_slot { 1.0 } else { 0.0 };
+                    let all_hint = is_keiko
+                        && five_types
+                        && slot.is_some_and(|idx| game.act_effect(idx).all_hint);
+                    let eff_hints = if all_hint {
+                        scan.hint_count
+                    } else {
+                        scan.hint_count.min(1)
+                    };
+                    cand[17] = (eff_hints as f32 * (1.0 / 3.0)).clamp(0.0, 2.0);
+                    cand[18] = if scan.kensan_hit { 1.0 } else { 0.0 };
+                    cand[19] = if is_keiko && scan.advice.effect.support_assist {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    cand[20] =
+                        slot.map_or(0.0, |idx| game.acts.level[idx].clamp(1, 10) as f32 * 0.1);
+                });
+
+            if !is_train_like && hand_base_score.is_finite() {
+                // 非训练动作：严格只写 `DISTILLED_NON_TRAIN_CAND_INDICES` ([5, 6, 7, 10, 11, 12, 13, 14, 20])
+                cand[5] = (expected_pt as f32 * 0.01).clamp(0.0, 3.5);
+                let adds_gauge = matches!(
+                    action,
+                    Action::Rest | Action::NormalOuting | Action::FriendOuting | Action::Race
+                );
+                if adds_gauge && scenario_started {
+                    if let Some(low_g) = lowest_gauge_act {
+                        cand[13] = 0.2;
+                        if game.acts.gauge[low_g] + 1 >= gauge_max {
+                            cand[14] = 1.0;
+                        }
+                    }
+                    let target_act = if matches!(action, Action::FriendOuting) {
+                        Some(lowest_lv_act)
+                    } else {
+                        lowest_gauge_act
+                    };
+                    if let (Some(idx), Some(need_lv)) = (target_act, next_need_lv) {
+                        cand[10] = (need_lv - game.acts.level[idx]).max(0) as f32 * 0.2;
+                    }
+                }
+                if matches!(action, Action::FriendOuting) {
+                    cand[20] = game.acts.level[lowest_lv_act].clamp(1, 10) as f32 * 0.1;
+                }
+            }
 
             if hand_base_score.is_finite() {
                 let vd = v_delta as f32;
@@ -315,8 +442,13 @@ impl MatsuriTrainer {
             len += 1;
         }
 
-        let mut state = Self::state_features_v3(game, next_cp, friend_available);
+        let mut state = Self::state_features_v4(game, model, next_cp, friend_available);
         state[11] = (max_shining as f32 * (1.0 / 3.0)).clamp(0.0, 1.5);
+        state[17] = if best_train_hand.is_finite() {
+            (best_train_hand as f32 * 0.001).clamp(-1.0, 3.0)
+        } else {
+            0.0
+        };
 
         for item in &mut candidates[..len] {
             if item.hand_base_score.is_finite() && best_hand.is_finite() {
@@ -363,14 +495,6 @@ impl MatsuriTrainer {
         if Self::needs_clinic(game) && actions.contains(&Action::Clinic) {
             return false;
         }
-        if game.plan.camp_train(game.forced_rest)
-            && game.uma().vital > 32
-            && actions
-                .iter()
-                .any(|action| matches!(action, Action::Train(_) | Action::ActTrain(_)))
-        {
-            return false;
-        }
         if actions.contains(&Action::FriendOuting) && Self::friend_outing_deadline(game).is_some() {
             return false;
         }
@@ -392,14 +516,14 @@ impl MatsuriTrainer {
         true
     }
 
-    /// 提取单个普通决策点全部合法候选的 v3 无量纲特征与纯手写基线分（供 `bench distill` 离线采样）
+    /// 提取单个普通决策点全部合法候选的 v4 无量纲特征与纯手写基线分（供 `bench distill` 离线采样）
     pub fn extract_v3_features(
         &self,
         game: &MatsuriGame,
         actions: &[Action],
     ) -> Result<DistillDecisionFeatures> {
         let model = Model::new(game, &self.config.deck.trainer)?;
-        Ok(Self::build_v3_features(game, &model, actions))
+        Ok(Self::build_v4_features(game, &model, actions))
     }
 
     fn action_group(action: &Action) -> Option<usize> {
@@ -591,46 +715,6 @@ impl MatsuriTrainer {
             return Ok((index, reason(explain, format_args!("守门·治病优先"))));
         }
 
-        // 守门 ②：合宿禁令（合宿训练回合内休息 / 比赛 = 浪费训练等级 buff，强制不选）
-        // 体力危险线 32 以下仍保命休息
-        if game.plan.camp_train(game.forced_rest) && game.uma().vital > 32 {
-            let first_train = actions
-                .iter()
-                .position(|action| matches!(action, Action::Train(_) | Action::ActTrain(_)));
-            if let Some(first_index) = first_train {
-                // 合宿期间只从训练/稽古里选（进打分表但排除休息/比赛/出行；零 Vec 分配）
-                let model = Model::new(game, &self.config.deck.trainer)?;
-                let mut best = first_index;
-                let mut best_value = f64::NEG_INFINITY;
-                for (index, action) in actions.iter().enumerate() {
-                    if !matches!(action, Action::Train(_) | Action::ActTrain(_)) {
-                        continue;
-                    }
-                    let value = model.action_value(action);
-                    if value.is_nan() {
-                        continue;
-                    }
-                    if value > best_value {
-                        best_value = value;
-                        best = index;
-                    }
-                }
-                diag!(
-                    "【决策】T{} 守门·合宿全练 {} 值={:.1}",
-                    game.turn(),
-                    actions
-                        .get(best)
-                        .map(ToString::to_string)
-                        .unwrap_or_default(),
-                    best_value
-                );
-                return Ok((
-                    best,
-                    reason(explain, format_args!("守门·合宿全练 值={best_value:.1}")),
-                ));
-            }
-        }
-
         // 守门 ③：友人外出截止线（剩余次数 ≥ 剩余可用回合 → 强制友人外出）
         if let Some(index) = actions
             .iter()
@@ -750,7 +834,7 @@ impl MatsuriTrainer {
             return (best, best_value);
         };
 
-        let feats = Self::build_v3_features(game, model, actions);
+        let feats = Self::build_v4_features(game, model, actions);
         let h_state = policy.precompute_state(&feats.state);
         let mut best = 0;
         let mut best_value = f64::NEG_INFINITY;
@@ -841,7 +925,7 @@ impl MatsuriTrainer {
                 .map(|(index, action)| (index, model.action_value(action)))
                 .collect());
         };
-        let feats = Self::build_v3_features(game, &model, actions);
+        let feats = Self::build_v4_features(game, &model, actions);
         let h_state = policy.precompute_state(&feats.state);
         let mut out: Vec<(usize, f64)> = actions
             .iter()
@@ -1263,25 +1347,38 @@ mod tests {
             "rollout_distilled 为 None 时应与 new 逐位一致"
         );
 
-        let mut raw_toml = String::from("version = 3\nhidden = 24\nw_state = [\n");
-        for _ in 0..24 {
-            raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+        let state_row = format!("[{}]", vec!["0.0"; crate::DISTILLED_STATE_DIM].join(", "));
+        let cand_row = format!("[{}]", vec!["0.0"; crate::DISTILLED_CAND_DIM].join(", "));
+        let h_zero = vec!["0.0"; crate::DISTILLED_HIDDEN_DIM].join(", ");
+        let mut h_one = vec!["0.0"; crate::DISTILLED_HIDDEN_DIM];
+        h_one[0] = "1.0";
+        let h_one_s = h_one.join(", ");
+        let mut w2_one = vec!["0.0"; crate::DISTILLED_HIDDEN_DIM];
+        w2_one[0] = "1200.0";
+        let mut raw_toml = format!(
+            "version = {}\nhidden = {}\nw_state = [\n",
+            crate::DISTILLED_VERSION,
+            crate::DISTILLED_HIDDEN_DIM
+        );
+        for _ in 0..crate::DISTILLED_HIDDEN_DIM {
+            raw_toml.push_str(&format!("  {state_row},\n"));
         }
         raw_toml.push_str("]\nw_cand = [\n");
-        for _ in 0..24 {
-            raw_toml
-                .push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+        for _ in 0..crate::DISTILLED_HIDDEN_DIM {
+            raw_toml.push_str(&format!("  {cand_row},\n"));
         }
         raw_toml.push_str("]\ngroup_bias = [\n");
-        for g in 0..15 {
+        for g in 0..crate::DISTILLED_GROUPS {
             if g == 11 {
-                raw_toml.push_str("  [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+                raw_toml.push_str(&format!("  [{h_one_s}],\n"));
             } else {
-                raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+                raw_toml.push_str(&format!("  [{h_zero}],\n"));
             }
         }
-        raw_toml.push_str("]\nb1 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\n");
-        raw_toml.push_str("w2 = [1200.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\nb2 = 0.0\n");
+        raw_toml.push_str(&format!(
+            "]\nb1 = [{h_zero}]\nw2 = [{}]\nb2 = 0.0\n",
+            w2_one.join(", ")
+        ));
         let peak = DistilledPolicy::parse_toml(&raw_toml).expect("解析构造冲顶权重");
         cfg.rollout_distilled = Some(std::sync::Arc::new(peak));
 
@@ -1316,7 +1413,9 @@ mod tests {
         let zero_w1 = vec![zero_row.as_str(); crate::advice_head::ADVICE_HIDDEN_DIM].join(",\n  ");
         let zero_h = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM].join(", ");
         let zero_toml = format!(
-            "version = 1\nw1 = [\n  {zero_w1}\n]\nb1 = [{zero_h}]\nw2 = [{zero_h}]\nb2 = 0.0\n"
+            "version = {}\nhidden = {}\nw1 = [\n  {zero_w1}\n]\nb1 = [{zero_h}]\nw2 = [{zero_h}]\nb2 = 0.0\n",
+            crate::ADVICE_HEAD_VERSION,
+            crate::advice_head::ADVICE_HIDDEN_DIM
         );
         let zero_head = AdviceHead::parse_toml(&zero_toml).expect("解析零教诲头");
 
@@ -1343,7 +1442,9 @@ mod tests {
         let mut w2_v = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM];
         w2_v[0] = "500.0";
         let peak_toml = format!(
-            "version = 1\nw1 = [\n  {}\n]\nb1 = [{zero_h}]\nw2 = [{}]\nb2 = 10.0\n",
+            "version = {}\nhidden = {}\nw1 = [\n  {}\n]\nb1 = [{zero_h}]\nw2 = [{}]\nb2 = 10.0\n",
+            crate::ADVICE_HEAD_VERSION,
+            crate::advice_head::ADVICE_HIDDEN_DIM,
             bias_w1_rows.join(",\n  "),
             w2_v.join(", ")
         );

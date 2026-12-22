@@ -289,6 +289,14 @@ pub(crate) fn cmd_rl_sample(env: &Env, args: &[String]) -> Result<()> {
     if policy_path.is_some() && no_distilled {
         bail!("--policy 与 --no-distilled 互斥");
     }
+    let advice_head_path = parse_arg(args, "--advice-head");
+    if args.iter().any(|arg| arg == "--advice-head") && advice_head_path.is_none() {
+        bail!("--advice-head 需要教诲宏观头权重文件路径");
+    }
+    let no_advice_head = args.iter().any(|arg| arg == "--no-advice-head");
+    if advice_head_path.is_some() && no_advice_head {
+        bail!("--advice-head 与 --no-advice-head 互斥");
+    }
 
     let default_threads = std::thread::available_parallelism()
         .map(usize::from)
@@ -298,6 +306,15 @@ pub(crate) fn cmd_rl_sample(env: &Env, args: &[String]) -> Result<()> {
     let mut plain_cfg = env.config.clone();
     plain_cfg.distilled = None;
     plain_cfg.rollout_distilled = None;
+    if no_advice_head {
+        plain_cfg.advice_head = None;
+        plain_cfg.rollout_advice_head = None;
+    } else if let Some(ref path) = advice_head_path {
+        plain_cfg.advice_head = Some(Arc::new(matsuri_core::AdviceHead::load_file(Path::new(
+            path,
+        ))?));
+        plain_cfg.rollout_advice_head = None;
+    }
 
     let behavior_policy: Option<Arc<matsuri_core::DistilledPolicy>> = if no_distilled {
         None

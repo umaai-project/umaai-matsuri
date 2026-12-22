@@ -537,6 +537,7 @@ fn two_stage_advice_sh_deterministic_and_preserves_hand_candidate() {
 
     let mut cfg = game.config.clone();
     cfg.search.scheme = SearchSchemeKind::Ucb;
+    cfg.search.apex.enabled = false;
     cfg.search.darc.enabled = false;
     cfg.search.search_n = 16;
     let search_cfg = SearchConfig::default().with_search_n(16);
@@ -583,6 +584,7 @@ fn darc_disabled_and_lambda_zero_bitwise_match_engine() {
     // 1. darc.enabled = false vs 原生 UCB
     let mut cfg_off = MatsuriConfig::default();
     cfg_off.search.search_n = 8;
+    cfg_off.search.apex.enabled = false;
     cfg_off.search.darc.enabled = false;
     let search_ucb = SearchConfig::default().with_search_n(8);
     let t_off_a = MatsuriSearchTrainer::new(cfg_off.clone(), search_ucb.clone()).expect("off_a");
@@ -611,6 +613,7 @@ fn darc_disabled_and_lambda_zero_bitwise_match_engine() {
     // 2. darc.enabled = true, lambda_max = 0.0 vs 均匀引擎基线（Train + Advice 两面）
     let mut cfg_uniform = MatsuriConfig::default();
     cfg_uniform.search.search_n = 8;
+    cfg_uniform.search.apex.enabled = false;
     cfg_uniform.search.darc.enabled = false;
     let mut search_uniform = SearchConfig::default().with_search_n(8);
     search_uniform.use_ucb = false;
@@ -618,6 +621,7 @@ fn darc_disabled_and_lambda_zero_bitwise_match_engine() {
 
     let mut cfg_darc_zero = MatsuriConfig::default();
     cfg_darc_zero.search.search_n = 8;
+    cfg_darc_zero.search.apex.enabled = false;
     cfg_darc_zero.search.darc.enabled = true;
     cfg_darc_zero.search.darc.lambda_max = 0.0;
 
@@ -690,6 +694,7 @@ fn darc_disabled_and_lambda_zero_bitwise_match_engine() {
 fn darc_zero_lag_offline_and_external_luck_match() {
     let mut cfg = MatsuriConfig::default();
     cfg.search.search_n = 8;
+    cfg.search.apex.enabled = false;
     cfg.search.darc.enabled = true;
     // 放宽死区以确保能观测到非零 lambda（若 z_luck 为正）或稳定有限信号
     cfg.search.darc.z_cut = -10.0;
@@ -1151,7 +1156,9 @@ fn event_rollout_uses_rollout_trainer_instead_of_fallback() {
     let zero_w1 = vec![zero_row.as_str(); crate::advice_head::ADVICE_HIDDEN_DIM].join(",\n  ");
     let zero_h = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM].join(", ");
     let zero_toml = format!(
-        "version = 1\nw1 = [\n  {zero_w1}\n]\nb1 = [{zero_h}]\nw2 = [{zero_h}]\nb2 = 0.0\n"
+        "version = {}\nhidden = {}\nw1 = [\n  {zero_w1}\n]\nb1 = [{zero_h}]\nw2 = [{zero_h}]\nb2 = 0.0\n",
+        crate::ADVICE_HEAD_VERSION,
+        crate::advice_head::ADVICE_HIDDEN_DIM
     );
     let zero_head = crate::AdviceHead::parse_toml(&zero_toml).expect("zero head");
 
@@ -1163,7 +1170,9 @@ fn event_rollout_uses_rollout_trainer_instead_of_fallback() {
     let mut w2_v = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM];
     w2_v[0] = "500.0";
     let peak_toml = format!(
-        "version = 1\nw1 = [\n  {}\n]\nb1 = [{zero_h}]\nw2 = [{}]\nb2 = 0.0\n",
+        "version = {}\nhidden = {}\nw1 = [\n  {}\n]\nb1 = [{zero_h}]\nw2 = [{}]\nb2 = 0.0\n",
+        crate::ADVICE_HEAD_VERSION,
+        crate::advice_head::ADVICE_HIDDEN_DIM,
         peak_w1_rows.join(",\n  "),
         w2_v.join(", ")
     );

@@ -9,7 +9,7 @@
 
 | crate | 测试位置 | 定位与职责 |
 |---|---|---|
-| `matsuri-core` | 内联单测（含 `search/tests.rs` / `search/tests_extra.rs`、`value/model.rs`）+ `tests/{data,mechanics,diag,search,restore}.rs` | L1 单元、L2 仓内资产/配置、全流程机制集成、诊断静默、搜索与还原层守门 |
+| `matsuri-core` | 内联单测（含 `search/tests.rs` / `search/tests_extra.rs`、`value/{model,tests}.rs`）+ `tests/{data,mechanics,diag,search,restore}.rs` | L1 单元、L2 仓内资产/配置、全流程机制集成、诊断静默、搜索与还原层守门 |
 | `matsuri-sim` | `src/baseline.rs` 内联单测 | 基线 JSON 自检与合并标准误 × 相对容差判定（复跑入口在 `bench baseline`） |
 | `matsuri-cli` | 内联单测 + `tests/{manual,explain,search}_smoke.rs` | 面板呈现纯函数 + 手动/解释/搜索三档冒烟 |
 | `matsuri-ai` | 内联单测 | 帧解析（`charaEffects` / `storyId`）、按帧卡组选档、路由边界、回放顺序；原 `tests/{replay,advice_boundary,w2,layers,diag_advice_shift,diag_npc_roster}.rs` 只读仓外真机散帧，2026-11-16 删除 |
@@ -38,9 +38,9 @@
 
 ### 本地高收益 `bench` 门禁（不进 CI，发版或核心改动后手动跑）
 
-- **快速综合门禁**：`./target/release/bench gate`（默认 64 局手写 CRN 蒸馏正向收益 + 32 局切状态单调性 `qiezhe > xiaoqie > none` + 默认 `Race + D-ARC` 固定根确定性与零 rollout 失败）
+- **快速综合门禁**：`./target/release/bench gate`（默认 64 局手写 CRN 蒸馏正向收益 + 32 局切状态单调性 `qiezhe > xiaoqie > none` + 默认 `Race + APEX` 固定根确定性与零 rollout 失败）
 - **热路径堆分配红线**：`./target/release/bench allocs --turn 32 --max-per-stage 5.0`
-- **D-ARC 死区零偏离与零漂移门禁**：`./target/release/bench luck --games 20 --search-n 256 --assert-darc-deadzone --gate`
+- **零漂移与 D-ARC 死区门禁**：`./target/release/bench luck --games 20 --search-n 2048 --gate`（默认 APEX 零漂移校验）；`./target/release/bench luck --darc --games 20 --search-n 2048 --assert-darc-deadzone --gate`（D-ARC 零漂移与同口径 `trace.z_luck` 死区零偏离校验）
 - **教诲热链微基准**：`./target/release/bench micro --turn 32`（含 `advice_select_x*`）
 
 ## 3. 基线与复跑
@@ -51,25 +51,25 @@
 
 ## 4. 基线快照与档间差
 
-### 4.1 基线快照（2026-12-10 重录）
+### 4.1 基线快照（2026-12-22 重录）
 
-2026-12-10 重录：涵盖 2026-12-05–07 累积改动（`Race + D-ARC`、T69 连续事件、友人出行估值）以及本次启发式修复（H3/H4/H7b）、769 参教诲宏观排序头（`data/advice_head.toml`）、`[search].advice_full_race = true` 默认启用与 1,009 参 v3 纯栈 MLP 动作残差头（`data/distilled.toml`）。默认卡组不变，1 耐位 `30324`、默认 `pt_favor_rate = 1.931954`：
+2026-12-22 重录：采用终局两段凹技能分口径（`[score.skill_eval]` + `data/cardSkillPool.json`）、搜索层 `pt_favor_rate = 1.0`、全链路 `pt_mean` 统一为纯 `uma.skill_pt`、默认搜索切换为 **`Race + APEX`**（`[search.apex] enabled = true`）、叠合 `hand_base` 4 处物理修准及 v4/v2 `H=32` 双头（`data/{distilled,advice_head}_apex.toml`）：
 
-| 档 | 训练员 | 局数 | 均分 | σ | PT（含 Hint） | 实际 PT（不含 Hint） | 位移 vs 上游补录（2026-12-10） |
-|---|---|---:|---:|---:|---:|---:|---|
-| `a-normal` | 手写 | 100 | 84402.5 | 2236.8 | 12621.9 | 9783.5 | +953.7 / +230.3 |
-| `a-normal` | 搜索 N=8192 | 10 | 86567.8 | 1454.4 | 12954.4 | 10120.5 | +432.4 / +91.7 |
-| `b-ideal` | 手写 | 100 | 88429.5 | 1738.6 | 13162.6 | 10381.4 | +505.5 / +326.0 |
-| `b-ideal` | 搜索 N=8192 | 10 | 89775.0 | 1160.0 | 13666.4 | 10835.2 | +393.2 / +233.4 |
+| 档 | 训练员 | 局数 | 均分 | σ | 纯技能 PT (`skill_pt`) | 位移 vs 2026-12-18 基线 |
+|---|---|---:|---:|---:|---:|---|
+| `a-normal` | 手写 | 100 | 84052.0 | 2148.5 | 9869.2 | +1220.8 / PT +85.7 |
+| `a-normal` | 搜索 N=8192 | 10 | 85629.1 | 810.2 | 10001.1 | +982.2 / PT +130.1 |
+| `b-ideal` | 手写 | 100 | 87967.1 | 1348.8 | 10417.1 | +564.0 / PT +35.7 |
+| `b-ideal` | 搜索 N=8192 | 10 | 89044.8 | 1271.2 | 10776.8 | +155.7 / PT +139.3 |
 
-> 「实际 PT」= `Uma.skill_pt`（终局面板「技能点」），不含 Hint 折算；「PT（含 Hint）」= `total_pt` = `floor(skill_pt + total_hints × 6.5)`，用于评分换算。
+> 自 2026-12-18 起 `pt_mean` 已统一为纯 `Uma.skill_pt`（终局面板「技能点」，不含 Hint 折算），不再使用旧 `total_pt` 线性换算口径。
 
 ### 4.2 MCTS − 手写 的差值（非配对口径）
 
-| 档 | 手写 | 搜索 | 差 | 合并标准误 | 相对 | PT 差 | 实际 PT 差 | 分数 σ |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| `a-normal` | 84402.5 | 86567.8 | **+2165.3** | 511.4 | +2.57% | +332.5 | +337.0 | 2237 → 1454 |
-| `b-ideal` | 88429.5 | 89775.0 | **+1345.5** | 405.9 | +1.52% | +503.8 | +453.8 | 1739 → 1160 |
+| 档 | 手写 | 搜索 | 差 | 合并标准误 | 相对 | 纯 PT 差 | 分数 σ |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `a-normal` | 84052.0 | 85629.1 | **+1577.1** | 334.4 | +1.88% | +131.9 | 2149 → 810 |
+| `b-ideal` | 87967.1 | 89044.8 | **+1077.7** | 424.0 | +1.23% | +359.7 | 1349 → 1271 |
 
 - **历史配对参照**：2026-11-08 旧配置（`pt_favor_rate = 1.7271`）曾测得同种子配对差 `+5899.1 ±1126.6`。
 - **`pt_favor_rate` 性质**：2026-11-08 扫测（1.0–3.0，N=2048 × 10 局）确认总分对 `favor` 不敏感（极差在 1 SE 噪声内），提高 `favor` 本质是**用面板分换 PT**（1.0 → 3.0 时 PT +590、非 PT 分 −801），当前默认由 GA 定为 `1.931954`。

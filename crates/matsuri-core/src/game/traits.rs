@@ -20,7 +20,6 @@ use super::person::{MatsuriPerson, PersonOrigin};
 use super::train::TrainingUpper;
 use super::{Action, EventRecord, MatsuriGame, Stage};
 use crate::MAX_TURN;
-use crate::data::CheckPointResult;
 use crate::diag;
 
 /// 剧本人头：引擎通用字段逐项委托 [`BasePerson`](umasim::game::base::BasePerson)
@@ -370,21 +369,7 @@ impl Game for MatsuriGame {
     }
 
     fn person_is_available(&self, person_index: usize) -> bool {
-        let Some(person) = self.persons.get(person_index) else {
-            return false;
-        };
-        match person.origin {
-            PersonOrigin::Card => true,
-            PersonOrigin::Friend => self.turn() >= 2,
-            PersonOrigin::Guest => {
-                self.turn() >= person.avail_turn
-                    && (!person.needs_great_success
-                        || self.check_points[1] == CheckPointResult::GreatSuccess)
-            }
-            // 理事长：本剧本 T1 起才出现（真机口径；引擎基础局默认 T0 起）
-            PersonOrigin::Yayoi => self.turn() >= 1,
-            PersonOrigin::Reporter => self.turn() >= 13,
-        }
+        self.person_is_available_at(person_index, self.turn())
     }
 
     fn distribution(&self) -> &Vec<Vec<i32>> {
@@ -698,6 +683,7 @@ impl MatsuriGame {
         let mut shining = 0usize;
         let mut person_count = 0usize;
         let mut kensan_hit = false;
+        let mut friend_on_slot = false;
         let mut fs_base_weighted = 0.0f64;
         let mut fs_lesson_weight = 0.0f64;
         let mut hint_count = 0i32;
@@ -760,6 +746,7 @@ impl MatsuriGame {
                             fs_card
                         }
                         PersonOrigin::Friend => {
+                            friend_on_slot = true;
                             fs_lesson_weight += factor;
                             fs_friend
                         }
@@ -820,6 +807,7 @@ impl MatsuriGame {
                             fs_card
                         }
                         PersonOrigin::Friend => {
+                            friend_on_slot = true;
                             fs_lesson_weight += factor;
                             fs_friend
                         }
@@ -878,6 +866,7 @@ impl MatsuriGame {
             fs_lesson_weight,
             hint_count,
             kensan_hit,
+            friend_on_slot,
         }
     }
 

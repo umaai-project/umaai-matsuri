@@ -36,6 +36,7 @@ pub(crate) struct TrainSlotEval {
     pub(crate) fs_lesson_weight: f64,
     pub(crate) hint_count: i32,
     pub(crate) kensan_hit: bool,
+    pub(crate) friend_on_slot: bool,
 }
 
 /// 上层训练数值（剧本来源增量；体力 / 干劲改动也在这里汇总）

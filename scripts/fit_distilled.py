@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""从 `bench distill` 导出的多卡组 v3 JSONL 拟合纯栈动作残差头（`version = 3` `distilled.toml`）。
+"""从 `bench distill` 导出的多卡组 v4 JSONL 拟合纯栈动作残差头（`version = 4` `distilled.toml`）。
 
-模型结构（方案 A，与 `crates/matsuri-core/src/distilled_head.rs` 逐位同源）：
-- 输入：`State (12)` + `Cand (13)` + `group_bias[15][H]`
+模型结构（方案 A，与 `crates/matsuri-core/src/heads/distilled_head.rs` 逐位同源）：
+- 输入：`State (24)` + `Cand (21)` + `group_bias[15][H]`
 - 隐层：`h = ReLU(b1 + W_state @ state + W_cand @ cand + group_bias[g])`
 - 输出：`res = clip(w2 @ h + b2, ±1500)`，`final_score = hand_base + res`
 
@@ -10,11 +10,11 @@
 - 决策级温度缩放 ListNet 软标签交叉熵（目标 `p = softmax((Q - max Q)/tau)`，预测 `q = softmax((hand_base + res)/tau)`）
 - 按局分组 K 折交叉验证（零同局泄漏）扫描 `(hidden, tau, l2)`
 - 单卡组 OOF KL 护栏：要求全部卡组的 OOF KL 均不劣化于纯手写基线，以 OOF Mean Regret 为主选参指标
-- 同步跑 v3 线性对照消融，明确拆分「扩特征」与「非线性 MLP」各自贡献
+- 同步跑 v4 线性对照消融，明确拆分「扩特征」与「非线性 MLP」各自贡献
 - 导出时将特征标准化参数精确融合进首层权重（`w_state / w_cand / b1`），在线零除法、零堆分配
 
 用法：
-    python scripts/fit_distilled.py logs/distill_v3/*.jsonl --out data/distilled_darc.toml --json logs/distill_v3/fit_summary.json
+    python scripts/fit_distilled.py logs/distill_v4/*.jsonl --out data/distilled_darc.toml --json logs/distill_v4/fit_summary.json
 """
 
 from __future__ import annotations
@@ -27,15 +27,15 @@ from pathlib import Path
 import sys
 import numpy as np
 
-VERSION = 3
-STATE_DIM = 12
-CAND_DIM = 13
+VERSION = 4
+STATE_DIM = 24
+CAND_DIM = 21
 N_GROUPS = 15
 RESIDUAL_CLAMP = 1500.0
 
 
-def load_distill_jsonl(paths: list[Path]) -> list[dict]:
-    """读取 1+ 份 `bench distill` 导出的 v3 JSONL。"""
+def load_distill_jsonl(paths: list[Path], target_key: str = "search_score") -> list[dict]:
+    """读取 1+ 份 `bench distill` 导出的 v4 JSONL（可选 `search_score` 或 `mean_score`）。"""
     decisions: list[dict] = []
     for file_idx, path in enumerate(paths):
         with path.open(encoding="utf-8-sig") as fh:
@@ -59,7 +59,9 @@ def load_distill_jsonl(paths: list[Path]) -> list[dict]:
                 for i, c in enumerate(cands):
                     g = int(c["group"])
                     hb = float(c["hand_base"])
-                    sc = float(c["search_score"])
+                    if target_key not in c:
+                        raise ValueError(f"输入 JSONL 候选缺少目标字段 {target_key!r}")
+                    sc = float(c[target_key])
                     cf = np.asarray(c["cand"], dtype=np.float64)
                     if (
                         not (0 <= g < N_GROUPS)
@@ -484,7 +486,7 @@ def fit_and_validate(
 ) -> tuple[dict, dict]:
     """按局 K 折 CV 消融 v3 线性与 v3 MLP 网格，选出最优模型并在全量数据拟合导出。"""
     if hiddens is None:
-        hiddens = [24]
+        hiddens = [32]
     if taus is None:
         taus = [150.0, 200.0, 300.0]
     if l2s is None:
@@ -657,7 +659,7 @@ def format_v3_toml(fused: dict, summary: dict) -> str:
         return rows
 
     lines = [
-        "# 搜索蒸馏权重 v3（纯栈 MLP 动作残差头；由 scripts/fit_distilled.py 拟合）",
+        f"# 搜索蒸馏权重 v{VERSION}（纯栈 MLP 动作残差头；由 scripts/fit_distilled.py 拟合）",
         f"# games={summary['total_games']}, decisions={summary['total_decisions']}, "
         f"hidden={h}, tau={summary['best_tau']:g}, l2={summary['best_l2']:g}, epochs={summary['final_epochs']}",
     ]
@@ -694,10 +696,16 @@ def _parse_int_list(raw: str) -> list[int]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("inputs", nargs="+", type=Path, help="输入 `bench distill` JSONL 文件（1 个或多个）")
-    p.add_argument("--out", type=Path, required=True, help="输出 `version = 3` TOML 路径")
+    p.add_argument("--out", type=Path, required=True, help=f"输出 `version = {VERSION}` TOML 路径")
+    p.add_argument(
+        "--target-key",
+        choices=("search_score", "mean_score"),
+        default="search_score",
+        help="目标评分字段（默认 search_score；APEX 采样下可选 mean_score 免费拟合 D-ARC 均值头）",
+    )
     p.add_argument("--json", type=Path, default=None, help="可选：输出拟合与消融摘要 JSON 路径")
     p.add_argument("--folds", type=int, default=5, help="按局 K 折 CV 折数（默认 5）")
-    p.add_argument("--hiddens", type=str, default="24", help="隐藏层宽度网格（逗号分隔，如 16,24,32）")
+    p.add_argument("--hiddens", type=str, default="32", help="隐藏层宽度网格（逗号分隔，如 24,32）")
     p.add_argument("--taus", type=str, default="150,200,300", help="温度网格（逗号分隔）")
     p.add_argument("--l2s", type=str, default="0.0003,0.001,0.003,0.01", help="L2 衰减网格（逗号分隔）")
     p.add_argument("--epochs", type=int, default=240, help="训练轮数（默认 240）")
@@ -707,7 +715,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     try:
-        decisions = load_distill_jsonl(args.inputs)
+        decisions = load_distill_jsonl(args.inputs, target_key=args.target_key)
         fused, summary = fit_and_validate(
             decisions,
             k_folds=args.folds,
@@ -740,7 +748,7 @@ def main(argv: list[str] | None = None) -> None:
     cv = summary.get("best_cv")
     lin = summary["v3_linear_oof"]
     print(
-        f"Fitted v3 distilled MLP: games={summary['total_games']}, decisions={summary['total_decisions']}, "
+        f"Fitted v{VERSION} distilled MLP: games={summary['total_games']}, decisions={summary['total_decisions']}, "
         f"H={summary['best_hidden']}, tau={summary['best_tau']:g}, l2={summary['best_l2']:g}, ep={summary['final_epochs']}"
     )
     print(
@@ -748,18 +756,18 @@ def main(argv: list[str] | None = None) -> None:
         f"regret={summary['base']['mean_regret']:.2f}, kl={summary['base']['mean_kl']:.4f}"
     )
     print(
-        f"  V3 Lin OOF : top1={lin['top1_match'] * 100:.2f}%, "
+        f"  V{VERSION} Lin OOF : top1={lin['top1_match'] * 100:.2f}%, "
         f"regret={lin['mean_regret']:.2f}, kl={lin['mean_kl']:.4f}"
     )
     if cv is not None:
         print(
-            f"  V3 MLP OOF : top1={cv['oof_top1_match'] * 100:.2f}%, "
+            f"  V{VERSION} MLP OOF : top1={cv['oof_top1_match'] * 100:.2f}%, "
             f"regret={cv['oof_mean_regret']:.2f}, kl={cv['oof_mean_kl']:.4f}, "
             f"all_decks_kl_ok={cv['all_decks_kl_ok']}"
         )
     tr = summary["v3_mlp_train"]
     print(
-        f"  V3 MLP Full: top1={tr['top1_match'] * 100:.2f}%, regret={tr['mean_regret']:.2f}, "
+        f"  V{VERSION} MLP Full: top1={tr['top1_match'] * 100:.2f}%, regret={tr['mean_regret']:.2f}, "
         f"res_p99={tr['res_abs_p99']:.1f}, max={tr['res_max_abs']:.1f}"
     )
 

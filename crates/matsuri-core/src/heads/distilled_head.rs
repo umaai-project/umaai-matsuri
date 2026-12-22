@@ -1,40 +1,43 @@
-//! 轻量动作残差头（Distilled v3）：纯栈上 `f32` 前向推理（`State 12 + Cand 13 + GroupBias[15] → H → 1` ReLU MLP）
+//! 轻量动作残差头（Distilled v4）：纯栈上 `f32` 前向推理（`State 24 + Cand 21 + GroupBias[15] → H → 1` ReLU MLP）
 //!
 //! 叠加在纯手写基线分 `hand_base_score` 之上的非线性动作级残差：
 //! `final_score(a) = hand_base_score(a) + clamp(mlp_residual(state, cand_a, group_a), ±1500)`。
-//! 局面全局特征（12 维）在单次普通决策内预计算一次 `h_state`，逐候选仅需查表动作组偏置与
-//! 13 维候选特征乘加，严格 0 堆分配、常驻 L1 缓存。
+//! 局面全局特征（24 维）在单次普通决策内预计算一次 `h_state`，逐候选仅需查表动作组偏置与
+//! 21 维候选特征乘加，严格 0 堆分配、常驻 L1 缓存。
 
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-/// D-ARC / 默认搜索方案的蒸馏权重文件名（与 `matsuri_config.toml` 同目录；存在才加载）
+/// D-ARC 搜索方案的蒸馏权重文件名（与 `matsuri_config.toml` 同目录；存在才加载）
 pub const DISTILLED_DARC_FILE: &str = "distilled_darc.toml";
 
-/// APEX 搜索方案的冲顶蒸馏权重文件名（与 `matsuri_config.toml` 同目录；开启 APEX 时加载）
+/// APEX（默认）搜索方案的冲顶蒸馏权重文件名（与 `matsuri_config.toml` 同目录；开启 APEX 时加载）
 pub const DISTILLED_APEX_FILE: &str = "distilled_apex.toml";
 
 /// 当前蒸馏权重格式版本号
-pub const DISTILLED_VERSION: u32 = 3;
+pub const DISTILLED_VERSION: u32 = 4;
 
 /// 局面全局与盘面汇总特征维度（每决策点计算 1 次）
-pub const DISTILLED_STATE_DIM: usize = 12;
+pub const DISTILLED_STATE_DIM: usize = 24;
 
 /// 单候选盘面与相对上下文特征维度（逐候选计算）
-pub const DISTILLED_CAND_DIM: usize = 13;
+pub const DISTILLED_CAND_DIM: usize = 21;
 
 /// 动作组数量（普通训练 5 + 稽古 5 + 比赛 + 休息 + 普通出行 + 友人出行 + 治病）
 pub const DISTILLED_GROUPS: usize = 15;
 
-/// 隐藏层宽度（总参数 `12×24 + 13×24 + 15×24 + 24 + 24 + 1 = 1,009`）
-pub const DISTILLED_HIDDEN_DIM: usize = 24;
+/// 隐藏层宽度（总参数 `(24 + 21 + 15 + 2) × 32 + 1 = 1,985`，7.75 KB 常驻 L1d）
+pub const DISTILLED_HIDDEN_DIM: usize = 32;
+
+/// 非训练动作（`group >= 10`）可能非零的候选特征下标（与特征提取与 Python 训练脚本严格对齐）
+pub const DISTILLED_NON_TRAIN_CAND_INDICES: [usize; 9] = [5, 6, 7, 10, 11, 12, 13, 14, 20];
 
 /// 残差输出安全限幅（分；正常训练样本远在此区间内，防止极端未见局面输出失控）
 pub const DISTILLED_RESIDUAL_CLAMP: f64 = 1500.0;
 
-/// 搜索蒸馏权重（v3 纯栈 MLP 残差）
+/// 搜索蒸馏权重（v4 纯栈 MLP 残差）
 ///
 /// 与 `[decks.*.trainer.weights]` 不是同一层参数：weights 是手写 base 的内部换算，
 /// 本结构是叠加在 base 之上的非线性动作级残差。训练导出时已将特征标准化参数融合进
@@ -182,14 +185,14 @@ impl DistilledPolicy {
         Ok(())
     }
 
-    /// 从 JSON 文本解析并校验蒸馏权重（非路径宿主用；仅支持 v3）
+    /// 从 JSON 文本解析并校验蒸馏权重（非路径宿主用；仅支持 v4）
     pub fn parse_json(text: &str) -> Result<Self> {
         let policy: Self = serde_json::from_str(text).context("解析 JSON 蒸馏权重失败")?;
         policy.validate()?;
         Ok(policy)
     }
 
-    /// 从 TOML 文本解析并校验蒸馏权重（非路径宿主用；仅支持 v3）
+    /// 从 TOML 文本解析并校验蒸馏权重（非路径宿主用；仅支持 v4）
     pub fn parse_toml(text: &str) -> Result<Self> {
         let policy: Self = toml::from_str(text).context("解析 TOML 蒸馏权重失败")?;
         policy.validate()?;
@@ -231,7 +234,7 @@ impl DistilledPolicy {
 
     /// 结合预计算的 `h_state` 与候选动作特征计算限幅后的残差分（0 堆分配，无分支向量化）
     ///
-    /// 非训练动作（`group >= 10`）只有 `cand[6], cand[7], cand[11], cand[12]` 非零，走 4 维快路径。
+    /// 非训练动作（`group >= 10`）仅 [`DISTILLED_NON_TRAIN_CAND_INDICES`] 中的 9 维可能非零，走稀疏快路径。
     #[inline]
     #[must_use]
     pub fn eval_candidate(
@@ -254,8 +257,8 @@ impl DistilledPolicy {
                 }
             }
         } else {
-            // 非训练/稽古动作：cand[0..6]、cand[8..11] 恒为 0，仅累加 4 个有效维度
-            for idx in [6usize, 7, 11, 12] {
+            // 非训练/稽古动作：仅累加有效稀疏下标，与 `build_v4_features` 零填充严格一致
+            for idx in DISTILLED_NON_TRAIN_CAND_INDICES {
                 let x = cand[idx];
                 let col = &self.w_cand_t[idx];
                 for (a, &w) in acc.iter_mut().zip(col.iter()) {

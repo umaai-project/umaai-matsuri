@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """纯 NumPy 教诲宏观排序头 PKPO (max@K LOO) + CeSoR + PPO-Clip + 反向 KL 锚定闭环训练脚本。
 
-针对 `AdviceHead` v1（`30 -> 24 -> 1` ReLU MLP，769 参数，无残差项）：
-1. 从 `data/advice_head_darc.toml` 热启（保持 `version = 1` 零结构改动，`b2 = 0` 固定）；
+针对 `AdviceHead` v2（`36 -> 32 -> 1` ReLU MLP，1,217 参数，无残差项）：
+1. 从 `data/advice_head_darc.toml` 或 ExIt 权重热启（保持 `version = 2, hidden = 32`，`b2 = 0` 固定）；
 2. 每轮在 3 套主训练卡组（`default` / `stamina_build` / `wisdom_build`，严禁影子卡组）上
    调用 `target/release/bench.exe rl-advice-sample` 并行采样紧凑 `.rladv` v1 轨迹；
-   普通动作基策默认叠加 P1-a 冲顶头（可通过 `--distilled-policy` 指定）；
+   普通动作基策默认叠加 `data/distilled_apex.toml`（可通过 `--distilled-policy` 指定）；
 3. 按卡组独立计算精确无偏连续 `max@K` 留一优势，执行 CeSoR 退火 + PPO-Clip + 反向 KL 锚定更新；
 4. 支持 `--calibrate-temp` 轻量温度标定模式（检查分窗口 Top-1 概率、Top-5 质量、归一化熵与 Rust/Python 对齐误差）。
 
 用法示例：
     python scripts/train_peak_advice.py --calibrate-temp --out-dir benchmark/_local/p1_peak_advice/calib
-    python scripts/train_peak_advice.py --target-k 16 --temp 100 --beta-kl 0.005 --out-dir benchmark/_local/p1_peak_advice/k16_kl005
+    python scripts/train_peak_advice.py --target-k 32 --temp 100 --beta-kl 0.005 --out-dir benchmark/_local/p1_peak_advice/k32_kl005
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from fit_macro_advice import FEAT_DIM, HIDDEN_DIM, format_toml  # noqa: E402
+from fit_macro_advice import FEAT_DIM, HIDDEN_DIM, VERSION as ADVICE_VERSION, format_toml  # noqa: E402
 from train_peak_rollout import (  # noqa: E402
     TRAIN_DECKS,
     _segmented_log_softmax,
@@ -69,22 +69,25 @@ WIN_DTYPE = np.dtype(
         ("feats", "<f4", (N_SLOTS, N_SLOTS, FEAT_DIM)),
     ]
 )
-assert WIN_DTYPE.itemsize == 3020
+assert WIN_DTYPE.itemsize == 20 + N_SLOTS * N_SLOTS * FEAT_DIM * 4
 
 
 def load_advice_toml(path: Path) -> dict:
-    """加载 `version = 1` 的 `advice_head.toml` 原始权重。"""
+    """加载 `version = 2` 的 `advice_head.toml` 原始权重。"""
     raw = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     ver = int(raw["version"])
-    if ver != 1:
-        raise ValueError(f"不支持的 advice_head version={ver}（仅支持 1）")
+    if ver != ADVICE_VERSION:
+        raise ValueError(f"不支持的 advice_head version={ver}（仅支持 {ADVICE_VERSION}）")
+    hidden = int(raw["hidden"])
+    if hidden != HIDDEN_DIM:
+        raise ValueError(f"不支持的 advice_head hidden={hidden}（仅支持 {HIDDEN_DIM}）")
     w1 = np.asarray(raw["w1"], dtype=np.float64)
     b1 = np.asarray(raw["b1"], dtype=np.float64)
     w2 = np.asarray(raw["w2"], dtype=np.float64)
     b2 = float(raw["b2"])
-    if w1.shape != (HIDDEN_DIM, FEAT_DIM):
-        raise ValueError(f"w1 形状非法: {w1.shape}（期望 {(HIDDEN_DIM, FEAT_DIM)}）")
-    if b1.shape != (HIDDEN_DIM,) or w2.shape != (HIDDEN_DIM,):
+    if w1.shape != (hidden, FEAT_DIM):
+        raise ValueError(f"w1 形状非法: {w1.shape}（期望 {(hidden, FEAT_DIM)}）")
+    if b1.shape != (hidden,) or w2.shape != (hidden,):
         raise ValueError(f"b1/w2 形状非法: {b1.shape} / {w2.shape}")
     if not (np.all(np.isfinite(w1)) and np.all(np.isfinite(b1)) and np.all(np.isfinite(w2)) and math.isfinite(b2)):
         raise ValueError("advice_head 权重含非有限值")

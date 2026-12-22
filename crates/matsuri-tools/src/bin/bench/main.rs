@@ -5,7 +5,7 @@
 //! - 手写档默认按配置方案带 `distilled_{darc,apex}.toml` 蒸馏；`--no-distilled` 回到纯手写，`--distilled-policy <path>` 覆盖无搜索权重，`--rollout-distilled <path>` / `--rollout-advice-head <path>` 分别覆盖搜索档 rollout 普通/教诲权重
 //! - bench rl-sample --games 1024 --seed 40000000 --temp 200 --out path.rlsamp  并行 Softmax 自博弈轨迹采样（紧凑二进制）
 //! - bench rl-advice-sample --games 2048 --seed 40200000 --temp 150 --out path.rladv  教诲窗口并行 Softmax 自博弈轨迹采样（紧凑二进制）
-//! - bench luck --games 20 --seed 73200 --search-n 2048 [--assert-darc-deadzone] [--gate]
+//! - bench luck --games 20 --seed 73200 --search-n 2048 [--apex|--darc] [--assert-darc-deadzone] [--gate]
 //!   MCTS 自博弈逐决策 expected_score，输出零漂移与 D-ARC 死区门禁
 //! - bench micro --turn 32 --iters 2000            决策链分段 ns/op（含教诲分配热链）
 //! - bench root --turn 32 --search-n 512 --repeat 3 固定根 FlatSearch 耗时 + 探针计数
@@ -17,7 +17,7 @@
 //! - bench flat --turn 32 --rollouts 2048 --threads 24  平铺线程池 rollout（并行上限对照）
 //! - bench allocs --turn 32 [--max-per-stage N] [--max-trainer-allocs N]  堆分配计数与红线门禁
 //! - bench baseline [--name X] [--trainer ...]     复跑基线门禁（漂移非零退出）
-//! - bench gate [--games 64] [--seed 30000000] [--search-n 128]  高收益快门禁（蒸馏正向 / 切单调 / Race+D-ARC 确定性）
+//! - bench gate [--games 64] [--seed 30000000] [--search-n 128]  高收益快门禁（蒸馏正向 / 切单调 / Race+APEX 确定性）
 //! - bench diverge --games 32 --seed 40000000 --search-n 512 --out logs/diverge/speed  搜索 vs 手写分歧聚类与终局归因采样
 //! - bench advice-diag --games 10 --seed 42000000 --coarse-n 64 --fine-n 256 --out logs/advice_diag/default  全 120 教诲漏剪与 801 锁定诊断
 //! - bench advice-coarse-audit --games 4 --truth-n 512 --lambda 0.25  P0-2 教诲两段粗筛 J/均值 Top-1/Top-3 召回率与遗憾离线审计
@@ -145,11 +145,18 @@ impl Env {
                 .context("载入剧本数据失败")?
                 .with_card_skills(static_data),
         );
+        let skip_distilled = args
+            .iter()
+            .any(|arg| arg == "--no-distilled" || arg == "--distilled-policy" || arg == "--policy");
+        let skip_advice_head = args
+            .iter()
+            .any(|arg| arg == "--no-advice-head" || arg == "--advice-head");
         let config = match parse_arg(args, "--matsuri-config") {
             Some(path) => {
-                let mut loaded = MatsuriConfig::load(&path, None)
-                    .with_context(|| format!("载入剧本配置失败: {path}"))?;
-                if loaded.distilled.is_none() {
+                let mut loaded =
+                    MatsuriConfig::load_opts(&path, None, skip_distilled, skip_advice_head)
+                        .with_context(|| format!("载入剧本配置失败: {path}"))?;
+                if !skip_distilled && loaded.distilled.is_none() {
                     let fallback = data_root.join(loaded.distilled_file_name());
                     if fallback.exists() {
                         let policy = matsuri_core::DistilledPolicy::load_file(&fallback)
@@ -159,7 +166,7 @@ impl Env {
                         loaded.distilled = Some(Arc::new(policy));
                     }
                 }
-                if loaded.advice_head.is_none() {
+                if !skip_advice_head && loaded.advice_head.is_none() {
                     let fallback = data_root.join(loaded.advice_head_file_name());
                     if fallback.exists() {
                         let head =
@@ -171,8 +178,13 @@ impl Env {
                 }
                 loaded
             }
-            None => MatsuriConfig::load_with_overlay_file(&data_root, ".")
-                .context("载入剧本配置失败")?,
+            None => MatsuriConfig::load_with_overlay_file_opts(
+                &data_root,
+                ".",
+                skip_distilled,
+                skip_advice_head,
+            )
+            .context("载入剧本配置失败")?,
         };
         let comp = matsuri_core::deck_comp(&engine.sim.cards).context("卡组构成解析失败")?;
         let config = config.for_deck(comp);

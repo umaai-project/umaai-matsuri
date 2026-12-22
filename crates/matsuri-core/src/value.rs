@@ -19,13 +19,13 @@ use umasim::game::{Game, UmaFlagsExt};
 
 use crate::advice_effect::AdviceSlotEffect;
 use crate::advice_head::{
-    ADVICE_FEAT_DIM, AdviceActInputs, AdviceHead, AdviceSlotInputs, extract_act_features,
-    extract_effect_features, extract_slot_features,
+    ADVICE_FEAT_DIM, AdviceActInputs, AdviceGlobalInputs, AdviceHead, concat_slot_features,
+    extract_act_features, extract_effect_features, extract_global_features,
 };
 use crate::deck_config::{AdviceWeights, TrainerConfig, ValueWeights};
 use crate::game::advice::AdviceAssignment;
 use crate::game::event::{EXTRA_TRAIN_EVENT_ID, KENSAN_EVENT_ID};
-use crate::game::{Action, MatsuriGame, PersonOrigin};
+use crate::game::{Action, MatsuriGame, PersonOrigin, Stage};
 
 /// 训练失败的机会成本（评分点；含失败后事件损失）
 const FAIL_PENALTY_TRAIN: f64 = 120.0;
@@ -97,49 +97,67 @@ fn vital_curve_raw(vital: i32) -> f64 {
     }
 }
 
-fn normal_outing_events() -> &'static [&'static EventData] {
-    static EVENTS: OnceLock<Vec<&'static EventData>> = OnceLock::new();
-    EVENTS.get_or_init(|| {
-        let Ok(data) = Data::get() else {
-            return Vec::new();
-        };
-        data.events
-            .system_events
+/// 普通出行事件缓存（拆开常规 1..=3 档与 24 回合后条件叠加的抓娃娃事件）
+struct NormalOutingCache {
+    base: Vec<&'static EventData>,
+    doll: Option<&'static EventData>,
+    doll_prob: f64,
+    base_vital: f64,
+    doll_vital: f64,
+}
+
+fn event_expected_vital(event: &EventData) -> Option<f64> {
+    let group = event.choices.first()?;
+    let total_prob: f64 = group
+        .iter()
+        .map(|row| f64::from(row.prob.max(0)))
+        .sum::<f64>();
+    (total_prob > 0.0).then(|| {
+        group
             .iter()
-            .filter(|(key, _)| key.starts_with("normal_outing"))
-            .map(|(_, ev)| ev)
-            .collect()
+            .map(|row| f64::from(row.value.vital) * f64::from(row.prob.max(0)))
+            .sum::<f64>()
+            / total_prob
     })
 }
 
-/// 普通出行预期体力变化（静态事件表缓存，零运行期遍历）
-fn normal_outing_expected_vital() -> f64 {
-    static VITAL: OnceLock<f64> = OnceLock::new();
-    *VITAL.get_or_init(|| {
-        let events = normal_outing_events();
-        if events.is_empty() {
-            return 10.0;
-        }
-        let mut sum = 0.0;
-        let mut count = 0usize;
-        for event in events {
-            if let Some(group) = event.choices.first() {
-                let total_prob: f64 = group
-                    .iter()
-                    .map(|row| f64::from(row.prob.max(0)))
-                    .sum::<f64>();
-                if total_prob > 0.0 {
-                    let ev: f64 = group
-                        .iter()
-                        .map(|row| f64::from(row.value.vital) * f64::from(row.prob.max(0)))
-                        .sum::<f64>()
-                        / total_prob;
-                    sum += ev;
-                    count += 1;
-                }
+fn normal_outing_cache() -> &'static NormalOutingCache {
+    static CACHE: OnceLock<NormalOutingCache> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let Ok(data) = Data::get() else {
+            return NormalOutingCache {
+                base: Vec::new(),
+                doll: None,
+                doll_prob: 0.0,
+                base_vital: 10.0,
+                doll_vital: 0.0,
+            };
+        };
+        let mut base = Vec::new();
+        for idx in 1..=3 {
+            let key = format!("normal_outing_{idx}");
+            if let Some(ev) = data.events.system_events.get(&key) {
+                base.push(ev);
             }
         }
-        if count > 0 { sum / count as f64 } else { 10.0 }
+        let doll = data.events.system_events.get("normal_outing_doll");
+        let doll_prob = data.event_prob("doll").unwrap_or(0.0);
+        let (mut sum, mut count) = (0.0, 0usize);
+        for ev in &base {
+            if let Some(v) = event_expected_vital(ev) {
+                sum += v;
+                count += 1;
+            }
+        }
+        let base_vital = if count > 0 { sum / count as f64 } else { 10.0 };
+        let doll_vital = doll.and_then(event_expected_vital).unwrap_or(0.0);
+        NormalOutingCache {
+            base,
+            doll,
+            doll_prob,
+            base_vital,
+            doll_vital,
+        }
     })
 }
 
@@ -154,6 +172,9 @@ struct AdviceCtx {
     avg_friend: [f64; 5],
     share: [f64; 5],
     headroom: [f64; 5],
+    unbonded_cards: [f64; 5],
+    native_cards: [f64; 5],
+    rem_ratio: [f64; 5],
 }
 
 /// 估算上下文（构造时仅算普通回合必需不变量，教诲统计惰性延迟到教诲窗口）
@@ -230,3 +251,6 @@ pub(crate) struct Model<'a> {
 }
 
 mod model;
+
+#[cfg(test)]
+mod tests;

@@ -64,13 +64,15 @@ impl Trainer<MatsuriGame> for AdviceWindowCapture {
     }
 }
 
+/// 评估单个教诲排列在给定 CRN 种子池上的 `(mean, ucvar15, apex_ce)`
 pub(crate) fn eval_advice_candidate_rollouts(
     game: &MatsuriGame,
     assign: matsuri_core::game::advice::AdviceAssignment,
     rollout_seeds: &[u64],
     trainer: &MatsuriTrainer,
     pt_favor_rate: f64,
-) -> Result<(f64, f64)> {
+    apex_temp: f64,
+) -> Result<(f64, f64, f64)> {
     let mut scores = Vec::with_capacity(rollout_seeds.len());
     let root_action = Action::AssignAdvice(assign);
     for &seed in rollout_seeds {
@@ -85,10 +87,20 @@ pub(crate) fn eval_advice_candidate_rollouts(
         scores.push(sim.search_score(pt_favor_rate)?);
     }
     let mean = umaai_core::stats::mean(&scores);
+    let max_s = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let ce = if !scores.is_empty() && max_s.is_finite() && apex_temp > 0.0 {
+        let sum_exp: f64 = scores
+            .iter()
+            .map(|&s| ((s - max_s) / apex_temp).clamp(-50.0, 50.0).exp())
+            .sum();
+        max_s + apex_temp * (sum_exp / scores.len() as f64).ln()
+    } else {
+        mean
+    };
     scores.sort_by(f64::total_cmp);
     let tail_k = ((scores.len() as f64) * 0.15).ceil().max(1.0) as usize;
     let ucvar15 = umaai_core::stats::mean(&scores[scores.len().saturating_sub(tail_k)..]);
-    Ok((mean, ucvar15))
+    Ok((mean, ucvar15, ce))
 }
 
 pub(crate) fn eval_candidates_parallel(
@@ -97,12 +109,13 @@ pub(crate) fn eval_candidates_parallel(
     rollout_seeds: &[u64],
     trainer: &MatsuriTrainer,
     pt_favor_rate: f64,
+    apex_temp: f64,
     threads: usize,
-) -> Result<Vec<(f64, f64)>> {
+) -> Result<Vec<(f64, f64, f64)>> {
     let n = cands.len();
     let workers = threads.clamp(1, n.max(1));
     let chunk = n.div_ceil(workers);
-    let mut out = vec![(f64::NEG_INFINITY, f64::NEG_INFINITY); n];
+    let mut out = vec![(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY); n];
     std::thread::scope(|scope| -> Result<()> {
         let mut handles = Vec::with_capacity(workers);
         for (start, slice) in out.chunks_mut(chunk).enumerate() {
@@ -116,6 +129,7 @@ pub(crate) fn eval_candidates_parallel(
                         rollout_seeds,
                         trainer,
                         pt_favor_rate,
+                        apex_temp,
                     )?;
                 }
                 Ok(())
@@ -147,6 +161,9 @@ pub(crate) fn cmd_advice_diag(env: &Env, args: &[String]) -> Result<()> {
     let out_dir =
         parse_arg(args, "--out").unwrap_or_else(|| "logs/advice_diag/default".to_string());
     let export_train = args.iter().any(|arg| arg == "--export-train");
+    let apex_flag = args.iter().any(|arg| arg == "--apex");
+    let no_distilled = args.iter().any(|arg| arg == "--no-distilled");
+    let distilled_path = parse_arg(args, "--distilled-policy");
     let no_advice_head = args.iter().any(|arg| arg == "--no-advice-head");
     let advice_head_path = parse_arg(args, "--advice-head");
     let deck_tag = parse_arg(args, "--deck-tag").unwrap_or_else(|| {
@@ -160,13 +177,43 @@ pub(crate) fn cmd_advice_diag(env: &Env, args: &[String]) -> Result<()> {
     );
 
     let mut base_cfg = env.config.clone();
+    if apex_flag {
+        base_cfg.search.darc.enabled = false;
+        base_cfg.search.sau.enabled = false;
+        base_cfg.search.apex.enabled = true;
+    }
+    if no_distilled {
+        base_cfg.distilled = None;
+    } else if let Some(ref path) = distilled_path {
+        base_cfg.distilled = Some(Arc::new(matsuri_core::DistilledPolicy::load_file(
+            Path::new(path),
+        )?));
+    } else if apex_flag {
+        let p = env
+            .root
+            .join(DATA_ROOT)
+            .join(base_cfg.distilled_file_name());
+        if p.exists() {
+            base_cfg.distilled = Some(Arc::new(matsuri_core::DistilledPolicy::load_file(&p)?));
+        }
+    }
     if no_advice_head {
         base_cfg.advice_head = None;
     } else if let Some(ref path) = advice_head_path {
         base_cfg.advice_head = Some(Arc::new(matsuri_core::AdviceHead::load_file(Path::new(
             path,
         ))?));
+    } else if apex_flag {
+        let p = env
+            .root
+            .join(DATA_ROOT)
+            .join(base_cfg.advice_head_file_name());
+        if p.exists() {
+            base_cfg.advice_head = Some(Arc::new(matsuri_core::AdviceHead::load_file(&p)?));
+        }
     }
+    let use_apex_ce = base_cfg.search.apex.is_enabled();
+    let apex_temp = base_cfg.search.apex.temperature;
     let mut driver_cfg = base_cfg.clone();
     driver_cfg.search.search_n = driver_n;
     let rollout_trainer = MatsuriTrainer::new(base_cfg.clone());
@@ -242,15 +289,18 @@ pub(crate) fn cmd_advice_diag(env: &Env, args: &[String]) -> Result<()> {
                 &fine_seeds[..coarse_n],
                 &rollout_trainer,
                 pt_favor,
+                apex_temp,
                 threads,
             )?;
 
-            // 精评集合：coarse mean Top-20 ∪ coarse ucvar Top-8 ∪ 801 锁定 coarse Top-8
+            // 精评集合：主目标（APEX 下为 CE，否则为均值）Top-20 ∪ ucvar Top-8 ∪ 801 锁定 Top-8
             //           ∪ with-route Top-4 & top32 最佳 ∪ no-route Top-4 & top32 最佳
+            let primary_of = |row: (f64, f64, f64)| if use_apex_ce { row.2 } else { row.0 };
             let mut fine_set = vec![false; cands.len()];
-            let mut by_cmean: Vec<usize> = (0..cands.len()).collect();
-            by_cmean.sort_by(|&a, &b| coarse_res[b].0.total_cmp(&coarse_res[a].0));
-            for &i in by_cmean.iter().take(20) {
+            let mut by_primary: Vec<usize> = (0..cands.len()).collect();
+            by_primary
+                .sort_by(|&a, &b| primary_of(coarse_res[b]).total_cmp(&primary_of(coarse_res[a])));
+            for &i in by_primary.iter().take(20) {
                 fine_set[i] = true;
             }
             let mut by_cucvar: Vec<usize> = (0..cands.len()).collect();
@@ -258,25 +308,21 @@ pub(crate) fn cmd_advice_diag(env: &Env, args: &[String]) -> Result<()> {
             for &i in by_cucvar.iter().take(8) {
                 fine_set[i] = true;
             }
-            for &i in by_cmean.iter().filter(|&&i| respects_801[i]).take(8) {
+            for &i in by_primary.iter().filter(|&&i| respects_801[i]).take(8) {
                 fine_set[i] = true;
             }
             for ord in [&order_route, &order_noroute] {
                 for &i in ord.iter().take(4) {
                     fine_set[i] = true;
                 }
-                if let Some(&best_in_32) = ord
-                    .iter()
-                    .take(32)
-                    .max_by(|&&a, &&b| coarse_res[a].0.total_cmp(&coarse_res[b].0))
-                {
+                if let Some(&best_in_32) = ord.iter().take(32).max_by(|&&a, &&b| {
+                    primary_of(coarse_res[a]).total_cmp(&primary_of(coarse_res[b]))
+                }) {
                     fine_set[best_in_32] = true;
                 }
-                if let Some(&best_in_16) = ord
-                    .iter()
-                    .take(16)
-                    .max_by(|&&a, &&b| coarse_res[a].0.total_cmp(&coarse_res[b].0))
-                {
+                if let Some(&best_in_16) = ord.iter().take(16).max_by(|&&a, &&b| {
+                    primary_of(coarse_res[a]).total_cmp(&primary_of(coarse_res[b]))
+                }) {
                     fine_set[best_in_16] = true;
                 }
             }
@@ -289,13 +335,16 @@ pub(crate) fn cmd_advice_diag(env: &Env, args: &[String]) -> Result<()> {
                 &fine_seeds,
                 &rollout_trainer,
                 pt_favor,
+                apex_temp,
                 threads,
             )?;
             let mut mean_map = vec![f64::NEG_INFINITY; cands.len()];
             let mut ucvar_map = vec![f64::NEG_INFINITY; cands.len()];
+            let mut ce_map = vec![f64::NEG_INFINITY; cands.len()];
             for (pos, &idx_cand) in fine_indices.iter().enumerate() {
                 mean_map[idx_cand] = fine_res[pos].0;
                 ucvar_map[idx_cand] = fine_res[pos].1;
+                ce_map[idx_cand] = fine_res[pos].2;
             }
 
             let best120_idx = fine_indices
@@ -352,16 +401,28 @@ pub(crate) fn cmd_advice_diag(env: &Env, args: &[String]) -> Result<()> {
                         }
                     })
                     .collect();
+                let q_ce_all: Vec<f64> = (0..cands.len())
+                    .map(|i| {
+                        if ce_map[i].is_finite() {
+                            ce_map[i]
+                        } else {
+                            coarse_res[i].2
+                        }
+                    })
+                    .collect();
                 let perms: Vec<[u8; 5]> = cands.iter().map(|a| a.0).collect();
+                let feats_ser: [[&[f32]; 5]; 5] =
+                    std::array::from_fn(|a| std::array::from_fn(|s| feats[a][s].as_slice()));
                 let rec = serde_json::json!({
                     "seed": seed,
                     "deck_tag": deck_tag,
                     "window": window,
                     "turn": turn,
-                    "feats": feats,
+                    "feats": feats_ser,
                     "perms": perms,
                     "respects_801": respects_801,
                     "q_mean": q_all,
+                    "q_ce": q_ce_all,
                 });
                 writeln!(tout, "{rec}")?;
             }

@@ -36,6 +36,8 @@ pub(crate) struct LuckRow {
     quit_status: &'static str,
     /// 本次搜索生效的 D-ARC 风险预算（关闭或不可用时为 `0.0`）
     darc_lambda: f64,
+    /// D-ARC 决策时点实际冻结的运气 Z 值（供死区门禁与决策同口径校验；无 D-ARC trace 时为 `None`）
+    darc_z_luck: Option<f64>,
     /// 本次搜索 D-ARC 安全门控是否放行（关闭时为 `true`）
     darc_gate_safe: bool,
     /// 本次搜索 D-ARC 是否改变了引擎首选（关闭时为 `false`）
@@ -145,9 +147,14 @@ impl LuckTrainer {
             DecisionSurface::Auxiliary => "advice",
             DecisionSurface::Event => "event",
         };
-        let (darc_lambda, darc_gate_safe, darc_flipped) = match summary.darc {
-            Some(trace) => (trace.lambda, trace.gate.is_safe(), trace.flipped),
-            None => (0.0, true, false),
+        let (darc_lambda, darc_z_luck, darc_gate_safe, darc_flipped) = match summary.darc {
+            Some(trace) => (
+                trace.lambda,
+                trace.z_luck,
+                trace.gate.is_safe(),
+                trace.flipped,
+            ),
+            None => (0.0, None, true, false),
         };
         if let Ok(mut rows) = self.rows.lock() {
             rows.push(LuckRow {
@@ -168,6 +175,7 @@ impl LuckTrainer {
                 sigma_rem: snap.sigma_rem,
                 quit_status: quit_status_label(snap.quit_status),
                 darc_lambda,
+                darc_z_luck,
                 darc_gate_safe,
                 darc_flipped,
             });
@@ -337,27 +345,29 @@ pub(crate) fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
     let time_limit_secs = parse_usize(args, "--time-limit-secs", 0)? as u64;
     let out_path = parse_arg(args, "--out");
     let apex_flag = args.iter().any(|arg| arg == "--apex");
+    let darc_flag = args.iter().any(|arg| arg == "--darc");
+    anyhow::ensure!(!(apex_flag && darc_flag), "--apex 与 --darc 互斥");
     anyhow::ensure!(
         search_n > 0,
         "--search-n 必须大于 0（0 = 手写档，无搜索估分）"
     );
     let mut config = env.config.clone();
     config.search.search_n = search_n;
-    if apex_flag {
-        config.search.darc.enabled = false;
+    if apex_flag || darc_flag {
+        config.search.darc.enabled = darc_flag;
         config.search.sau.enabled = false;
-        config.search.apex.enabled = true;
+        config.search.apex.enabled = apex_flag;
         let data_root = env.root.join(DATA_ROOT);
         let dist_path = data_root.join(config.distilled_file_name());
         if dist_path.exists() {
             let policy = matsuri_core::DistilledPolicy::load_file(&dist_path)
-                .with_context(|| format!("载入 APEX 蒸馏权重失败: {}", dist_path.display()))?;
+                .with_context(|| format!("载入蒸馏权重失败: {}", dist_path.display()))?;
             config.distilled = Some(Arc::new(policy));
         }
         let adv_path = data_root.join(config.advice_head_file_name());
         if adv_path.exists() {
             let head = matsuri_core::AdviceHead::load_file(&adv_path)
-                .with_context(|| format!("载入 APEX 教诲宏观头失败: {}", adv_path.display()))?;
+                .with_context(|| format!("载入教诲宏观头失败: {}", adv_path.display()))?;
             config.advice_head = Some(Arc::new(head));
         }
     }
@@ -496,7 +506,10 @@ pub(crate) fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
             writeln!(out, "A,{seed},{turn},{label}")?;
         }
         for row in &rows {
-            if config.search.darc.is_enabled() && row.luck_z <= config.search.darc.z_cut {
+            // 死区判定与 D-ARC 实际决策冻结的 `trace.z_luck` 同口径（无 trace 时回落终态 `row.luck_z`），
+            // 避免 RACE 首轮冻结与全量收敛间的抽样噪声造成假性翻转报警
+            let decision_z = row.darc_z_luck.unwrap_or(row.luck_z);
+            if config.search.darc.is_enabled() && decision_z <= config.search.darc.z_cut {
                 deadzone_decisions += 1;
                 if row.darc_flipped {
                     deadzone_flips += 1;

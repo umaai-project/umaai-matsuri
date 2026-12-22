@@ -703,7 +703,7 @@ class TestMergeLuck(unittest.TestCase):
 
 
 class TestFitDistilled(unittest.TestCase):
-    """测试 fit_distilled.py 端到端拟合合成 v3 JSONL 并生成合法 version = 3 TOML。"""
+    """测试 fit_distilled.py 端到端拟合合成 v4 JSONL 并生成合法 version = 4 TOML。"""
 
     def test_end_to_end_synthetic_jsonl_to_valid_v3_toml(self) -> None:
         records: list[dict] = []
@@ -713,7 +713,9 @@ class TestFitDistilled(unittest.TestCase):
             for turn in (10, 25, 45, 60):
                 t_norm = turn / 77.0
                 vital = 0.25 if turn % 2 == 0 else 0.80
-                state = [t_norm, vital, 1.0, 0.0, 0.5, 0.4, 0.5, 0.2, 1.0, 0.0, 0.8, 0.33]
+                state = [t_norm, vital, 1.0, 0.0, 0.5, 0.4, 0.5, 0.2, 1.0, 0.0, 0.8, 0.33] + [
+                    0.0
+                ] * (fit_distilled.STATE_DIM - 12)
                 cands = []
                 for cand_idx, grp in enumerate((0, 5, 11)):
                     gap = 0.6 if grp == 5 else 0.0
@@ -774,7 +776,7 @@ class TestFitDistilled(unittest.TestCase):
             parsed_toml = tomllib.loads(out_toml.read_text(encoding="utf-8"))
             summary = json.loads(out_json.read_text(encoding="utf-8"))
 
-        self.assertEqual(parsed_toml["version"], 3)
+        self.assertEqual(parsed_toml["version"], fit_distilled.VERSION)
         self.assertEqual(parsed_toml["hidden"], 8)
         self.assertEqual(len(parsed_toml["w_state"]), 8)
         self.assertTrue(all(len(row) == fit_distilled.STATE_DIM for row in parsed_toml["w_state"]))

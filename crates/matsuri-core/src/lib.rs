@@ -40,11 +40,14 @@ pub use game::{
     restore_displayed_gain,
 };
 pub use heads::advice_head::{
-    self, ADVICE_FEAT_DIM, ADVICE_HEAD_APEX_FILE, ADVICE_HEAD_DARC_FILE, AdviceHead,
+    self, ADVICE_ACT_DIM, ADVICE_EFFECT_DIM, ADVICE_FEAT_DIM, ADVICE_GLOBAL_DIM,
+    ADVICE_HEAD_APEX_FILE, ADVICE_HEAD_DARC_FILE, ADVICE_HEAD_VERSION, ADVICE_HIDDEN_DIM,
+    AdviceHead,
 };
 pub use heads::distilled_head::{
     self, DISTILLED_APEX_FILE, DISTILLED_CAND_DIM, DISTILLED_DARC_FILE, DISTILLED_GROUPS,
-    DISTILLED_HIDDEN_DIM, DISTILLED_STATE_DIM, DISTILLED_VERSION, DistilledPolicy,
+    DISTILLED_HIDDEN_DIM, DISTILLED_NON_TRAIN_CAND_INDICES, DISTILLED_STATE_DIM, DISTILLED_VERSION,
+    DistilledPolicy,
 };
 pub use luck::{
     ActualChoiceInput, DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker, P90Config,

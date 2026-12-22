@@ -2,12 +2,13 @@
 
 use super::*;
 
-/// 蒸馏 v3 单候选记录（JSONL 子项）
+/// 蒸馏 v4 单候选记录（JSONL 子项）
 #[derive(serde::Serialize)]
 pub(crate) struct DistillCandRecord {
     group: usize,
     hand_base: f64,
     search_score: f64,
+    mean_score: f64,
     cand: [f32; matsuri_core::DISTILLED_CAND_DIM],
 }
 
@@ -22,10 +23,12 @@ pub(crate) struct DistillDecisionRecord {
     candidates: Vec<DistillCandRecord>,
 }
 
-/// 蒸馏数据采样训练员：以 MCTS 驱动自博弈，并在每个非守门普通训练决策点导出 v3 特征与搜索分
+/// 蒸馏数据采样训练员：以 MCTS 驱动自博弈，并在每个非守门普通训练决策点导出 v4 特征与搜索分
+/// （APEX 模式下将平均指数效用经确定性等价 CE 还原回评分点量纲）
 pub(crate) struct DistillTrainer {
     search: MatsuriSearchTrainer,
     hand: MatsuriTrainer,
+    apex_ce: Option<(matsuri_core::ApexConfig, f64)>,
     deck_tag: String,
     seed: u64,
     next_decision_id: Arc<AtomicU64>,
@@ -42,11 +45,17 @@ impl DistillTrainer {
     ) -> Result<Self> {
         let mut plain_cfg = config.clone();
         plain_cfg.distilled = None;
+        let apex_ce = config.search.apex.is_enabled().then(|| {
+            let pt_favor = config.search.pt_favor_rate.unwrap_or(1.0);
+            let ref_score = config.search.apex.effective_ref_score(pt_favor);
+            (config.search.apex.clone(), ref_score)
+        });
         let hand = MatsuriTrainer::new(plain_cfg);
         let search = MatsuriSearchTrainer::new(config, search_cfg)?;
         Ok(Self {
             search,
             hand,
+            apex_ce,
             deck_tag,
             seed,
             next_decision_id,
@@ -85,13 +94,31 @@ impl Trainer<MatsuriGame> for DistillTrainer {
                 else {
                     continue;
                 };
-                if !sc.score.is_finite() {
+                let target_score = if summary.score_is_utility {
+                    let Some((ref apex, ref_score)) = self.apex_ce else {
+                        continue;
+                    };
+                    let Some(ce) = apex.certainty_equivalent(sc.score, ref_score) else {
+                        continue;
+                    };
+                    ce
+                } else {
+                    sc.score
+                };
+                if !target_score.is_finite() {
                     continue;
                 }
+                let raw_mean = summary.display_score(sc);
+                let mean_score = if raw_mean.is_finite() {
+                    raw_mean
+                } else {
+                    target_score
+                };
                 candidates.push(DistillCandRecord {
                     group: item.action_group,
                     hand_base: item.hand_base_score,
-                    search_score: sc.score,
+                    search_score: target_score,
+                    mean_score,
                     cand: item.cand,
                 });
             }
@@ -139,6 +166,12 @@ pub(crate) fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
     let search_n = parse_usize(args, "--search-n", 1024)?;
     let time_limit_secs = parse_usize(args, "--time-limit-secs", 0)? as u64;
     let no_distilled = args.iter().any(|arg| arg == "--no-distilled");
+    let no_advice_head = args.iter().any(|arg| arg == "--no-advice-head");
+    let apex_flag = args.iter().any(|arg| arg == "--apex");
+    let distilled_path = parse_arg(args, "--distilled-policy");
+    let advice_path = parse_arg(args, "--advice-head");
+    let rollout_distilled_path = parse_arg(args, "--rollout-distilled");
+    let rollout_advice_path = parse_arg(args, "--rollout-advice-head");
     let out_path = parse_arg(args, "--out");
     let deck_tag = parse_arg(args, "--deck-tag").unwrap_or_else(|| {
         matsuri_core::deck_comp(&env.engine.sim.cards)
@@ -152,8 +185,47 @@ pub(crate) fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
 
     let mut config = env.config.clone();
     config.search.search_n = search_n;
+    if apex_flag {
+        config.search.darc.enabled = false;
+        config.search.sau.enabled = false;
+        config.search.apex.enabled = true;
+    }
     if no_distilled {
         config.distilled = None;
+    } else if let Some(ref path) = distilled_path {
+        config.distilled = Some(Arc::new(matsuri_core::DistilledPolicy::load_file(
+            Path::new(path),
+        )?));
+    } else if apex_flag {
+        let p = env.root.join(DATA_ROOT).join(config.distilled_file_name());
+        if p.exists() {
+            config.distilled = Some(Arc::new(matsuri_core::DistilledPolicy::load_file(&p)?));
+        }
+    }
+    if no_advice_head {
+        config.advice_head = None;
+    } else if let Some(ref path) = advice_path {
+        config.advice_head = Some(Arc::new(matsuri_core::AdviceHead::load_file(Path::new(
+            path,
+        ))?));
+    } else if apex_flag {
+        let p = env
+            .root
+            .join(DATA_ROOT)
+            .join(config.advice_head_file_name());
+        if p.exists() {
+            config.advice_head = Some(Arc::new(matsuri_core::AdviceHead::load_file(&p)?));
+        }
+    }
+    if let Some(ref path) = rollout_distilled_path {
+        config.rollout_distilled = Some(Arc::new(matsuri_core::DistilledPolicy::load_file(
+            Path::new(path),
+        )?));
+    }
+    if let Some(ref path) = rollout_advice_path {
+        config.rollout_advice_head = Some(Arc::new(matsuri_core::AdviceHead::load_file(
+            Path::new(path),
+        )?));
     }
 
     let mut out: Box<dyn Write> = match out_path {

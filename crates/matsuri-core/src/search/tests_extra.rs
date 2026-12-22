@@ -43,16 +43,18 @@ fn darc_obligation_gate_respects_slack() {
     assert!(!relaxed_gate.obligation_pending);
 }
 
-/// 默认配置为 `Race` + `D-ARC` + `8192`，且显式 `scheme = Ucb, darc = false` 路径与 Wave 3 逐位一致
+/// 默认配置为 `Race` + `APEX` + `8192`，且显式 `scheme = Ucb, apex/darc = false` 路径与 Wave 3 逐位一致
 #[test]
 fn sh_disabled_ucb_bitwise_identical_to_wave3() {
     let default_cfg = MatsuriConfig::default();
     assert_eq!(default_cfg.search.scheme, SearchSchemeKind::Race);
-    assert!(default_cfg.search.darc.enabled);
+    assert!(default_cfg.search.apex.enabled);
+    assert!(!default_cfg.search.darc.enabled);
     assert_eq!(default_cfg.search.search_n, 8192);
 
     let mut cfg = default_cfg;
     cfg.search.scheme = SearchSchemeKind::Ucb;
+    cfg.search.apex.enabled = false;
     cfg.search.darc.enabled = false;
     cfg.search.search_n = 8;
     let mut search_cfg = SearchConfig::default().with_search_n(8);
@@ -93,6 +95,7 @@ fn sh_advice_preserves_eliminated_hand_index_for_luck_tracker() {
 
     let mut cfg = game.config.clone();
     cfg.search.scheme = SearchSchemeKind::Sh;
+    cfg.search.apex.enabled = false;
     cfg.search.search_n = 20;
     let mut search_cfg = SearchConfig::default().with_search_n(20);
     search_cfg.search_group_size = 1024;
@@ -155,6 +158,7 @@ fn paired_quantile_sh_freezes_lambda_after_round_zero() {
     let mut cfg_freeze = MatsuriConfig::default();
     cfg_freeze.search.scheme = SearchSchemeKind::Sh;
     cfg_freeze.search.search_n = 12;
+    cfg_freeze.search.apex.enabled = false;
     cfg_freeze.search.darc.enabled = true;
     let t_freeze = MatsuriSearchTrainer::new(cfg_freeze, SearchConfig::default().with_search_n(12))
         .expect("t_freeze");
@@ -225,6 +229,7 @@ fn paired_quantile_sh_freezes_lambda_after_round_zero() {
     let mut cfg_mean_sh = MatsuriConfig::default();
     cfg_mean_sh.search.scheme = SearchSchemeKind::Sh;
     cfg_mean_sh.search.search_n = 12;
+    cfg_mean_sh.search.apex.enabled = false;
     cfg_mean_sh.search.darc.enabled = false;
     let mut sc_mean = SearchConfig::default().with_search_n(12);
     sc_mean.radical_factor_max = 0.0;
@@ -233,6 +238,7 @@ fn paired_quantile_sh_freezes_lambda_after_round_zero() {
     let mut cfg_darc_zero = MatsuriConfig::default();
     cfg_darc_zero.search.scheme = SearchSchemeKind::Sh;
     cfg_darc_zero.search.search_n = 12;
+    cfg_darc_zero.search.apex.enabled = false;
     cfg_darc_zero.search.darc.enabled = true;
     cfg_darc_zero.search.darc.lambda_max = 0.0;
     let t_darc_zero =
@@ -263,6 +269,7 @@ fn paired_quantile_sh_freezes_lambda_after_round_zero() {
     let mut cfg_darc_pos = MatsuriConfig::default();
     cfg_darc_pos.search.scheme = SearchSchemeKind::Sh;
     cfg_darc_pos.search.search_n = 12;
+    cfg_darc_pos.search.apex.enabled = false;
     cfg_darc_pos.search.darc.enabled = true;
     let t_darc_pos =
         MatsuriSearchTrainer::new(cfg_darc_pos, SearchConfig::default().with_search_n(12))
@@ -316,6 +323,7 @@ fn paired_quantile_sh_rollout_budget_reduction() {
     let mut cfg_unif = MatsuriConfig::default();
     cfg_unif.search.scheme = SearchSchemeKind::Ucb;
     cfg_unif.search.search_n = 16;
+    cfg_unif.search.apex.enabled = false;
     cfg_unif.search.darc.enabled = true;
     let t_unif = MatsuriSearchTrainer::new(cfg_unif, SearchConfig::default().with_search_n(16))
         .expect("t_unif")
@@ -324,6 +332,7 @@ fn paired_quantile_sh_rollout_budget_reduction() {
     let mut cfg_sh = MatsuriConfig::default();
     cfg_sh.search.scheme = SearchSchemeKind::Sh;
     cfg_sh.search.search_n = 16;
+    cfg_sh.search.apex.enabled = false;
     cfg_sh.search.darc.enabled = true;
     let t_sh = MatsuriSearchTrainer::new(cfg_sh, SearchConfig::default().with_search_n(16))
         .expect("t_sh")
@@ -613,6 +622,7 @@ fn race_darc_lambda_zero_matches_mean_race() {
     let mut cfg_mean = MatsuriConfig::default();
     cfg_mean.search.scheme = SearchSchemeKind::Race;
     cfg_mean.search.search_n = RACE_INIT_N;
+    cfg_mean.search.apex.enabled = false;
     cfg_mean.search.darc.enabled = false;
     let mut sc_mean = SearchConfig::default().with_search_n(RACE_INIT_N);
     sc_mean.radical_factor_max = 0.0;
@@ -621,6 +631,7 @@ fn race_darc_lambda_zero_matches_mean_race() {
     let mut cfg_darc = MatsuriConfig::default();
     cfg_darc.search.scheme = SearchSchemeKind::Race;
     cfg_darc.search.search_n = RACE_INIT_N;
+    cfg_darc.search.apex.enabled = false;
     cfg_darc.search.darc.enabled = true;
     cfg_darc.search.darc.lambda_max = 0.0;
     let t_darc =
@@ -664,6 +675,7 @@ fn race_darc_protects_right_tail_and_picks_from_survivors() {
     let mut cfg = MatsuriConfig::default();
     cfg.search.scheme = SearchSchemeKind::Race;
     cfg.search.search_n = 256;
+    cfg.search.apex.enabled = false;
     cfg.search.darc.enabled = true;
     cfg.search.darc.lambda_max = 0.50;
     cfg.search.darc.delta_ratio = 0.50;
@@ -771,6 +783,7 @@ fn race_and_sh_populate_paired_se_and_eliminated() {
         let mut cfg = game.config.clone();
         cfg.search.scheme = SearchSchemeKind::Race;
         cfg.search.search_n = 512;
+        cfg.search.apex.enabled = false;
         cfg.search.darc.enabled = darc_enabled;
         let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(512))
             .expect("race trainer")
@@ -847,6 +860,7 @@ fn race_and_sh_populate_paired_se_and_eliminated() {
         let mut cfg = game.config.clone();
         cfg.search.scheme = SearchSchemeKind::Sh;
         cfg.search.search_n = 16;
+        cfg.search.apex.enabled = false;
         cfg.search.darc.enabled = darc_enabled;
         let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(16))
             .expect("sh trainer")
@@ -948,6 +962,7 @@ fn event_noop_display_baseline_preserves_choice_and_rng() {
         let mut cfg = MatsuriConfig::default();
         cfg.search.scheme = scheme;
         cfg.search.search_n = 8;
+        cfg.search.apex.enabled = false;
         cfg.search.darc.enabled = darc_enabled;
         let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(8))
             .expect("event trainer")
@@ -1024,6 +1039,7 @@ fn offline_darc_flip_produces_zero_regret() {
 
     let mut cfg = MatsuriConfig::default();
     cfg.search.search_n = 8;
+    cfg.search.apex.enabled = false;
     cfg.search.darc.enabled = true;
     let trainer = MatsuriSearchTrainer::new(cfg, SearchConfig::default().with_search_n(8))
         .expect("trainer")
@@ -1126,6 +1142,7 @@ fn sau_disabled_race_matches_direct_engine_reference() {
     let mut cfg = game.config.clone();
     cfg.search.scheme = SearchSchemeKind::Race;
     cfg.search.search_n = 32;
+    cfg.search.apex.enabled = false;
     cfg.search.darc.enabled = false;
     cfg.search.sau.enabled = false;
     let trainer =
@@ -1185,6 +1202,7 @@ fn sau_enabled_scores_are_utility_and_summary_keeps_official_scale() {
     let mut cfg = game.config.clone();
     cfg.search.scheme = SearchSchemeKind::Race;
     cfg.search.search_n = 8;
+    cfg.search.apex.enabled = false;
     cfg.search.darc.enabled = false;
     cfg.search.sau.enabled = true;
     cfg.search.sau.target_score = 9000.0;
@@ -1268,6 +1286,7 @@ fn sau_advice_coarse_exposes_shadow_top48() {
     cfg.search.scheme = SearchSchemeKind::Race;
     cfg.search.advice_full_race = true;
     cfg.search.search_n = 17;
+    cfg.search.apex.enabled = false;
     cfg.search.darc.enabled = false;
     cfg.search.sau.enabled = true;
     cfg.search.sau.target_score = 9000.0;
@@ -1326,6 +1345,7 @@ fn sau_event_uses_utility_and_clears_display_baseline() {
     let mut cfg = event_game.config.clone();
     cfg.search.scheme = SearchSchemeKind::Race;
     cfg.search.search_n = 8;
+    cfg.search.apex.enabled = false;
     cfg.search.darc.enabled = false;
     cfg.search.sau.enabled = true;
     cfg.search.sau.target_score = 9000.0;
@@ -1355,7 +1375,8 @@ fn search_apex_and_advice_coarse_config_validation() {
     )
     .expect("仓内配置应存在");
     let cfg = MatsuriConfig::parse(&base, None).expect("默认配置应可解析");
-    assert!(!cfg.search.apex.enabled);
+    assert!(cfg.search.apex.enabled, "默认配置应启用 APEX");
+    assert!(!cfg.search.darc.enabled, "默认配置应关闭 D-ARC");
     assert_eq!(cfg.search.apex, crate::ApexConfig::default());
     assert!(!cfg.search.advice_coarse.enabled);
     assert_eq!(
@@ -1373,7 +1394,7 @@ fn search_apex_and_advice_coarse_config_validation() {
     assert_eq!(merged.search.pt_favor_rate, Some(3.5));
 
     // 互斥与非法参数拒绝
-    let apex_with_darc = "[search.apex]\nenabled = true\n";
+    let apex_with_darc = "[search.darc]\nenabled = true\n[search.apex]\nenabled = true\n";
     assert!(
         MatsuriConfig::parse(&base, Some(apex_with_darc)).is_err(),
         "APEX + D-ARC 必须报错"
@@ -1601,6 +1622,7 @@ fn advice_coarse_p02_respects_keep_topk_protects_hand_and_runs_t23_t35() {
         cfg.search.scheme = SearchSchemeKind::Race;
         cfg.search.advice_full_race = true;
         cfg.search.search_n = 16;
+        cfg.search.apex.enabled = false;
         cfg.search.darc.enabled = true;
         cfg.search.advice_coarse.enabled = true;
         cfg.search.advice_coarse.prefilter_topk = 16;
@@ -1738,24 +1760,38 @@ fn rollout_distilled_isolates_root_fallback_and_keeps_default_exact() {
     assert_eq!(sum_a, sum_b);
 
     // 替换 rollout_distilled 为强烈偏好 Rest 的权重，根部 fallback 的 hand_index 必须保持不变
-    let mut raw_toml = String::from("version = 3\nhidden = 24\nw_state = [\n");
-    for _ in 0..24 {
-        raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+    let state_row = format!("[{}]", vec!["0.0"; crate::DISTILLED_STATE_DIM].join(", "));
+    let cand_row = format!("[{}]", vec!["0.0"; crate::DISTILLED_CAND_DIM].join(", "));
+    let h_zero = vec!["0.0"; crate::DISTILLED_HIDDEN_DIM].join(", ");
+    let mut h_one = vec!["0.0"; crate::DISTILLED_HIDDEN_DIM];
+    h_one[0] = "1.0";
+    let h_one_s = h_one.join(", ");
+    let mut w2_one = vec!["0.0"; crate::DISTILLED_HIDDEN_DIM];
+    w2_one[0] = "1200.0";
+    let mut raw_toml = format!(
+        "version = {}\nhidden = {}\nw_state = [\n",
+        crate::DISTILLED_VERSION,
+        crate::DISTILLED_HIDDEN_DIM
+    );
+    for _ in 0..crate::DISTILLED_HIDDEN_DIM {
+        raw_toml.push_str(&format!("  {state_row},\n"));
     }
     raw_toml.push_str("]\nw_cand = [\n");
-    for _ in 0..24 {
-        raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+    for _ in 0..crate::DISTILLED_HIDDEN_DIM {
+        raw_toml.push_str(&format!("  {cand_row},\n"));
     }
     raw_toml.push_str("]\ngroup_bias = [\n");
-    for g in 0..15 {
+    for g in 0..crate::DISTILLED_GROUPS {
         if g == 11 {
-            raw_toml.push_str("  [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+            raw_toml.push_str(&format!("  [{h_one_s}],\n"));
         } else {
-            raw_toml.push_str("  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],\n");
+            raw_toml.push_str(&format!("  [{h_zero}],\n"));
         }
     }
-    raw_toml.push_str("]\nb1 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\n");
-    raw_toml.push_str("w2 = [1200.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\nb2 = 0.0\n");
+    raw_toml.push_str(&format!(
+        "]\nb1 = [{h_zero}]\nw2 = [{}]\nb2 = 0.0\n",
+        w2_one.join(", ")
+    ));
     let peak = crate::DistilledPolicy::parse_toml(&raw_toml).expect("解析构造冲顶权重");
 
     let mut peak_cfg = base_cfg;
@@ -1793,7 +1829,9 @@ fn rollout_advice_head_isolates_root_fallback_and_keeps_default_exact() {
     let zero_w1 = vec![zero_row.as_str(); crate::advice_head::ADVICE_HIDDEN_DIM].join(",\n  ");
     let zero_h = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM].join(", ");
     let zero_toml = format!(
-        "version = 1\nw1 = [\n  {zero_w1}\n]\nb1 = [{zero_h}]\nw2 = [{zero_h}]\nb2 = 0.0\n"
+        "version = {}\nhidden = {}\nw1 = [\n  {zero_w1}\n]\nb1 = [{zero_h}]\nw2 = [{zero_h}]\nb2 = 0.0\n",
+        crate::ADVICE_HEAD_VERSION,
+        crate::advice_head::ADVICE_HIDDEN_DIM
     );
     let zero_head = crate::AdviceHead::parse_toml(&zero_toml).expect("解析零教诲头");
 
@@ -1835,7 +1873,9 @@ fn rollout_advice_head_isolates_root_fallback_and_keeps_default_exact() {
     let mut w2_v = vec!["0.0"; crate::advice_head::ADVICE_HIDDEN_DIM];
     w2_v[0] = "500.0";
     let peak_toml = format!(
-        "version = 1\nw1 = [\n  {}\n]\nb1 = [{zero_h}]\nw2 = [{}]\nb2 = 0.0\n",
+        "version = {}\nhidden = {}\nw1 = [\n  {}\n]\nb1 = [{zero_h}]\nw2 = [{}]\nb2 = 0.0\n",
+        crate::ADVICE_HEAD_VERSION,
+        crate::advice_head::ADVICE_HIDDEN_DIM,
         peak_w1_rows.join(",\n  "),
         w2_v.join(", ")
     );

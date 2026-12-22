@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """纯 NumPy PKPO (max@K LOO) + CeSoR + PPO-Clip + 反向 KL 锚定闭环训练脚本。
 
-针对 `DistilledPolicy` v3（1,009 参数纯栈 MLP 残差头）：
-1. 从 `data/distilled_darc.toml` 无损反融标准化后热启（第 0 步残差逐位一致）；
+针对 `DistilledPolicy` v4（`H=32`，1,985 参数纯栈 MLP 残差头）：
+1. 从指定初始权重（如 `data/distilled_darc.toml` 或 ExIt 权重）无损反融标准化后热启（第 0 步残差逐位一致）；
 2. 每轮在 3 套主训练卡组（`default` / `stamina_build` / `wisdom_build`，严禁影子卡组）上
    调用 `target/release/bench.exe rl-sample` 并行采样紧凑 `.rlsamp` 轨迹；
 3. 按卡组独立计算精确无偏连续 `max@K` 留一优势（`lgamma` O(M) 前缀/后缀和），
    执行 CeSoR 退火 + PPO-Clip + 反向 KL 锚定 + 参考权重 L2 更新；
-4. 导出 `version = 3` TOML（复用 `fit_distilled.py` 的标准化融合与格式化逻辑）。
+4. 导出 `version = 4` TOML（复用 `fit_distilled.py` 的标准化融合与格式化逻辑）。
 
 用法示例：
-    python scripts/train_peak_rollout.py --target-k 8 --out-dir benchmark/_local/p1_peak_rollout/k8
+    python scripts/train_peak_rollout.py --target-k 16 --out-dir benchmark/_local/p1_peak_rollout/k16
 """
 
 from __future__ import annotations
@@ -576,6 +576,7 @@ def run_rust_sampler(
     policy_path: Path,
     out_path: Path,
     threads: int | None,
+    advice_head_path: Path | None = None,
 ) -> str:
     cmd = [
         str(bench_exe),
@@ -593,6 +594,8 @@ def run_rust_sampler(
         "--out",
         str(out_path),
     ]
+    if advice_head_path is not None:
+        cmd += ["--advice-head", str(advice_head_path)]
     if threads is not None and threads > 0:
         cmd += ["--threads", str(threads)]
     proc = subprocess.run(
@@ -623,7 +626,7 @@ def format_peak_toml(fused: dict, meta: dict) -> str:
     }
     body = format_v3_toml(fused, dummy_summary)
     header = (
-        f"# P1 冲顶 Rollout 权重 v3（PKPO max@K LOO + CeSoR；由 scripts/train_peak_rollout.py 训练）\n"
+        f"# P1 冲顶 Rollout 权重 v{VERSION}（PKPO max@K LOO + CeSoR；由 scripts/train_peak_rollout.py 训练）\n"
         f"# target_k={meta['target_k']}, iter={meta['iter']}/{meta['iters']}, "
         f"temp={meta['temp']:g}, beta_kl={meta['beta_kl']:g}, clip_eps={meta['clip_eps']:g}, "
         f"kl={meta['mean_kl']:.4f}, agree_ref={meta['top1_agree_ref']*100:.2f}%\n"
@@ -682,6 +685,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="训练卡组（逗号分隔，仅允许主卡组，禁止 shadow）",
     )
     p.add_argument("--init-policy", type=Path, default=Path("data/distilled_darc.toml"), help="热启与 KL 锚定权重路径")
+    p.add_argument("--advice-head", type=Path, default=None, help="可选：采样时挂载的教诲头权重路径（透传给 bench rl-sample）")
     p.add_argument("--bench-exe", type=Path, default=Path("target/release/bench.exe"), help="Release bench 可执行文件")
     p.add_argument("--threads", type=int, default=0, help="Rust 采样线程数（0=自动）")
     p.add_argument("--keep-samples", action="store_true", help="保留中间 .rlsamp 二进制（默认每轮覆盖节省空间）")
@@ -694,12 +698,19 @@ def main(argv: list[str] | None = None) -> None:
     repo_root = Path.cwd().resolve()
     bench_exe = args.bench_exe if args.bench_exe.is_absolute() else (repo_root / args.bench_exe)
     init_policy_path = args.init_policy if args.init_policy.is_absolute() else (repo_root / args.init_policy)
+    advice_head_path = (
+        None
+        if args.advice_head is None
+        else (args.advice_head if args.advice_head.is_absolute() else (repo_root / args.advice_head))
+    )
     out_dir = args.out_dir if args.out_dir.is_absolute() else (repo_root / args.out_dir)
 
     if not bench_exe.exists():
         sys.exit(f"ERROR: 找不到 bench 可执行文件: {bench_exe}（请先 cargo build --release --offline -p matsuri-tools --bin bench）")
     if not init_policy_path.exists():
         sys.exit(f"ERROR: 找不到初始蒸馏权重: {init_policy_path}")
+    if advice_head_path is not None and not advice_head_path.exists():
+        sys.exit(f"ERROR: 找不到教诲头权重: {advice_head_path}")
 
     deck_names = [d.strip() for d in args.decks.split(",") if d.strip()]
     if not deck_names:
@@ -756,6 +767,7 @@ def main(argv: list[str] | None = None) -> None:
                 policy_path=current_policy_path,
                 out_path=samp_path,
                 threads=args.threads if args.threads > 0 else None,
+                advice_head_path=advice_head_path,
             )
             deck_samples.append((deck_name, load_rlsamp(samp_path)))
             if not args.keep_samples and samp_path.exists():
@@ -871,6 +883,8 @@ def main(argv: list[str] | None = None) -> None:
                     "l2_anchor": args.l2_anchor,
                     "lr": args.lr,
                     "decks": deck_names,
+                    "init_policy": str(init_policy_path),
+                    "advice_head": str(advice_head_path) if advice_head_path is not None else None,
                 },
                 "elapsed_s": round(time.time() - t0_all, 2),
                 "history": history,

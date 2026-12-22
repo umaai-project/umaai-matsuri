@@ -13,7 +13,7 @@ use crate::MAX_TURN;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DarcConfig {
-    /// 是否启用 D-ARC 分布排序（默认 `true`；关闭时走引擎原生快路径）
+    /// 是否启用 D-ARC 分布排序（默认 `false`；APEX 为默认方案，按需关闭 APEX 后开启）
     pub enabled: bool,
     /// 右尾条件期望分位带宽 α ∈ (0, 1]（默认 `0.15`）
     pub alpha: f64,
@@ -38,10 +38,10 @@ pub struct DarcConfig {
 }
 
 impl Default for DarcConfig {
-    /// 与仓内默认层 `[search.darc]` 段同值（默认开启）
+    /// 与仓内默认层 `[search.darc]` 段同值（默认关闭）
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             alpha: 0.15,
             lambda_max: 0.35,
             k: 2.5,

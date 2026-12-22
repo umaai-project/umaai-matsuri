@@ -35,10 +35,10 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
   - `view.rs` / `diag.rs`：只读回合快照 `MatsuriView` 与 `diag!` 状态快照辅助。
   - **机制子域**：`distribute.rs`（训练分布与社交人头落位）、`train.rs`（常规训练与演目排练）、`advice.rs`（教诲传授/改派/转成与效果）、`festa.rs`（进度汇报会、合宿与午式骏大祭演出）、`event.rs`（剧本与友人事件）、`settle.rs`（回合末结算）、`person.rs` / `roster.rs` / `deck.rs`（角色、担当分配与卡组）、`restore.rs`（在线帧还原）、`race_table.rs`（按马娘适性合并比赛等级表）。
 - **AI 决策与估值**：
-  - `value/`：训练员估值层（官方评分边际、`pt_favor` 与动作/事件折算）——`mod.rs` 放 `Model` 与上下文结构，`model.rs` 放估值方法与单测。
+  - `value/`：训练员估值层（官方评分边际、`pt_favor` 与动作/事件折算）——`mod.rs` 放 `Model` 与上下文结构，`model.rs` 放估值方法，`tests.rs` 放单测。
   - `advice_effect.rs`：教诲槽效果纯值类型（`AdviceSlotEffect`，`game/advice.rs` 计算、教诲特征头与估值共用，不依赖 `game`）。
-  - `heads/advice_head.rs`：纯栈 769 参教诲宏观排序头（`30→24→1` ReLU MLP，无环叶模块，支持按演目预计算偏置、0 堆分配，按搜索方案载入 `advice_head_{darc,apex}.toml`）。
-  - `heads/distilled_head.rs`：纯栈 1,009 参 v3 动作残差头（`State 12 + Cand 13 + group_bias[15][24] → ReLU(24) → clamp(±1500)`，无环叶模块，预计算状态隐藏层 + 无分支 SIMD 累加、0 堆分配，按搜索方案载入 `distilled_{darc,apex}.toml`）。
+  - `heads/advice_head.rs`：纯栈 1,217 参 v2 教诲宏观排序头（`36→32→1` ReLU MLP，无环叶模块，三级预计算 `G → A → E` 零跳过、0 堆分配，按搜索方案载入 `advice_head_{apex,darc}.toml`）。
+  - `heads/distilled_head.rs`：纯栈 1,985 参 v4 动作残差头（`State 24 + Cand 21 + group_bias[15][32] → ReLU(32) → clamp(±1500)`，无环叶模块，预计算状态隐藏层 + 非训练 9 维稀疏快路径、0 堆分配，按搜索方案载入 `distilled_{apex,darc}.toml`）。
   - `trainer.rs`：手写训练员（守门链、打分表、教诲分配/融合基线与 rollout 基策）。
   - `search.rs` + `search/`：搜索面按职责分文件——`search.rs`（公共类型、常量与 `MatsuriSearchTrainer` 结构）、`trainer.rs`（搜索执行与 `Trainer` 契约）、`game.rs`（`FlatSearchGame` 契约适配）、`darc.rs`（D-ARC 排序中间结构）、`luck.rs`（在线运气注入与零漂移状态）、`tests.rs` / `tests_extra.rs`（单测）。Race 的首轮采样与续跑均在引擎；剧本在首轮归约后提供固定风险上下文，并负责候选（含全 120 教诲两阶段调引擎粗筛）、结果解释与运气结算。
 

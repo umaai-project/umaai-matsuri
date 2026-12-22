@@ -580,6 +580,37 @@ impl MatsuriGame {
         )
     }
 
+    /// 两段凹技能池经济无量纲摘要 `(pt_sat, hint_sat, qie_norm)`（供 v4/v2 推演头共享，0 堆分配）
+    ///
+    /// - `pt_sat = (skill_pt / C_max).clamp(0.0, 1.5)`（`0.78` 为拐点 `C_knee`，`1.0` 为有效区上限 `C_max`）；
+    /// - `hint_sat = (h_bar / 5.0).clamp(0.0, 1.0)`；
+    /// - `qie_norm = (qie_discount / 0.10).clamp(0.0, 1.0)`（无 `0.0` / 小切 `0.4` / 切者 `1.0`）。
+    pub(crate) fn skill_pool_economy(&self) -> (f32, f32, f32) {
+        let params = &self.config.score.skill_eval;
+        let uma = self.uma();
+        let (n_end, total_base_cost, total_hints) = crate::skill_eval::resolve_terminal_pool(
+            self.skill_pool_prior,
+            self.online_skill_snapshot,
+            uma.total_hints,
+            params,
+        );
+        let q = crate::skill_eval::qie_discount_of(&uma.flags).clamp(0.0, 0.50);
+        let n = n_end.max(1.0);
+        let h_bar = (total_hints / n).clamp(0.0, 5.0);
+        let f0 = 1.0 / (1.0 - q);
+        let f5 = 1.0 / (0.60 - q);
+        let mult = f0 + (f5 - f0) * (h_bar / 5.0);
+        let c_max = (total_base_cost / mult).max(0.0);
+        let pt_sat = if c_max > 1.0 {
+            (f64::from(uma.skill_pt.max(0)) / c_max).clamp(0.0, 1.5) as f32
+        } else {
+            0.0
+        };
+        let hint_sat = (h_bar / 5.0).clamp(0.0, 1.0) as f32;
+        let qie_norm = (q / 0.10).clamp(0.0, 1.0) as f32;
+        (pt_sat, hint_sat, qie_norm)
+    }
+
     /// 离线技能池先验快照（值拷贝）
     #[must_use]
     pub fn skill_pool_prior(&self) -> DeckPoolPrior {
@@ -908,6 +939,25 @@ impl MatsuriGame {
     /// 卡组建局后不变，值在建局时一次算定。
     pub(crate) fn deck_has_five_types(&self) -> bool {
         self.deck_kinds_ge5
+    }
+
+    /// 按指定回合判断人头是否已登场（供 `Game::person_is_available` 与教诲窗口下回合视角共享）
+    pub(crate) fn person_is_available_at(&self, person_index: usize, turn: i32) -> bool {
+        let Some(person) = self.persons.get(person_index) else {
+            return false;
+        };
+        match person.origin {
+            PersonOrigin::Card => true,
+            PersonOrigin::Friend => turn >= 2,
+            PersonOrigin::Guest => {
+                turn >= person.avail_turn
+                    && (!person.needs_great_success
+                        || self.check_points[1] == CheckPointResult::GreatSuccess)
+            }
+            // 理事长：本剧本 T1 起才出现（真机口径；引擎基础局默认 T0 起）
+            PersonOrigin::Yayoi => turn >= 1,
+            PersonOrigin::Reporter => turn >= 13,
+        }
     }
 
     /// 建局时算一次编成覆盖的支援卡类型数（7 类：5 训练 + 友人 / 团队）
