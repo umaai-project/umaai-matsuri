@@ -1,6 +1,6 @@
-# ADR-0012: RACE+SAU 作为最终搜索范式
+# ADR-0012: RACE+SAU 作为最终搜索范式（已取代）
 
-- **状态**：已采纳（阶段 A 已实现，默认层 `[search.sau]` 关闭；5 卡组 16 局冒烟与 5 卡组 × 100 局正式主对照完成，聚合正向但单卡组不稳；独立种子复核与 `B`/`T_sm` 扫描待跑）
+- **状态**：已取代（被 [ADR-0013](../已采纳/0013-已采纳-RACE+APEX与v4v2双头ExIt+PKPO默认范式.md) 取代；阶段 A 代码保留、`[search.sau]` 默认关闭）
 - **日期**：2026-12-15
 - **关联**：`matsuri-core`（`search`）、`matsuri-sim`、[race_sau.md](../../race_sau.md)、[mechanism.md](../../mechanism.md)、[调研报告](../../reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx)
 

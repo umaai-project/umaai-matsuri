@@ -7,13 +7,13 @@
 
 ## 1. 定位与默认开关
 
-- **生产默认开启（Wave 5 起配合 `scheme = "race"`）**：自 Wave 5 起，仓内默认配置为 `[search] scheme = "race"`、`search_n = 8192`、`[search.darc] enabled = true`。如需回退旧版纯均值基线，在覆盖层或 CLI 设置 `scheme = "ucb"` 与 `[search.darc] enabled = false` 即可（关闭时 `SearchSummary.darc` 恒为 `None`）。
+- **默认关闭的备选方案（2026-12-22 起生产默认已切为 `Race + APEX`）**：仓内当前默认配置为 `[search] scheme = "race"`、`search_n = 8192`、`[search.apex] enabled = true`、`[search.darc] enabled = false`。如需启用 D-ARC，须在覆盖层或 CLI 关闭 APEX 并设 `[search.darc] enabled = true`（自动载入 `data/{distilled,advice_head}_darc.toml`）；关闭时 `SearchSummary.darc` 恒为 `None`。
 - **三种搜索方案与 D-ARC 的配合方式**：
-  1. **`scheme = "race"` + `darc.enabled = true`（生产默认，Wave 5）**：自适应 CRN 配对 Racing 在首轮（64 局）后冻结 $(\lambda, z_{\text{luck}}, \sigma_{\text{rem}}, \text{Gate})$；$\lambda > 0$ 时每轮在同 $n$ 存活集上保护 D-ARC 首选及目标分不劣于均值头名的右尾候选免于均值 Z 检验误杀，终局仅在等样本数存活集 `alive` 上执行 `darc::pick`。100 局 `N=8192` 非蒸馏 CRN 配对验证相对 `UCB(8192)`：Mean `-53.7 ± 141.4`（`t=-0.38`，51W/49L），**P50 `+57.0` / P90 `+63.2` / P95 `+469.6` / P99 `+711.7`**，同时节省 **30.8%** rollout、整局提速 **1.18×**（20 局 `N=1024` 亦实现 P50/P90/P95/P99 全正向且提速 **1.49×**）；
-  2. **`scheme = "sh"` + `darc.enabled = true`（Wave 4A 保留）**：通过 `PairedQuantileSh`（首轮冻结上下文 + 每轮按 `darc::rank` 排序）驱动引擎级 CRN 配对 SH，与 `Race + D-ARC` 按 `scheme` 互斥分发、互不冲突；
-  3. **`scheme = "ucb"` + `darc.enabled = true`（兼容路径）**：为避免不等样本数下的尾部 $\operatorname{UCVaR}_\alpha$ 偏差，强制 `use_ucb = false` 回退均匀 CRN 采样（`cand × search_n`）。
+  1. **`scheme = "race"` + `darc.enabled = true`（备选路径，需关闭 APEX）**：自适应 CRN 配对 Racing 在首轮（64 局）后冻结 $(\lambda, z_{\text{luck}}, \sigma_{\text{rem}}, \text{Gate})$；$\lambda > 0$ 时每轮在同 $n$ 存活集上保护 D-ARC 首选及目标分不劣于均值头名的右尾候选免于均值 Z 检验误杀，终局仅在等样本数存活集 `alive` 上执行 `darc::pick`。（历史对照：2026-12-05 Wave 5 曾作默认，100 局 `N=8192` 非蒸馏 CRN 配对相对 `UCB(8192)` Mean `-53.7 ± 141.4`、P50 `+57.0` / P90 `+63.2` / P95 `+469.6` / P99 `+711.7`，节省 30.8% rollout、提速 1.18×。）
+  2. **`scheme = "sh"` + `darc.enabled = true`（对照路径）**：通过 `PairedQuantileSh`（首轮冻结上下文 + 每轮按 `darc::rank` 排序）驱动引擎级 CRN 配对 SH（需编译对照臂），与 `Race + D-ARC` 按 `scheme` 互斥分发；
+  3. **`scheme = "ucb"` + `darc.enabled = true`（对照兼容路径）**：为避免不等样本数下的尾部 $\operatorname{UCVaR}_\alpha$ 偏差，强制 `use_ucb = false` 回退均匀 CRN 采样（`cand × search_n`）。
 - **开启期约束**：`enabled = true` 时，构造期锁定主搜索器 `radical_factor_max = 0.0`、`record_ordered_rollouts = true` 并预建默认无偏复评器 `unbiased_eval_n = 256.min(search_n)`（外部显式调用 `.with_unbiased_eval_n(n)` 时按调用方覆盖）。
-- **跨仓边界**：D-ARC 数学与门控逻辑全部留在剧本仓；`umaai_next/` 仅提供无剧本语义的通用 `SearchScheme::Sh` 与排名回调钩子（默认 `Ucb` 逐位不变）。
+- **跨仓边界**：D-ARC 排序与 λ 调度本体位于引擎 `umaai_next/crates/umasim/src/search/objective/risk.rs`；剧本仓保留配置、门控与诊断接口；生产默认方案为 `Race`（`UCB`/`SH` 为对照臂）。
 
 ---
 
@@ -58,7 +58,7 @@
 
 | 参数 | 默认值 | 校验约束 | 含义 |
 |---|---:|---|---|
-| `enabled` | `true` | — | 总开关（Wave 5 起默认开启，配合 `scheme = "race"`） |
+| `enabled` | `false` | — | 总开关（默认关闭；生产默认已切为 `Race + APEX`，需关闭 APEX 后按需开启） |
 | `alpha` | `0.15` | $(0, 1]$ | $\operatorname{UCVaR}_\alpha$ 右尾分位带宽 |
 | `lambda_max` | `0.35` | $[0, 1]$ | 风险预算上限 $\lambda_{\max}$ |
 | `k` | `2.5` | $> 0$ | Logistic 斜率 |
@@ -71,7 +71,7 @@
 | `min_turn` | `12` | `0..=77` | 早盘保护回合数（$t < \text{min\_turn} \Rightarrow \lambda = 0$，与 `[p90].guard_turn` 同口径） |
 
 > **默认 `mu = 0.0` 实测依据（`N = 512 × 100` 局同种子 CRN，`scheme = "race" + darc`）**：
-> - 带蒸馏档（`distilled.toml`）：`mu = 0.0` 相对 `mu = 6.0` Mean `-0.4 ± 2.2`（`t = -0.19`，1W/98T/1L），P10/P95/P99 差均为 `0.0`，P50 `+25.0`；`mu = 1.0` 亦统计持平（Mean `-1.7 ± 1.7`，`t = -1.00`）。
+> - 带蒸馏档（历史 `distilled.toml`，现已分置为 `distilled_darc.toml`）：`mu = 0.0` 相对 `mu = 6.0` Mean `-0.4 ± 2.2`（`t = -0.19`，1W/98T/1L），P10/P95/P99 差均为 `0.0`，P50 `+25.0`；`mu = 1.0` 亦统计持平（Mean `-1.7 ± 1.7`，`t = -1.00`）。
 > - 非蒸馏档（`--no-distilled`）：`mu = 0.0` 与 `mu = 1.0` 100/100 局完全一致，相对 `mu = 6.0` Mean `-1.1 ± 1.1`（`t = -1.00`，0W/99T/1L），P10/P50/P90/P95/P99 差全为 `0.0`。
 > - 现有死区参数下中位数软罚几乎不改变决策；默认设 `mu = 0.0` 零分位回归且触发零罚快路径，同时保留 `mu` / `delta_ratio` / `delta_floor` 字段兼容覆盖层按需启用。
 

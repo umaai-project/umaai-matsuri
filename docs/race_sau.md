@@ -1,6 +1,6 @@
-# RACE+SAU 最终搜索方案
+# RACE+SAU 搜索方案（实验保留、默认关闭）
 
-> 决策见 [ADR-0012](adr/已采纳/0012-已采纳-RACE+SAU最终搜索范式.md)；调研报告原件见 [reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx](reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx)。本文件给出路线评估、终端效用、口径、实现落点、验证与后续分期。**状态：阶段 A 已实现（默认层关闭）；5 卡组 16 局冒烟与 5 卡组 × 100 局 N=8192 正式主对照完成（聚合过线配对差 +3.6pp，95% CI +0.4~+6.8pp，单卡组不稳，默认层不切换）；N=1024 预算下的 5 卡组 × 500 局基线与 τ 重标已完成（§6.5），同种子 SAU 对照已完成（§6.6，主指标 +0.44pp、95% CI 跨零、盲测两档不同向，未过判据，默认层保持关闭）；随后按用户要求做了 B=400、T_sm=150 的非盲测三档 × 20 局调参试点（§6.8，趋势未改善，仅初筛）；B/T_sm 正式扫描未启动；8192 正式主对照的独立种子复核未做**；生效公式与参数已同步到 [mechanism.md](mechanism.md)。
+> **状态：实验保留、默认关闭（2026-12-22 起已被 [ADR-0013](adr/已采纳/0013-已采纳-RACE+APEX与v4v2双头ExIt+PKPO默认范式.md) 的 `Race + APEX` + v4/v2 双头范式取代，原决策见 [ADR-0012](adr/已取代/0012-已取代-RACE+SAU最终搜索范式.md)）**。调研报告原件见 [reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx](reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx)。本文件保留终端效用定义、口径、实现落点与阶段 A 验证结论：N=8192 正式主对照（+3.6pp，单卡组不稳）、N=1024 同种子对照（§6.6，+0.44pp CI 跨零、盲测不同向，未过判据）及 B=400/T_sm=150 三档 × 20 局试点（§6.8，趋势未改善）均已完成，默认层保持 `[search.sau] enabled = false`。
 
 ## 1. 目标与范围
 
@@ -245,7 +245,7 @@ U_τ(R_T) = ε · (R_T − R0) + g(x) · [ B + h(x) + c_q · h(x)² ]
 
 ## 8. 参考
 
-- [ADR-0012](adr/已采纳/0012-已采纳-RACE+SAU最终搜索范式.md)
+- [ADR-0012](adr/已取代/0012-已取代-RACE+SAU最终搜索范式.md)（已取代，见 [ADR-0013](adr/已采纳/0013-已采纳-RACE+APEX与v4v2双头ExIt+PKPO默认范式.md)）
 - [阶段 A 正式对照报告](../benchmark/_local/race_sau_formal/RACE+SAU阶段A正式对照与调参建议.md)
 - [N=1024 基线与 τ 标定报告](../benchmark/_local/race_sau_n1024/RACE+SAU_N1024基线与τ标定.md)（2026-12-17）
 - [N=1024 同种子对照报告](../benchmark/_local/race_sau_n1024/RACE+SAU_N1024同种子对照报告.md)（2026-12-17）

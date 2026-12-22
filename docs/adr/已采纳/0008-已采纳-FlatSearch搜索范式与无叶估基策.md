@@ -2,7 +2,7 @@
 
 - **状态**：已采纳
 - **日期**：2026-11-05
-- **关联**：`matsuri-ai`、[mechanism.md](../../mechanism.md)、[search_sh.md](../../search_sh.md)
+- **关联**：`matsuri-ai`、[mechanism.md](../../mechanism.md)、[ADR-0013](0013-已采纳-RACE+APEX与v4v2双头ExIt+PKPO默认范式.md)
 
 ## 背景（Context）
 
@@ -17,4 +17,4 @@
 ## 影响（Consequences）
 
 - 搜索逻辑与手写策略严格解耦，既保留了手写策略可单独 `--explain` 的可解释性，又显著降低了单局方差（a-normal σ 降至手写约 1/2）。
-- 若未来引入 `LeafEvaluator` 或改用 Successive Halving（见 `search_sh.md`），需新增/取代本 ADR 并重录搜索基线。
+- 若未来引入 `LeafEvaluator` 或变更搜索分配策略，需新增/取代本 ADR 并重录搜索基线。

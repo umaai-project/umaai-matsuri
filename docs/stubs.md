@@ -28,7 +28,7 @@
 | 外出策略（前两年用完友人 / 推 Lv8） | 未纳入估值 | user / video | 训练员估值 | 估值验证后决定是否纳入 | 可能位移（估值） | TBD（策略） |
 | 马娘特殊事件记录（含 T65 迁移） | 只硬编码凯斯奇迹 T65 强制休息 | user 2026-11-01 | `game/stage.rs` 临时表 | 引擎改造「马娘特殊事件记录」后迁移并删临时表 | 会位移 | 临时 / TBD |
 | 普通训练 Lv 失败是否计数 | 成功才计数（`floor(count/4)+1`） | 引擎同型 | `game/train.rs` | 真机复核训练失败是否影响计数 | 会位移 | TBD（真机复核） |
-| 合宿版休息数值 | +40 体 / +1 干劲 | 引擎基础局默认 | `game/action.rs` `do_rest` | 真机复核后替换 | 会位移 | STUB |
+| 合宿版休息数值 | +40 体 / +1 干劲 | 引擎基础局默认 | `game/settle.rs` `do_rest` | 真机复核后替换 | 会位移 | STUB |
 | 训练失败率与不屈阈值 | 引擎默认 + 不屈/本番扣减 | 引擎 / `memo` | `game/train.rs` / `traits.rs` | 真机复核（Lv10 体力无关） | 会位移 | TBD（真机复核） |
 | 训练上层「上昇量上限」与属性基础上限 | `rules.training_upper_cap = 100` 等 | user / 引擎 §5.8 | `scenario_matsuri.json` / `game/train.rs` | 核实属性基础上限（2200 组）是否同步上抬 | 会位移 | STUB |
 | 演目稽古「全基础 +10」 | 上层乘区之后全五维 flat 加 | user 2026-11-01 | `game/train.rs` `training_upper` | 若真机为下段附加项则改口径 | 会位移 | STUB |

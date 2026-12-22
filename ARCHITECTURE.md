@@ -35,12 +35,14 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
   - `view.rs` / `diag.rs`：只读回合快照 `MatsuriView` 与 `diag!` 状态快照辅助。
   - **机制子域**：`distribute.rs`（训练分布与社交人头落位）、`train.rs`（常规训练与演目排练）、`advice.rs`（教诲传授/改派/转成与效果）、`festa.rs`（进度汇报会、合宿与午式骏大祭演出）、`event.rs`（剧本与友人事件）、`settle.rs`（回合末结算）、`person.rs` / `roster.rs` / `deck.rs`（角色、担当分配与卡组）、`restore.rs`（在线帧还原）、`race_table.rs`（按马娘适性合并比赛等级表）。
 - **AI 决策与估值**：
-  - `value/`：训练员估值层（官方评分边际、`pt_favor` 与动作/事件折算）——`mod.rs` 放 `Model` 与上下文结构，`model.rs` 放估值方法，`tests.rs` 放单测。
+  - `value.rs` + `value/`：训练员估值层（官方评分边际、`pt_favor` 与动作/事件折算）——`value.rs` 放 `Model` 与上下文结构，`value/model.rs` 放估值方法，`value/tests.rs` 放单测。
+  - `skill_eval.rs`：两段凹终局技能分估值模型（`eval_skill_score` / `OnlineSkillSnapshot` / `resolve_terminal_pool`）。
+  - `risk_config.rs`：D-ARC 配置 DTO 与诊断快照（`DarcConfig` / `DarcTrace`，排序与 λ 调度本体在引擎 `umasim::search::objective::risk`）。
   - `advice_effect.rs`：教诲槽效果纯值类型（`AdviceSlotEffect`，`game/advice.rs` 计算、教诲特征头与估值共用，不依赖 `game`）。
   - `heads/advice_head.rs`：纯栈 1,217 参 v2 教诲宏观排序头（`36→32→1` ReLU MLP，无环叶模块，三级预计算 `G → A → E` 零跳过、0 堆分配，按搜索方案载入 `advice_head_{apex,darc}.toml`）。
   - `heads/distilled_head.rs`：纯栈 1,985 参 v4 动作残差头（`State 24 + Cand 21 + group_bias[15][32] → ReLU(32) → clamp(±1500)`，无环叶模块，预计算状态隐藏层 + 非训练 9 维稀疏快路径、0 堆分配，按搜索方案载入 `distilled_{apex,darc}.toml`）。
   - `trainer.rs`：手写训练员（守门链、打分表、教诲分配/融合基线与 rollout 基策）。
-  - `search.rs` + `search/`：搜索面按职责分文件——`search.rs`（公共类型、常量与 `MatsuriSearchTrainer` 结构）、`trainer.rs`（搜索执行与 `Trainer` 契约）、`game.rs`（`FlatSearchGame` 契约适配）、`darc.rs`（D-ARC 排序中间结构）、`luck.rs`（在线运气注入与零漂移状态）、`tests.rs` / `tests_extra.rs`（单测）。Race 的首轮采样与续跑均在引擎；剧本在首轮归约后提供固定风险上下文，并负责候选（含全 120 教诲两阶段调引擎粗筛）、结果解释与运气结算。
+  - `search/`：搜索面按职责分文件——`mod.rs`（公共类型、常量与 `MatsuriSearchTrainer` 结构）、`trainer.rs`（搜索执行与 `Trainer` 契约）、`game.rs`（`FlatSearchGame` 契约适配）、`apex.rs`（APEX 指数效用、确定性等价与逆映射）、`advice.rs`（教诲 120 候选粗筛与融合搜索）、`darc.rs`（D-ARC 排序中间结构）、`sau.rs`（SAU 效用，默认关闭）、`luck.rs`（在线运气注入与零漂移状态）、`tests.rs` / `tests_extra.rs`（单测）。Race 的首轮采样与续跑均在引擎；剧本在首轮归约后提供固定风险上下文，并负责候选（含全 120 教诲两阶段调引擎粗筛）、结果解释与运气结算。
 
 ### `crates/matsuri-sim`（离线模拟 lib）
 
@@ -77,7 +79,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 | 合宿、进度汇报会、URA 回合与回合末结算 | `matsuri-core/src/game/{stage.rs, festa.rs, settle.rs}` |
 | 担当分配、神驹 / 吾妻 / 理事长记者分布 | `matsuri-core/src/game/{person.rs, roster.rs, distribute.rs}` |
 | 引擎契约接缝（`Game` / `FlatSearchGame`） | `matsuri-core/src/game/traits.rs`（`Game`）、`matsuri-core/src/search/game.rs`（`FlatSearchGame`） |
-| 搜索逻辑、打分与叶节点估值 | `matsuri-core/src/trainer.rs`、`matsuri-core/src/search.rs`、`matsuri-core/src/search/trainer.rs`、`matsuri-core/src/value/model.rs` |
+| 搜索逻辑、打分与叶节点估值 | `matsuri-core/src/trainer.rs`、`matsuri-core/src/search/{mod.rs, trainer.rs, apex.rs, advice.rs}`、`matsuri-core/src/value/model.rs` |
 | 在线帧解析与局面还原偏差 | `matsuri-ai/src/{frame.rs, session.rs}`、`matsuri-core/src/game/restore.rs` |
 | 自选赛可选赛程 / 比赛等级表 / 适性过滤 | `matsuri-core/src/game/mod.rs`、`matsuri-core/src/deck_config.rs`、`matsuri-ai/src/{frame.rs, session.rs}`、引擎 `umaai-core/src/race_grades.rs` |
 | 手动核对面板或终端输出格式 | `matsuri-cli/src/{manual.rs, panel.rs, explain.rs}` |

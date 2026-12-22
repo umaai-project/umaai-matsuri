@@ -137,10 +137,10 @@
 
 | 机制点 | 数据字段 | 阶段 / 动作 | 结算函数 | 测试落点 |
 |---|---|---|---|---|
-| 比赛结算与铁心状态 | `data/events.json`、`check_points[].race_bonus` | `Race` | `action.rs::do_race`、`mod.rs::race_scale` / `race_pt_rate` / `special_race_stats_bonus` | `tests/mechanics.rs` |
+| 比赛结算与铁心状态 | `data/events.json`、`check_points[].race_bonus` | `Race` | `settle.rs::do_race`、`mod.rs::race_scale` / `race_pt_rate` / `special_race_stats_bonus` | `tests/mechanics.rs` |
 | 自选比赛义务区间 | `umaDB.json` `freeRaces` | `End` / `Race` | `settle.rs::settle_free_race_deadline`、`mod.rs::free_race_progress` | `game/mod.rs`（`free_race_*`）+ `tests/mechanics.rs` |
 | 比赛等级表与适性合并 | `umaDB.json` `properGround` / `properDistance`、`ai_config` `[presets.race_grades]` | 建局 / 还原 | 引擎 `race_grades::merge_by_aptitude`、`mod.rs::apply_uma_race_aptitudes` / `set_race_grades`、`session.rs::apply_race_aptitudes` | 引擎 `race_grades` 单测 + `game/mod.rs::apply_uma_aptitudes_filters_race_table` |
-| 休息 / 出行 / 治病 | `consts.rest_probs`、`outing` | `Rest` / `Outing` / `Clinic` | `action.rs::do_rest` / `do_normal_outing` / `do_friend_outing` / `do_clinic` | `tests/mechanics.rs` |
+| 休息 / 出行 / 治病 | `consts.rest_probs`、`outing` | `Rest` / `Outing` / `Clinic` | `settle.rs::do_rest` / `do_normal_outing` / `do_friend_outing` / `do_clinic` | `tests/mechanics.rs` |
 
 ## 5. 教诲窗口、汇报会与事件
 
@@ -212,7 +212,10 @@
 - 支持三种搜索分配方案（`[search].scheme`）：**`race`（默认，自适应 CRN 配对 Racing + 默认 `[search.apex] enabled = true` 指数效用排序 `T = 2500`；可按需关闭 APEX 并开启 `[search.darc] enabled = true` 切回 D-ARC 分布排序）**、`ucb`（引擎原生 UCB）与 `sh`（引擎级 CRN 配对 SH / `PairedQuantileSh`）；以手写 `MatsuriTrainer` 作 fallback 与 rollout 基策（rollout 内禁用搜索防递归）；`[search].search_n` 为单候选 rollout 上限（`0` 退回手写档），`train` / `advice` / `event` 独立开关。
 - **作用面**：`train` 全候选搜索；`advice` 先按 `801` 去重，`race` 默认启用 `[search].advice_full_race = true`（对 120 候选做 `n=16` 粗筛→Top-24 样本复用再入配对淘汰，关闭时与 `sh` 同走价值矩阵剪枝 Top-32；`ucb` 保留 32→8..10 两段兼容路径）；离线开启 `[search].dynamic_fusion = true`（默认关闭）时对 `T23(20) / T47(6)` 融合方案执行对称 rollout 搜索；`event` 应用当前选项并沿 `event_queue` / `event_cursor` 续跑至终局（后续事件由手写基策选择）。
 - **口径与预算**：`MatsuriGame::search_score(pt_favor_rate)` 为搜索目标：复用 `eval_skill_score_parts`，**仅对有效区间（`P ≤ C_max`）的技能分施加 `pt_favor_rate`**，溢出段（`P > C_max`）固定保持 `tail_slope` 不被放大，且 `search_score(1.0) == game.calc_score()`；搜索层 `pt_favor_rate` 与手写档 `[decks.*.trainer].pt_favor_rate` 解耦，默认取 `config.search.pt_favor_rate.unwrap_or(1.0)`（仅显式配置 `[search].pt_favor_rate` 时生效，SAU 下强制 `1.0`）；`SearchSummary.expected_score` 统一由各候选 `official_score` 按样本数加权直算，`MatsuriTerminal.pt` 记录纯真实技能点 `uma.skill_pt`。中选下标按 `weighted_mean(radical_factor)` 计算；`fork_for_rollout(seed)` 按 `(seed, turn)` 独立派生规则流，每次搜索恰好消耗决策流 1 次 `next_u64`；当前无截断 leaf hook，生产 `max_depth = 0`。
-- **SAU 终端效用**（`[search.sau]`，默认关闭）：`enabled = true` 要求 `scheme = "race"` 且 `[search.darc] enabled = false`，且 `pt_favor_rate <= 1.0`；构造搜索时仍强制 `pt_favor_rate = 1.0`、`radical_factor_max = 0.0`。所有搜索面（Train / Advice / Fusion / Event，含教诲 120 候选粗筛与阶段 2）的 rollout `score` 都覆写为 `U_τ(official_score)`，官方终局分只取 `MatsuriTerminal.official_score`。`SearchSummary.score_is_utility` 标记候选分与 `baseline` 为效用尺度；CLI 与记录层经 `display_score` / `display_score_baseline` 回落到 `official_score` / 加权官方均分，`expected_score` 与 `baseline_stdev` 在 SAU 下本身就是官方口径。
+- **APEX 指数效用排序**（`[search.apex]`，2026-12-22 起生产默认开启；决策见 [ADR-0013](adr/已采纳/0013-已采纳-RACE+APEX与v4v2双头ExIt+PKPO默认范式.md)）：要求 `scheme = "race"` 且关闭 D-ARC 与 SAU，自动载入 `data/{distilled,advice_head}_apex.toml`。终局效用与确定性等价为：
+  $$U(S) = \exp\!\bigl(\operatorname{clamp}((S - R_{\text{ref}}) / T,\; -50,\; 50)\bigr), \qquad \text{CE} = R_{\text{ref}} + T \cdot \ln(\mathbb{E}[U])$$
+  其中 $S$ 保留当前 `pt_favor_rate` 搜索分口径；默认 `temperature = 2500.0`，`ref_score` 省略时按 `85000 + (pt_favor_rate - 1) × 26000` 线性推导。当 `pt_favor_rate == 1.0` 且未触及 `±50·T` 钳制边界时，通过 `ApexConfig::invert_score` 对 `ordered_rollouts` 无损逆映射，恢复官方分口径的 CRN `paired_se` 与 `review` 展示值；不可逆效用模式一律置 `None`。
+- **SAU 终端效用**（`[search.sau]`，实验保留、默认关闭，详见 [race_sau.md](race_sau.md)）：`enabled = true` 要求 `scheme = "race"` 且关闭 APEX 与 D-ARC，且 `pt_favor_rate <= 1.0`；构造搜索时仍强制 `pt_favor_rate = 1.0`、`radical_factor_max = 0.0`。所有搜索面（Train / Advice / Fusion / Event，含教诲 120 候选粗筛与阶段 2）的 rollout `score` 都覆写为 `U_τ(official_score)`，官方终局分只取 `MatsuriTerminal.official_score`。`SearchSummary.score_is_utility` 标记候选分与 `baseline` 为效用尺度；CLI 与记录层经 `display_score` / `display_score_baseline` 回落到 `official_score` / 加权官方均分，`expected_score` 与 `baseline_stdev` 在 SAU 下本身就是官方口径。
 
 ### 6.3 呈现与零漂移运气 / P90 早期重开口径
 
