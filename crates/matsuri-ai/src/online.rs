@@ -528,6 +528,7 @@ mod tests {
             proper_ground: Vec::new(),
             proper_distance: Vec::new(),
             skill_hints: None,
+            last_action: None,
         }
     }
 

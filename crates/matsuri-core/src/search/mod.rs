@@ -186,12 +186,15 @@ impl SearchSummary {
         }
     }
 
-    /// 展示/记录用基线：SAU / APEX 下为按样本数加权的官方评分均值（无样本时回落 `expected_score`），
-    /// 其余沿用 `display_baseline` / `baseline`
+    /// 展示/记录用基线：优先使用事件 no-op 基准 `display_baseline`；缺失时效用模式回落按样本数加权的
+    /// 官方评分均值（无样本时回落 `expected_score`），其余模式回落 `baseline`
     #[must_use]
     pub fn display_score_baseline(&self) -> f64 {
+        if let Some(baseline) = self.display_baseline {
+            return baseline;
+        }
         if !self.score_is_utility {
-            return self.display_baseline.unwrap_or(self.baseline);
+            return self.baseline;
         }
         let total_n: u64 = self.candidates.iter().map(|c| u64::from(c.n)).sum();
         if total_n == 0 {

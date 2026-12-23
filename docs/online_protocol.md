@@ -29,6 +29,7 @@
 | **指令 ID 非顺序映射** | 训练指令为 `101 速 / 105 耐 / 102 力 / 103 根 / 106 智`；稽古 `5101–5105`、転成 `601–605` 均为顺序 |
 | **跨端表滞后降级** | 插件卡表滞后时 `persons[i].charaId == 0`；事件表未收录时仅发 `storyId` 而不发 `story` |
 | **`baseGame.skillHints`** | 键为 **`skill_id`**（非 `group_id`），值为实测灵感等级（`i32`）；与 `SendGameStatusPlugin::BuildSkillHints` 同口径（白技展开同 `group_id` 上位白技、金技仅留自身、过滤负/零费技）。反序列化时仅保留可解析为 `u32 > 0` 的正整数键；旧插件缺该字段或为空对象时优雅退化为 `None`（回落离线卡组先验），非空时经 `RestoreInput.skill_hints` 构造 `OnlineSkillSnapshot`（见 [hint_formula.md](hint_formula.md) §1.2） |
+| **`baseGame.lastAction`** | 最近一次已执行的玩家动作摘要（`turn` / `endpoint` / `commandType` / `commandId`）；仅当 `turn == frame.turn`、`endpoint == "exec_command"`、`commandType == 1` 且 `command_to_train(commandId)` 命中训练/稽古位 `0–4` 时还原为 `RestoreInput.last_train`（供 `ExtraStatus::LastTrain` 结算），旧插件缺字段、跨回合或非训练动作安全保持 `None` |
 | **真机静态常量** | `maxActLevel` 恒 10、`needGauge` 恒 5、`lockedTrainingId` 恒 `-1`；`assistSupportLeft`（状态 47）仅表示有无，剩余次数由事件/消耗口径推算 |
 
 ---

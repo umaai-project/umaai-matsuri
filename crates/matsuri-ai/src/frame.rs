@@ -60,6 +60,27 @@ struct BaseGameExtra {
     /// 已获得技能灵感表（`{skill_id: hint_level}`；旧插件不给）
     #[serde(default)]
     skill_hints: Option<BTreeMap<String, i32>>,
+    /// 最近一次已执行的玩家动作（用于还原 `last_train`；旧插件不给）
+    #[serde(default)]
+    last_action: Option<LastActionFrame>,
+}
+
+/// 帧内最近一次已执行的动作摘要（来自 `baseGame.lastAction`）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastActionFrame {
+    /// 动作发生回合（0 基）
+    #[serde(default)]
+    pub turn: Option<i32>,
+    /// 接口名（如 `exec_command` / `check_event` / `race_entry`）
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// 命令类型（`1` = 训练 / 演目排练，`3` = 休息 / 出行，`7` = 治病）
+    #[serde(default)]
+    pub command_type: Option<i32>,
+    /// 命令 id（如 `101/105/102/103/106` 或 `5101..=5105`）
+    #[serde(default)]
+    pub command_id: Option<i32>,
 }
 
 /// 一条训练预览真值
@@ -115,6 +136,8 @@ pub struct ParsedFrame {
     pub proper_distance: Vec<i32>,
     /// 已获得技能灵感表（`skill_id → hint_level`；帧未给或为空时为 `None`）
     pub skill_hints: Option<BTreeMap<u32, i32>>,
+    /// 帧内最近一次已执行的动作摘要（旧插件未给时为 `None`）
+    pub last_action: Option<LastActionFrame>,
 }
 
 impl ParsedFrame {
@@ -158,6 +181,7 @@ impl ParsedFrame {
             proper_ground: extra.proper_ground,
             proper_distance: extra.proper_distance,
             skill_hints,
+            last_action: extra.last_action,
         })
     }
 
@@ -342,5 +366,42 @@ mod tests {
         ))
         .expect("空 skillHints 对象应可解析");
         assert!(empty.skill_hints.is_none());
+    }
+
+    /// 层1：帧带 `lastAction` 时解析回合、接口与命令；旧帧缺失时退化为 `None`
+    #[test]
+    fn parse_last_action() {
+        let legacy = ParsedFrame::parse(FRAME).expect("旧帧应可解析");
+        assert!(legacy.last_action.is_none());
+
+        let with_train = ParsedFrame::parse(&FRAME.replace(
+            "\"totalHints\": 20",
+            "\"totalHints\": 20, \"lastAction\": {\"turn\": 40, \"endpoint\": \"exec_command\", \"commandType\": 1, \"commandId\": 106}",
+        ))
+        .expect("带训练 lastAction 的帧应可解析");
+        assert_eq!(
+            with_train.last_action,
+            Some(LastActionFrame {
+                turn: Some(40),
+                endpoint: Some("exec_command".to_string()),
+                command_type: Some(1),
+                command_id: Some(106),
+            })
+        );
+
+        let with_event = ParsedFrame::parse(&FRAME.replace(
+            "\"totalHints\": 20",
+            "\"totalHints\": 20, \"lastAction\": {\"turn\": 40, \"endpoint\": \"check_event\", \"eventId\": 3000}",
+        ))
+        .expect("非命令 lastAction（无 commandId）也应可解析");
+        assert_eq!(
+            with_event.last_action,
+            Some(LastActionFrame {
+                turn: Some(40),
+                endpoint: Some("check_event".to_string()),
+                command_type: None,
+                command_id: None,
+            })
+        );
     }
 }
