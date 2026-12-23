@@ -295,14 +295,23 @@ impl Game for MatsuriGame {
                 discount_total
             );
         }
-        // ⑤ 剧本特例：友人出行解锁 + 疲劳回复 flag
+        // ⑤ 剧本特例：友人出行解锁 + 疲劳回复 flag（仅选项 1 生效；选项 2 终结出行链）
         if event.id == super::event::FRIEND_OUT_EVENT_ID {
-            self.base.friend.out_state = umasim::game::FriendOutState::AfterUnlock;
-            self.fatigue_recovery = true;
-            diag!(
-                "【状态】T{} 友人出行解锁 → 出行可用 + 疲劳回复 flag",
-                self.turn()
-            );
+            if choice == 0 {
+                self.base.friend.out_state = umasim::game::FriendOutState::AfterUnlock;
+                self.fatigue_recovery = true;
+                diag!(
+                    "【状态】T{} 友人出行解锁 → 出行可用 + 疲劳回复 flag",
+                    self.turn()
+                );
+            } else {
+                self.base.friend.out_state = umasim::game::FriendOutState::Away;
+                diag!(
+                    "【状态】T{} 友人出行拒绝（选项{}）→ 离开",
+                    self.turn(),
+                    choice + 1
+                );
+            }
         }
         // ⑥ 事件额外效果（演目 gauge / 解 debuff）
         self.apply_event_extra(event.id, choice);

@@ -411,6 +411,13 @@ impl<'a> Model<'a> {
         if event_id == EXTRA_TRAIN_EVENT_ID && choice_index == 0 && self.is_fat() {
             total += self.weights.fat;
         }
+        // 友人出行解锁（`809052004`）：仅选项 1 解锁 5 段出门与疲劳回复；URA（T72+）前压倒性支配选项 2
+        if event_id == FRIEND_OUT_EVENT_ID
+            && choice_index == 0
+            && self.game.turn() <= ENDGAME_LAST_TURN
+        {
+            total += FRIEND_OUT_UNLOCK_VALUE;
+        }
         total
     }
 

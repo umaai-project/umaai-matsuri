@@ -783,7 +783,17 @@ impl OnlineSession {
     fn restore(&mut self, frame: &ParsedFrame) -> Result<(MatsuriGame, Vec<String>)> {
         ensure_local_cards(&frame.status.card_id)?;
         let params = self.params();
-        let FrameOutcome { game: base, notes } = frame.status.to_base_game(&params)?;
+        let FrameOutcome {
+            game: mut base,
+            notes,
+        } = frame.status.to_base_game(&params)?;
+        // 引擎 `apply_key_events` 会把含首次点击且未解锁的友人阶段覆写回 `BeforeUnlock`；
+        // 帧端显式回报 `friend_stage >= 3`（离开）时保留 `Away`，防止误回退。
+        if frame.status.friend_stage >= 3
+            && base.friend.out_state != umasim::game::FriendOutState::AfterUnlock
+        {
+            base.friend.out_state = umasim::game::FriendOutState::Away;
+        }
         // 入口阶段：本帧带决策面（人头已落位或预览非零）就按 `Train` 还原。
         // 真机 `isAfterTraining` 会「粘」在后续帧上（6311 T7 两帧都为 true，其中 `turn7_2`
         // 是完整训练屏），只看它会把可决策回合误判成 `AfterTrain` 而整天不给建议。
@@ -1633,5 +1643,46 @@ mod tests {
 
         // 缺失 → None
         assert_eq!(last_train_from_frame(&mk(56, None)), None);
+    }
+
+    /// 帧回报 `friend_stage >= 3`（离开）时，即使 `keyEvents` 含首次点击也不应被拉回 `BeforeUnlock`
+    #[test]
+    fn restore_preserves_friend_stage_away_over_key_events() -> Result<()> {
+        let mut session = session();
+        let sample = matsuri_core::testing::sample_game();
+        let mut status = umaai::BaseStatus {
+            scenario_id: 15,
+            uma_id: sample.uma().uma_id,
+            turn: 1,
+            vital: 100,
+            max_vital: 100,
+            motivation: 3,
+            five_status: [200; 5],
+            five_status_limit: [1200; 5],
+            card_id: vec![303174, 303114, 303004, 303224, 303204, 303234],
+            friend_stage: 3,
+            key_events: vec![FRIEND_FIRST_EVENT],
+            ..Default::default()
+        };
+        status.person_distribution = vec![vec![-1; 5]; 5];
+        let frame = ParsedFrame {
+            status,
+            festa: matsuri_core::game::festa::FestaState::default(),
+            training: std::collections::BTreeMap::new(),
+            digest: 1,
+            chara_effects: Vec::new(),
+            story_id: None,
+            proper_ground: Vec::new(),
+            proper_distance: Vec::new(),
+            skill_hints: None,
+            last_action: None,
+        };
+        let (game, _notes) = session.restore(&frame)?;
+        assert_eq!(
+            game.base.friend.out_state,
+            umasim::game::FriendOutState::Away,
+            "friend_stage >= 3 时应保留 Away，不应被 keyEvents 覆写回 BeforeUnlock"
+        );
+        Ok(())
     }
 }

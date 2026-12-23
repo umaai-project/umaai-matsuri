@@ -584,3 +584,53 @@ fn stage0_physical_and_advice_context_fixes() {
         "W4(T47 End) 大成功应纳入第 2 批 5 名神驹: gs={persons_gs}, ok={persons_ok}"
     );
 }
+
+/// 友人出行解锁事件（`809052004`）：满体绝好调下 URA 前手写与 rollout 基策必选选项 1；URA 期不再叠加
+#[test]
+fn friend_out_unlock_prefers_choice1_even_at_full_vital() {
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use umasim::game::Trainer;
+
+    let mut game = sample_game();
+    game.turn = 8;
+    game.plan = game.derive_plan();
+    game.uma_mut().vital = game.uma().max_vital;
+    game.uma_mut().motivation = 5;
+
+    let event = Data::get()
+        .expect("数据已初始化")
+        .events
+        .friend_events
+        .get("out")
+        .expect("友人出行解锁事件");
+    assert_eq!(event.id, FRIEND_OUT_EVENT_ID);
+    assert_eq!(event.choices.len(), 2);
+
+    let cfg = TrainerConfig::default();
+    let model = Model::new(&game, &cfg).expect("模型");
+    let c0 = model.event_choice_value(event.id, 0, &event.choices[0]);
+    let c1 = model.event_choice_value(event.id, 1, &event.choices[1]);
+    assert!(
+        c0 > c1 + 5_000.0,
+        "T8 满体绝好调下选项 1 应大幅领先选项 2: c0={c0}, c1={c1}"
+    );
+
+    let trainer = crate::MatsuriTrainer::new(crate::MatsuriConfig::default());
+    let mut rng = StdRng::seed_from_u64(1);
+    let chosen = trainer
+        .select_event_choice(&game, event, &event.choices, &mut rng)
+        .expect("事件决策");
+    assert_eq!(chosen, 0, "手写/rollout 基策在 T8 满体绝好调下应选选项 1");
+
+    // URA 期（T72+）已不能友人出行，不再叠加解锁加分
+    game.turn = 72;
+    game.plan = game.derive_plan();
+    let model_ura = Model::new(&game, &cfg).expect("URA 模型");
+    let ura_c0 = model_ura.event_choice_value(event.id, 0, &event.choices[0]);
+    let ura_c1 = model_ura.event_choice_value(event.id, 1, &event.choices[1]);
+    assert!(
+        ura_c1 > ura_c0,
+        "URA 期满体不再叠加解锁加分，应按直接数值比较: ura_c0={ura_c0}, ura_c1={ura_c1}"
+    );
+}

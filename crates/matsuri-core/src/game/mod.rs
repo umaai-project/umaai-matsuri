@@ -373,7 +373,14 @@ impl MatsuriGame {
     }
 
     /// 注入本回合事件队列并归零游标（在线帧 / 回放）
+    ///
+    /// 同步从 `base.unresolved_events` 剔除同 `id` 待结算事件：在线帧还原时事件先落入
+    /// `unresolved_events`，转交 `event_queue` 搜索后若残留原件，会在同回合 `AfterTrain` /
+    /// `End` 阶段被重复结算一次。
     pub fn set_pending_events(&mut self, events: Vec<EventData>) {
+        self.base
+            .unresolved_events
+            .retain(|queued| !events.iter().any(|ev| ev.id == queued.id));
         self.event_queue = events;
         self.event_cursor = 0;
     }
@@ -1759,5 +1766,28 @@ mod tests {
         assert_eq!(lowest_act(&[1; 5], &[0; 5]), 0);
         // 组合：Lv 与槽都不同，取元组最小者
         assert_eq!(lowest_act(&[3, 2, 2, 4, 2], &[0, 5, 1, 0, 1]), 2);
+    }
+
+    /// 注入待搜事件队列时同步剔除 `unresolved_events` 同 `id` 原件，避免同回合 `AfterTrain`/`End` 重复结算
+    #[test]
+    fn set_pending_events_dedups_unresolved_events() {
+        let mut game = crate::testing::sample_game();
+        let friend_out = EventData::from_action_value(
+            event::FRIEND_OUT_EVENT_ID,
+            "求むるは、新たな書",
+            &Default::default(),
+        );
+        let other = EventData::from_action_value(4011, "新年抽签", &Default::default());
+        game.base.unresolved_events = vec![friend_out.clone(), other];
+
+        game.set_pending_events(vec![friend_out]);
+
+        assert!(game.has_pending_event(), "事件队列应就绪");
+        assert_eq!(
+            game.base.unresolved_events.len(),
+            1,
+            "仅剔除转入 event_queue 的同 id 事件，保留其余待结算事件"
+        );
+        assert_eq!(game.base.unresolved_events[0].id, 4011);
     }
 }

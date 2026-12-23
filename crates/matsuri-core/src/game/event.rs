@@ -584,6 +584,44 @@ mod tests {
         assert_eq!(game.uma().vital, 55, "疲劳回复只回一次");
     }
 
+    /// 出行解锁事件选 2：`Away`（不再抽解锁、不可友人出行、不给疲劳回复、无正月/结局）
+    #[test]
+    fn friend_out_reject_marks_away_and_blocks_unlock() {
+        let mut game = sample_game();
+        game.base.turn = 8;
+        game.base.friend.out_state = FriendOutState::BeforeUnlock;
+        let event = Data::get().expect("数据已初始化").events.friend_events["out"].clone();
+        let mut rng = StdRng::seed_from_u64(2);
+        game.apply_event(&event, 1, &mut rng)
+            .expect("结算出行解锁事件选项 2");
+        assert_eq!(game.base.friend.out_state, FriendOutState::Away);
+        assert!(!game.fatigue_recovery, "选 2 不应获得疲劳回复 flag");
+        assert!(!game.base.can_friend_outing(), "选 2 后不能友人出行");
+
+        for seed in 0..50_u64 {
+            let mut roll_rng = StdRng::seed_from_u64(seed);
+            assert!(
+                game.begin_events(&mut roll_rng)
+                    .iter()
+                    .all(|ev| ev.id != FRIEND_OUT_EVENT_ID),
+                "选 2 离开后不应再抽出行解锁事件"
+            );
+        }
+
+        game.base.turn = 24;
+        let mut events = Vec::new();
+        game.append_begin_friend_event(&mut events);
+        assert!(events.is_empty(), "选 2 离开后 T24 不应触发友人正月事件");
+
+        game.base.turn = 77;
+        game.unresolved_events.clear();
+        game.queue_after_train_events();
+        assert!(
+            game.unresolved_events.iter().all(|ev| ev.id != 809052023),
+            "选 2 离开后 T77 不应触发友人结局事件"
+        );
+    }
+
     /// 事件 `add_flags` 由剧本侧补齐（引擎 `BaseGame::apply_base_event` 不结算）
     #[test]
     fn event_flags_are_applied() {
