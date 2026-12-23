@@ -193,7 +193,7 @@ impl MatsuriGame {
         if let Some(hints) = skill_hints
             && !hints.is_empty()
         {
-            game.online_skill_snapshot = Some(game.data.skill_pool().snapshot_from_hints(
+            game.online_skill_snapshot = Some(game.data.online_skill_snapshot(
                 game.turn(),
                 hints,
                 game.uma().total_hints,

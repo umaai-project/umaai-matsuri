@@ -68,11 +68,15 @@ pub(crate) fn cmd_game(env: &Env, args: &[String]) -> Result<()> {
             "race" => SearchSchemeKind::Race,
             other => bail!("--scheme 仅支持 ucb / sh / race（当前 {other}）"),
         };
+        if config.search.scheme != SearchSchemeKind::Race {
+            config.search.apex = config.search.apex.with_enabled(false);
+        }
     } else if args.iter().any(|arg| arg == "--scheme") {
         bail!("--scheme 缺少值（应为 ucb / sh / race）");
     }
     if args.iter().any(|arg| arg == "--darc") {
         config.search.darc = matsuri_core::DarcConfig::default();
+        config.search.apex = config.search.apex.with_enabled(false);
     } else if args.iter().any(|arg| arg == "--no-darc") {
         config.search.darc = matsuri_core::DarcConfig::OFF;
     }

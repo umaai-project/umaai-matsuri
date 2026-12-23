@@ -335,8 +335,8 @@ pub(crate) fn cmd_gate(env: &Env, args: &[String]) -> Result<()> {
     let mut search_cfg = env.config.clone();
     search_cfg.search.scheme = SearchSchemeKind::Race;
     search_cfg.search.darc = matsuri_core::DarcConfig::OFF;
-    search_cfg.search.sau.enabled = false;
-    search_cfg.search.apex.enabled = true;
+    search_cfg.search.sau = search_cfg.search.sau.with_enabled(false);
+    search_cfg.search.apex = search_cfg.search.apex.with_enabled(true);
     search_cfg.search.search_n = search_n;
     let (root_game, actions) = capture_root(env, &search_cfg, seed0, 32)?;
     let eng_search = env.engine.search.clone().with_search_n(search_n);

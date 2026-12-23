@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use umaai_core::gamedata::{EventData, TriggerType};
 use umaai_core::{Array5, Data};
 
-use crate::skill_eval::{CARD_SKILL_POOL_FILE, CardSkillPool};
+use crate::config::SkillEvalConfig;
+use crate::skill_eval::{CARD_SKILL_POOL_FILE, CardSkillPool, DeckPoolPrior, OnlineSkillSnapshot};
 
 /// 剧本数据文件名（放在宿主注入的剧本数据根下）
 pub const MATSURI_DATA_FILE: &str = "scenario_matsuri.json";
@@ -624,6 +625,35 @@ impl MatsuriData {
     #[must_use]
     pub fn skill_pool(&self) -> &CardSkillPool {
         &self.skill_pool
+    }
+
+    /// 按育成马娘、卡组与评分口径构建离线技能池先验
+    #[must_use]
+    pub fn build_deck_skill_prior(
+        &self,
+        uma_id: u32,
+        card_ids: &[u32],
+        params: &SkillEvalConfig,
+    ) -> DeckPoolPrior {
+        self.skill_pool
+            .build_deck_prior(uma_id, card_ids, &self.card_skills, params)
+    }
+
+    /// 由在线帧 `skillHints` 构造实测技能池快照
+    #[must_use]
+    pub fn online_skill_snapshot(
+        &self,
+        turn: i32,
+        skill_hints: &BTreeMap<u32, i32>,
+        baseline_total_hints: i32,
+        fallback_base_cost: f64,
+    ) -> OnlineSkillSnapshot {
+        self.skill_pool.snapshot_from_hints(
+            turn,
+            skill_hints,
+            baseline_total_hints,
+            fallback_base_cost,
+        )
     }
 
     /// 解析并校验剧本资产。未注入支援卡技能数时使用全局灵感上限。

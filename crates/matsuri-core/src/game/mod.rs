@@ -551,10 +551,9 @@ impl MatsuriGame {
     /// 按当前卡组与评分配置重算离线技能池先验
     pub(crate) fn rebuild_skill_pool_prior(&mut self) {
         let card_ids: Vec<u32> = self.base.deck.iter().map(|card| card.card_id).collect();
-        self.skill_pool_prior = self.data.skill_pool().build_deck_prior(
+        self.skill_pool_prior = self.data.build_deck_skill_prior(
             self.base.uma.uma_id,
             &card_ids,
-            &self.data.card_skills,
             &self.config.score.skill_eval,
         );
     }

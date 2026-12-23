@@ -178,9 +178,9 @@ pub(crate) fn cmd_advice_diag(env: &Env, args: &[String]) -> Result<()> {
 
     let mut base_cfg = env.config.clone();
     if apex_flag {
-        base_cfg.search.darc.enabled = false;
-        base_cfg.search.sau.enabled = false;
-        base_cfg.search.apex.enabled = true;
+        base_cfg.search.darc = base_cfg.search.darc.with_override(Some(false));
+        base_cfg.search.sau = base_cfg.search.sau.with_enabled(false);
+        base_cfg.search.apex = base_cfg.search.apex.with_enabled(true);
     }
     if no_distilled {
         base_cfg.distilled = None;

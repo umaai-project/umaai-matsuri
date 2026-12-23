@@ -192,6 +192,13 @@ impl SauConfig {
         self.enabled
     }
 
+    /// 返回启用开关改为 `enabled` 的配置副本（保留其余超参）
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
     /// 校验字段有限性与取值范围；启用时额外要求目标分 τ > 0
     pub fn validate(&self) -> Result<(), String> {
         if !self.target_score.is_finite() || self.target_score < 0.0 {
@@ -256,6 +263,13 @@ impl ApexConfig {
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// 返回启用开关改为 `enabled` 的配置副本（保留其余超参）
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     /// 校验字段有限性与取值范围

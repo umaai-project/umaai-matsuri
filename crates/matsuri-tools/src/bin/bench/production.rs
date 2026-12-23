@@ -199,6 +199,9 @@ pub(crate) fn cmd_production_root(env: &Env, args: &[String]) -> Result<()> {
             "race" => SearchSchemeKind::Race,
             _ => bail!("--scheme 仅支持 ucb / sh / race（当前 {raw}）"),
         };
+        if config.search.scheme != SearchSchemeKind::Race {
+            config.search.apex = config.search.apex.with_enabled(false);
+        }
     } else if args.iter().any(|arg| arg == "--scheme") {
         bail!("--scheme 缺少值（应为 ucb / sh / race）");
     }
@@ -214,6 +217,9 @@ pub(crate) fn cmd_production_root(env: &Env, args: &[String]) -> Result<()> {
     };
     // 值语义覆盖：写入由 DarcConfig 自己完成，调用方拿不到字段本身
     config.search.darc = config.search.darc.with_override(darc_override);
+    if darc {
+        config.search.apex = config.search.apex.with_enabled(false);
+    }
     // 探针可选注入权威运气上下文：只改本次进程的决策侧观测，不写回配置
     let luck = parse_external_luck(args)?;
     anyhow::ensure!(

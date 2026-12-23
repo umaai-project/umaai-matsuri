@@ -354,9 +354,9 @@ pub(crate) fn cmd_luck(env: &Env, args: &[String]) -> Result<()> {
     let mut config = env.config.clone();
     config.search.search_n = search_n;
     if apex_flag || darc_flag {
-        config.search.darc.enabled = darc_flag;
-        config.search.sau.enabled = false;
-        config.search.apex.enabled = apex_flag;
+        config.search.darc = config.search.darc.with_override(Some(darc_flag));
+        config.search.sau = config.search.sau.with_enabled(false);
+        config.search.apex = config.search.apex.with_enabled(apex_flag);
         let data_root = env.root.join(DATA_ROOT);
         let dist_path = data_root.join(config.distilled_file_name());
         if dist_path.exists() {

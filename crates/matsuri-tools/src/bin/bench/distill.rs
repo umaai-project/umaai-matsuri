@@ -186,9 +186,9 @@ pub(crate) fn cmd_distill(env: &Env, args: &[String]) -> Result<()> {
     let mut config = env.config.clone();
     config.search.search_n = search_n;
     if apex_flag {
-        config.search.darc.enabled = false;
-        config.search.sau.enabled = false;
-        config.search.apex.enabled = true;
+        config.search.darc = config.search.darc.with_override(Some(false));
+        config.search.sau = config.search.sau.with_enabled(false);
+        config.search.apex = config.search.apex.with_enabled(true);
     }
     if no_distilled {
         config.distilled = None;
