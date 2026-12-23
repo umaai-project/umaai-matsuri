@@ -147,7 +147,7 @@ note = "第三年打安田纪念"
 
 [[special_races]]
 chara_id = 1071 # 阿尔丹
-races = [43]
+races = [43, 67]
 note = "事件不影响比赛回合"
 
 [[special_races]]
@@ -162,8 +162,13 @@ note = "回合 53 的比赛取消"
 
 [[special_races]]
 chara_id = 1081 # 希望城
-races = [69]
+races = [68]
 note = "第三年参加JBC"
+
+[[special_races]]
+chara_id = 1092 # 烈焰快驹
+races = [58]
+note = "第三年参加安田纪念"
 
 [[special_races]]
 chara_id = 1093 # 凯斯奇迹

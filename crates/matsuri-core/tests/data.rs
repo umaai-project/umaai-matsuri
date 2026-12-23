@@ -556,3 +556,27 @@ fn load_repo_config() -> Result<()> {
     assert_eq!(cfg.decks.default_params().fusion.year3.len(), 3);
     Ok(())
 }
+
+/// 赛程名单修正：阿尔丹 T67、希望之城 T68、烈焰快驹 T58 写入 umaDB（只改既有 races）
+#[test]
+fn umadb_target_race_corrections() -> Result<()> {
+    let raw = std::fs::read_to_string(data_dir().join("umaDB.json"))?;
+    let db: serde_json::Value = serde_json::from_str(&raw)?;
+    let races = |id: &str| -> Vec<i64> {
+        db.get(id)
+            .and_then(|row| row.get("races"))
+            .and_then(|value| value.as_array())
+            .expect("umaDB 条目应带 races 数组")
+            .iter()
+            .filter_map(|turn| turn.as_i64())
+            .collect()
+    };
+    for id in ["107101", "107102"] {
+        assert!(races(id).contains(&67), "{id} 阿尔丹目标赛应补入 T67");
+    }
+    let hope = races("108101");
+    assert!(hope.contains(&68), "108101 希望之城应登记 T68");
+    assert!(!hope.contains(&69), "108101 希望之城不应再登记 T69");
+    assert!(races("109201").contains(&58), "109201 烈焰快驹应补入 T58");
+    Ok(())
+}

@@ -20,7 +20,7 @@
 - [ ] **搜索失败与新鲜度门禁**：失败帧可重试；搜索结果绑定 generation/state_hash；rollout 失败结果标记 invalid/degraded，不直接正常排名。
 - [ ] **训练/协议验算守门**：训练帧 lower/upper 必须为 7 项；验算同时比较收益和 failure_rate；`campRemain` / `assistSupportLeft` 区分 None 与 0。
 - [ ] **`max_depth` 叶估与去假令牌**：需要截断叶估时在引擎侧接线；PendingDecision/step+choose 是否重构另行拍板。
-- [ ] **凯斯奇迹 T65 迁移**：引擎具备马娘特殊事件记录后，移除 `game/stage.rs` 临时表。
+- [ ] **强制休息临时表迁移**：引擎具备马娘特殊事件记录后，移除 `game/stage.rs` 临时表（现有凯斯奇迹 T41/T65、谋勇兼备 T56、黄金巨匠 T66）。
 - [ ] **自选比赛与引擎数据契约**：核对 `race_grades`、RaceMask、free-race 校验和通用事件状态位/RNG 轴。
 
 ## 3. 在线、插件与启动器

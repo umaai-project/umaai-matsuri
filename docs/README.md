@@ -8,6 +8,7 @@
 | 文档 | 职责 | 触发条件（何时读/改） |
 |---|---|---|
 | [`mechanism.md`](mechanism.md) | 当前生效的机制公式、流程、实现落点与测试对应（含 `[decks.*]` 与外部评分参考） | 核对或修改剧本机制与估值口径时 |
+| [`matsuri_memo_cn.md`](matsuri_memo_cn.md) | 剧本 15 原始中文机制笔记（自 `f8d44ba4` 取回，**历史核对底稿，非现行口径**；现行机制以 `mechanism.md` 为准） | 重新核对机制来源或对照早期记录时 |
 | [`race_sau.md`](race_sau.md) | RACE+SAU 搜索方案（**实验保留、默认关闭**；已被 [ADR-0013](adr/已采纳/0013-已采纳-RACE+APEX与v4v2双头ExIt+PKPO默认范式.md) 的 `Race + APEX` 取代，阶段对照报告归档于 `benchmark/_local/race_sau_*`） | 追溯 SAU 实验结论、终端效用定义或核对开关约束时 |
 | [`darc.md`](darc.md) | D-ARC 阶段 1 分布排序器数学定义、零滞后 `LuckTracker` 门控、可观测性与 1-ply 边界（**默认关闭的备选方案**，需关闭 APEX 后启用） | 调整 `[search.darc]` 参数、排查风险预算/门控或扩展后续阶段时 |
 | [调研报告原件](reports/umaai-matsuri_RACE+DARC_冲顶算法深度调研报告.docx) | 2026-12-15 RACE/D-ARC 冲顶算法深度调研报告（docx 原件；SAU 为后续补充，不在报告内） | 追溯报告原文、P0–P3 路线与数据时 |

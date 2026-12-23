@@ -123,10 +123,12 @@ pub struct CampState {
 
 /// 马娘特殊事件记录（**临时**）：目标赛回合被固定事件打断 → 实际执行休息
 ///
-/// 目前只登记凯斯奇迹 T65（0 基，`chara_id = uma_id / 100`）。该回合仍按**目标赛回合**
-/// 分类（`TurnPlan::race` 为真），但实际动作是**退赛休息**；不产生比赛事件 / 奖励。
-/// 等引擎「马娘特殊事件记录」数据结构落地后，这里改为读引擎数据（见 `docs/mechanism.md` §1）。
-const FORCED_REST_TURNS: &[(u32, i32)] = &[(1093, 65)];
+/// 登记凯斯奇迹 T41/T65、谋勇兼备 T56、黄金巨匠 T66（0 基，`chara_id = uma_id / 100`；
+/// 黄金巨匠 T66 为远征法国凯旋门、人不在国内，除休息外什么都不能选，强制休息级）。
+/// 该回合仍按**目标赛回合**分类（`TurnPlan::race` 为真），但实际动作是**退赛休息**；
+/// 不产生比赛事件 / 奖励。等引擎「马娘特殊事件记录」数据结构落地后，这里改为读引擎数据
+/// （见 `docs/mechanism.md` §1）。
+const FORCED_REST_TURNS: &[(u32, i32)] = &[(1093, 41), (1093, 65), (1075, 56), (1115, 66)];
 
 /// 本回合是否因马娘特殊事件改为强制休息（分类不变，只覆盖实际动作）
 ///
@@ -576,6 +578,18 @@ mod tests {
         assert!(turns[15].zone && turns[15].regular);
         assert!(turns[16].zone && turns[16].extended);
         assert!(!turns[17].zone);
+    }
+
+    #[test]
+    fn forced_rest_turns_registered() {
+        for (chara, turn) in [(1093, 41), (1093, 65), (1075, 56), (1115, 66)] {
+            assert!(
+                is_forced_rest_turn(chara, turn),
+                "chara {chara} T{turn} 应登记为强制休息"
+            );
+        }
+        assert!(!is_forced_rest_turn(1115, 28), "T28 不在强制休息表");
+        assert!(!is_forced_rest_turn(1115, 30), "T30 不在强制休息表");
     }
 
     #[test]

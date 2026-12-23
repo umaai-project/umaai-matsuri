@@ -1153,9 +1153,9 @@ fn restore_kensan_event_restores_last_train_and_yayoi_target() -> Result<()> {
     Ok(())
 }
 
-/// 友人出行解锁历史兜底：`keyEvents` 已含 `809052004` 且未解锁时，非当前待选事件纠正为 `Away`
+/// 友人出行解锁历史兜底：`keyEvents` 已含 `809052004` 且仍为 `BeforeUnlock` 时，非当前待选事件纠正为 `AfterUnlock`
 #[test]
-fn restore_friend_out_away_when_history_has_unlock_event() -> Result<()> {
+fn restore_friend_out_unlocked_when_history_has_unlock_event() -> Result<()> {
     use umasim::game::FriendOutState;
 
     let mut game = sample_game_with_uma(UMA_ID);
@@ -1166,14 +1166,14 @@ fn restore_friend_out_away_when_history_has_unlock_event() -> Result<()> {
     let persons = frame_persons(&game);
     let dist = protocol_distribution(&game);
 
-    // 1. 历史已发生 809052004 且状态被引擎拉回 BeforeUnlock（当前不是 809052004 选窗）→ 纠正为 Away
-    let mut base_away = game.base.clone();
-    base_away.distribution = dist.clone();
-    base_away.friend.out_state = FriendOutState::BeforeUnlock;
-    base_away.events.insert(809052004, 1);
-    let restored_away = MatsuriGame::restore(
+    // 1. 历史已发生 809052004 且状态被引擎拉回 BeforeUnlock（当前不是 809052004 选窗）→ 纠正为 AfterUnlock
+    let mut base_pulled_back = game.base.clone();
+    base_pulled_back.distribution = dist.clone();
+    base_pulled_back.friend.out_state = FriendOutState::BeforeUnlock;
+    base_pulled_back.events.insert(809052004, 1);
+    let restored_pulled_back = MatsuriGame::restore(
         RestoreInput {
-            base: base_away,
+            base: base_pulled_back,
             festa: &festa,
             stage: Stage::Train,
             frame_persons: &persons,
@@ -1187,7 +1187,10 @@ fn restore_friend_out_away_when_history_has_unlock_event() -> Result<()> {
         Arc::clone(&data),
         MatsuriConfig::default(),
     )?;
-    assert_eq!(restored_away.base.friend.out_state, FriendOutState::Away);
+    assert_eq!(
+        restored_pulled_back.base.friend.out_state,
+        FriendOutState::AfterUnlock
+    );
 
     // 2. 当前帧正在选 809052004（story_id == Some(809052004)）→ 保持 BeforeUnlock
     let mut base_pending = game.base.clone();
@@ -1217,7 +1220,7 @@ fn restore_friend_out_away_when_history_has_unlock_event() -> Result<()> {
 
     // 3. 已正常解锁（AfterUnlock）→ 保持 AfterUnlock
     let mut base_unlocked = game.base.clone();
-    base_unlocked.distribution = dist;
+    base_unlocked.distribution = dist.clone();
     base_unlocked.friend.out_state = FriendOutState::AfterUnlock;
     base_unlocked.events.insert(809052004, 1);
     let restored_unlocked = MatsuriGame::restore(
@@ -1233,12 +1236,35 @@ fn restore_friend_out_away_when_history_has_unlock_event() -> Result<()> {
             skill_hints: None,
             last_train: None,
         },
-        data,
+        Arc::clone(&data),
         MatsuriConfig::default(),
     )?;
     assert_eq!(
         restored_unlocked.base.friend.out_state,
         FriendOutState::AfterUnlock
     );
+
+    // 4. 帧显式回报 Away（friend_stage >= 3）→ 不被 809052004 历史改写
+    let mut base_away = game.base.clone();
+    base_away.distribution = dist;
+    base_away.friend.out_state = FriendOutState::Away;
+    base_away.events.insert(809052004, 1);
+    let restored_away = MatsuriGame::restore(
+        RestoreInput {
+            base: base_away,
+            festa: &festa,
+            stage: Stage::Train,
+            frame_persons: &persons,
+            prev_train_levels: None,
+            noncard_friendship: None,
+            chara_effects: &[],
+            story_id: None,
+            skill_hints: None,
+            last_train: None,
+        },
+        Arc::clone(&data),
+        MatsuriConfig::default(),
+    )?;
+    assert_eq!(restored_away.base.friend.out_state, FriendOutState::Away);
     Ok(())
 }

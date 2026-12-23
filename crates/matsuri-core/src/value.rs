@@ -24,7 +24,7 @@ use crate::advice_head::{
 };
 use crate::deck_config::{AdviceWeights, TrainerConfig, ValueWeights};
 use crate::game::advice::AdviceAssignment;
-use crate::game::event::{EXTRA_TRAIN_EVENT_ID, FRIEND_OUT_EVENT_ID, KENSAN_EVENT_ID};
+use crate::game::event::{EXTRA_TRAIN_EVENT_ID, KENSAN_EVENT_ID};
 use crate::game::{Action, MatsuriGame, PersonOrigin, Stage};
 
 /// 训练失败的机会成本（评分点；含失败后事件损失）
@@ -39,8 +39,6 @@ const KENSAN_TRIGGER_BONUS: f64 = 200.0;
 const LIT_HOARD_PENALTY: f64 = 60.0;
 /// 友人外出「尽早用完」策略的加分
 const FRIEND_OUTING_EARLY_BONUS: f64 = 120.0;
-/// 友人出行解锁事件（`809052004`）选项 1 的解锁价值（5 段出门 + 演目 Lv + 疲劳回复，URA 前支配选项 2）
-const FRIEND_OUT_UNLOCK_VALUE: f64 = 10_000.0;
 /// 治病的保底价值（生病 / 不擅长时）
 const CLINIC_VALUE: f64 = 400.0;
 /// 非变胖病位的惩罚

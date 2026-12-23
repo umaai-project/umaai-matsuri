@@ -301,12 +301,12 @@ fn camp_forced_rest_extends() -> Result<()> {
     Ok(())
 }
 
-/// 马娘特殊事件：凯斯奇迹 T65 仍是目标赛回合，但实际执行休息（临时记录）
+/// 马娘特殊事件：凯斯奇迹 T41/T65 仍是目标赛回合，但实际执行休息（master condition_type=12）
 #[test]
 fn keis_miracle_t65_forced_rest() -> Result<()> {
     let repo = Repo::load()?;
     let obs = sweep(repo.game(109301)?, |turn, game| {
-        let expected = turn == 65;
+        let expected = turn == 41 || turn == 65;
         assert_eq!(
             game.forced_rest, expected,
             "turn {turn} 凯斯奇迹强制休息标记"

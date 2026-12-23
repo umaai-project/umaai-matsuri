@@ -1,4 +1,4 @@
-﻿//! 估值模型的 inherent 方法与单测（拆分自 `value`）
+//! 估值模型的 inherent 方法与单测（拆分自 `value`）
 //!
 //! 类型、常量与上下文结构在父模块；本文件只放 [`Model`](super::Model) 的实现与测试。
 
@@ -411,13 +411,6 @@ impl<'a> Model<'a> {
         if event_id == EXTRA_TRAIN_EVENT_ID && choice_index == 0 && self.is_fat() {
             total += self.weights.fat;
         }
-        // 友人出行解锁（`809052004`）：仅选项 1 解锁 5 段出门与疲劳回复；URA（T72+）前压倒性支配选项 2
-        if event_id == FRIEND_OUT_EVENT_ID
-            && choice_index == 0
-            && self.game.turn() <= ENDGAME_LAST_TURN
-        {
-            total += FRIEND_OUT_UNLOCK_VALUE;
-        }
         total
     }
 
@@ -539,7 +532,7 @@ impl<'a> Model<'a> {
     }
 
     /// 惰性构造教诲分配专用统计（窗口级 horizon + 合宿/URA 排练占比 + 五维上限余量；仅在教诲窗口执行）
-    fn build_advice_ctx(&self) -> AdviceCtx {
+    pub(super) fn build_advice_ctx(&self) -> AdviceCtx {
         let turn = self.game.turn();
         let next_window = self
             .game
@@ -1504,7 +1497,12 @@ impl<'a> Model<'a> {
     }
 
     /// 单个教诲槽在指定演目上的估值（按演目担当人数、支援卡数、轴权重与上限余量物理折算）
-    fn slot_value(&self, effect: &AdviceSlotEffect, act: usize, actx: &AdviceCtx) -> f64 {
+    pub(super) fn slot_value(
+        &self,
+        effect: &AdviceSlotEffect,
+        act: usize,
+        actx: &AdviceCtx,
+    ) -> f64 {
         let train = self.act_train_est(act, actx);
         let keiko = self.act_keiko_est(act, actx);
         let friend = Self::friend_training_prob(act, actx);
@@ -1537,7 +1535,13 @@ impl<'a> Model<'a> {
         let mut keiko_value = 0.0;
         keiko_value += f64::from(effect.keiko_main_bonus) * 0.6 * keiko * staff * stat_w * headroom;
         keiko_value += f64::from(effect.keiko_training_effect) * 0.6 * keiko * staff * card_factor;
-        keiko_value += f64::from(effect.keiko_vital_cost_drop) * 0.4 * keiko * staff;
+        // 体力打折只对负消耗生效（结算 `if keiko && vital < 0`）：乘该演目稽古
+        // 体力消耗因子，智力稽古回体 +5 时直接归零，不再给零效果槽正分。
+        keiko_value += f64::from(effect.keiko_vital_cost_drop)
+            * 0.4
+            * keiko
+            * staff
+            * self.keiko_vital_cost_factor(act);
         keiko_value += f64::from(effect.keiko_friendship) * 0.6 * keiko * cards * friend;
         keiko_value += f64::from(effect.keiko_hint_level) * 4.0 * keiko * cards;
         value += keiko_value * self.advice.keiko;
@@ -1583,6 +1587,21 @@ impl<'a> Model<'a> {
             value += cover * staff * actx.horizon * 0.5;
         }
         value
+    }
+
+    /// 该演目稽古体力消耗因子 `max(0, -keiko_vital) / 25`
+    ///
+    /// 数据源 `data.training.keiko`（行序 = 训练位，末列体力；两档体力现同值，
+    /// 智力 +5、其余 -25）。时期切换点 turn 23 与稽古基础表同口径。
+    fn keiko_vital_cost_factor(&self, act: usize) -> f64 {
+        let train = self.game.data.acts.get(act).map_or(act, |row| row.train);
+        let rows = if self.game.turn() < 23 {
+            &self.game.data.training.keiko.junior
+        } else {
+            &self.game.data.training.keiko.classic
+        };
+        let vital = rows.get(train).map_or(0, |row| row[6]);
+        f64::from(-vital).max(0.0) / 25.0
     }
 
     /// 预计该演目训练位上的普通训练次数（含达标急迫加权）

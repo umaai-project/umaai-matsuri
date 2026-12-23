@@ -585,9 +585,9 @@ fn stage0_physical_and_advice_context_fixes() {
     );
 }
 
-/// 友人出行解锁事件（`809052004`）：满体绝好调下 URA 前手写与 rollout 基策必选选项 1；URA 期不再叠加
+/// 友人出行解锁事件（`809052004`）：两选项均解锁，不选项 1 叠加解锁估值；按数值满体选 2、低体选 1
 #[test]
-fn friend_out_unlock_prefers_choice1_even_at_full_vital() {
+fn friend_out_unlock_has_no_choice1_unlock_bonus() {
     use rand::SeedableRng;
     use rand::rngs::StdRng;
     use umasim::game::Trainer;
@@ -604,7 +604,7 @@ fn friend_out_unlock_prefers_choice1_even_at_full_vital() {
         .friend_events
         .get("out")
         .expect("友人出行解锁事件");
-    assert_eq!(event.id, FRIEND_OUT_EVENT_ID);
+    assert_eq!(event.id, crate::game::event::FRIEND_OUT_EVENT_ID);
     assert_eq!(event.choices.len(), 2);
 
     let cfg = TrainerConfig::default();
@@ -612,8 +612,12 @@ fn friend_out_unlock_prefers_choice1_even_at_full_vital() {
     let c0 = model.event_choice_value(event.id, 0, &event.choices[0]);
     let c1 = model.event_choice_value(event.id, 1, &event.choices[1]);
     assert!(
-        c0 > c1 + 5_000.0,
-        "T8 满体绝好调下选项 1 应大幅领先选项 2: c0={c0}, c1={c1}"
+        c1 > c0,
+        "T8 满体绝好调下按数值选项 2 应领先选项 1: c0={c0}, c1={c1}"
+    );
+    assert!(
+        (c0 - c1).abs() < 1_000.0,
+        "选项 1 不应叠加解锁估值，差值应仅为数值差: c0={c0}, c1={c1}"
     );
 
     let trainer = crate::MatsuriTrainer::new(crate::MatsuriConfig::default());
@@ -621,9 +625,28 @@ fn friend_out_unlock_prefers_choice1_even_at_full_vital() {
     let chosen = trainer
         .select_event_choice(&game, event, &event.choices, &mut rng)
         .expect("事件决策");
-    assert_eq!(chosen, 0, "手写/rollout 基策在 T8 满体绝好调下应选选项 1");
+    assert_eq!(chosen, 1, "手写基策在 T8 满体绝好调下应按数值选选项 2");
 
-    // URA 期（T72+）已不能友人出行，不再叠加解锁加分
+    // 体力不足：选项 1 的 +25 体力转成正收益，应选回体
+    game.uma_mut().vital = 50;
+    let model_low = Model::new(&game, &cfg).expect("低体模型");
+    let low_c0 = model_low.event_choice_value(event.id, 0, &event.choices[0]);
+    let low_c1 = model_low.event_choice_value(event.id, 1, &event.choices[1]);
+    assert!(
+        low_c0 > low_c1,
+        "体力 50 绝好调下选项 1 应领先选项 2: c0={low_c0}, c1={low_c1}"
+    );
+    let mut rng_low = StdRng::seed_from_u64(1);
+    assert_eq!(
+        trainer
+            .select_event_choice(&game, event, &event.choices, &mut rng_low)
+            .expect("低体事件决策"),
+        0,
+        "体力 50 手写基策应选回体的选项 1"
+    );
+
+    // URA 期（T72+）仍按直接数值比较
+    game.uma_mut().vital = game.uma().max_vital;
     game.turn = 72;
     game.plan = game.derive_plan();
     let model_ura = Model::new(&game, &cfg).expect("URA 模型");
@@ -631,6 +654,58 @@ fn friend_out_unlock_prefers_choice1_even_at_full_vital() {
     let ura_c1 = model_ura.event_choice_value(event.id, 1, &event.choices[1]);
     assert!(
         ura_c1 > ura_c0,
-        "URA 期满体不再叠加解锁加分，应按直接数值比较: ura_c0={ura_c0}, ura_c1={ura_c1}"
+        "URA 期满体按直接数值比较: ura_c0={ura_c0}, ura_c1={ura_c1}"
+    );
+}
+
+/// 体力教诲物理因子：智力稽古回体，501 槽在智力位估值归零、方案分低于非智力位
+#[test]
+fn vital_advice_zero_on_wit_act() {
+    let mut game = sample_game();
+    game.acquire_advice();
+    let cfg = game.config.deck.trainer.clone();
+    let model = Model::new(&game, &cfg).expect("模型");
+    let actx = model.build_advice_ctx();
+    let effect = AdviceSlotEffect {
+        keiko_vital_cost_drop: 15,
+        ..AdviceSlotEffect::default()
+    };
+    assert_eq!(
+        model.slot_value(&effect, 4, &actx),
+        0.0,
+        "智力稽古体力 +5，体力打折在智力位应零效果"
+    );
+    assert!(
+        model.slot_value(&effect, 0, &actx) > 0.0,
+        "速演目稽古体力 -25，体力打折应有正价值"
+    );
+    // 方案层：slots = [101, 201, 301, 401, 501]，501 在智力位 vs 换到根性位
+    let wit = model.assignment_value(&AdviceAssignment([0, 1, 2, 3, 4]));
+    let guts = model.assignment_value(&AdviceAssignment([0, 1, 2, 4, 3]));
+    assert!(
+        wit < guts,
+        "501 智力位方案分应低于非智力位: wit={wit}, guts={guts}"
+    );
+}
+
+/// 槽位物理因子：keiko 体力打折在智力位归零，其余演目保持正价值
+#[test]
+fn slot_value_keiko_vital_cost_factor() {
+    let mut game = sample_game();
+    game.acquire_advice();
+    let model = Model::new(&game, &game.config.deck.trainer).expect("模型");
+    let actx = model.build_advice_ctx();
+    let effect = AdviceSlotEffect {
+        keiko_vital_cost_drop: 10,
+        ..AdviceSlotEffect::default()
+    };
+    assert_eq!(
+        model.slot_value(&effect, 4, &actx),
+        0.0,
+        "智力稽古回体 +5，体力打折项应归零"
+    );
+    assert!(
+        model.slot_value(&effect, 0, &actx) > 0.0,
+        "速力稽古体力 -25，体力打折项应为正"
     );
 }

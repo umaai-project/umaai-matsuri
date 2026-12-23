@@ -224,16 +224,16 @@ impl MatsuriGame {
         game.fatigue_recovery = festa.fatigue_recovery;
         game.base.last_train = last_train.filter(|&train| train < ACT_COUNT);
         // 友人出行解锁历史兜底：引擎 `apply_key_events` 在 `keyEvents` 含首次点击且未解锁时会写回
-        // `BeforeUnlock`；若历史已发生 `809052004` 且非当前待选事件、状态仍非 `AfterUnlock`，说明
-        // 此前已选选项 2 终结出行链，纠正为 `Away`，避免 rollout 再次抽取出行解锁事件。
+        // `BeforeUnlock`；若历史已发生 `809052004`（两个选项均解锁）且当前不是待选事件，仍为
+        // `BeforeUnlock` 时纠正为 `AfterUnlock`；帧显式给出的 `Away` 等状态不动。
         let friend_out_id = super::event::FRIEND_OUT_EVENT_ID;
-        if game.base.friend.out_state != umasim::game::FriendOutState::AfterUnlock
+        if game.base.friend.out_state == umasim::game::FriendOutState::BeforeUnlock
             && story_id != Some(friend_out_id as i32)
             && game.base.events.contains_key(&friend_out_id)
         {
-            game.base.friend.out_state = umasim::game::FriendOutState::Away;
+            game.base.friend.out_state = umasim::game::FriendOutState::AfterUnlock;
             diag!(
-                "【状态】T{turn} keyEvents 已含友人出行解锁事件 #{friend_out_id} 且未解锁 → 纠正为离开"
+                "【状态】T{turn} keyEvents 已含友人出行解锁事件 #{friend_out_id} 且仍为 BeforeUnlock → 纠正为 AfterUnlock"
             );
         }
 
