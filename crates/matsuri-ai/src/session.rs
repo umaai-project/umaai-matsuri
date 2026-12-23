@@ -52,6 +52,23 @@ fn display_summary(summary: Option<SearchSummary>, turn: i32, bonus: i32) -> Opt
     summary.map(|s| projected_summary(&s, turn, bonus))
 }
 
+/// 从帧内 `lastAction` 还原同回合最近一次训练位（0–4）
+///
+/// 仅当动作发生在本回合、接口为 `exec_command`、`commandType == 1`（训练 / 演目排练）
+/// 且 `commandId` 映射到有效训练位时返回 `Some(train)`；其余情况（旧插件缺字段、
+/// 跨回合残留、休息 / 出行 / 治病 / 比赛 / 事件）一律返回 `None`。
+fn last_train_from_frame(frame: &ParsedFrame) -> Option<usize> {
+    let last = frame.last_action.as_ref()?;
+    if last.turn != Some(frame.status.turn)
+        || last.endpoint.as_deref() != Some("exec_command")
+        || last.command_type != Some(1)
+    {
+        return None;
+    }
+    let command_id = last.command_id?;
+    online::command_to_train(command_id).map(|(train, _)| train)
+}
+
 /// 比赛表变化提示：启用组合 + 变化回合（最多列 10 个）
 fn race_table_note(
     previous: &[i32],
@@ -789,6 +806,7 @@ impl OnlineSession {
                 chara_effects: &frame.chara_effects,
                 story_id: frame.story_id,
                 skill_hints: frame.skill_hints.as_ref(),
+                last_train: last_train_from_frame(frame),
             },
             Arc::clone(&self.data),
             self.config.clone(),
@@ -1178,6 +1196,7 @@ mod tests {
                 proper_ground: Vec::new(),
                 proper_distance: Vec::new(),
                 skill_hints: None,
+                last_action: None,
             };
             f.status.turn = turn;
             f.status.train_level_count[0] = train0_cnt;
@@ -1301,6 +1320,7 @@ mod tests {
                 proper_ground: Vec::new(),
                 proper_distance: Vec::new(),
                 skill_hints: None,
+                last_action: None,
             };
             f.status.turn = turn;
             f.status.train_level_count[2] = train2_cnt;
@@ -1458,6 +1478,7 @@ mod tests {
                 proper_ground: Vec::new(),
                 proper_distance: Vec::new(),
                 skill_hints: None,
+                last_action: None,
             };
             f.status.turn = turn;
             f
@@ -1526,5 +1547,91 @@ mod tests {
             Some(1),
             "pending_decision 必须刷新到最新帧的推荐方案"
         );
+    }
+
+    /// `lastAction → last_train`：仅同回合 `exec_command` 训练/稽古生效；跨回合与非训练安全返回 `None`
+    #[test]
+    fn last_train_from_frame_respects_turn_and_command_type() {
+        use crate::frame::LastActionFrame;
+
+        let mk = |turn: i32, last_action: Option<LastActionFrame>| {
+            let mut f = ParsedFrame {
+                status: umaai::BaseStatus::default(),
+                festa: matsuri_core::game::festa::FestaState::default(),
+                training: std::collections::BTreeMap::new(),
+                digest: 0,
+                chara_effects: Vec::new(),
+                story_id: None,
+                proper_ground: Vec::new(),
+                proper_distance: Vec::new(),
+                skill_hints: None,
+                last_action,
+            };
+            f.status.turn = turn;
+            f
+        };
+
+        // 同回合普通智训练（106 → 4）
+        let f_wit = mk(
+            56,
+            Some(LastActionFrame {
+                turn: Some(56),
+                endpoint: Some("exec_command".to_string()),
+                command_type: Some(1),
+                command_id: Some(106),
+            }),
+        );
+        assert_eq!(last_train_from_frame(&f_wit), Some(4));
+
+        // 同回合力演目稽古（5103 → 2）
+        let f_keiko = mk(
+            26,
+            Some(LastActionFrame {
+                turn: Some(26),
+                endpoint: Some("exec_command".to_string()),
+                command_type: Some(1),
+                command_id: Some(5103),
+            }),
+        );
+        assert_eq!(last_train_from_frame(&f_keiko), Some(2));
+
+        // 跨回合残留 → 忽略
+        let f_stale = mk(
+            57,
+            Some(LastActionFrame {
+                turn: Some(56),
+                endpoint: Some("exec_command".to_string()),
+                command_type: Some(1),
+                command_id: Some(106),
+            }),
+        );
+        assert_eq!(last_train_from_frame(&f_stale), None);
+
+        // 同回合休息（commandType = 3, commandId = 0）→ 忽略
+        let f_rest = mk(
+            1,
+            Some(LastActionFrame {
+                turn: Some(1),
+                endpoint: Some("exec_command".to_string()),
+                command_type: Some(3),
+                command_id: Some(0),
+            }),
+        );
+        assert_eq!(last_train_from_frame(&f_rest), None);
+
+        // 同回合治病（commandType = 7, commandId = 701）→ 忽略
+        let f_clinic = mk(
+            5,
+            Some(LastActionFrame {
+                turn: Some(5),
+                endpoint: Some("exec_command".to_string()),
+                command_type: Some(7),
+                command_id: Some(701),
+            }),
+        );
+        assert_eq!(last_train_from_frame(&f_clinic), None);
+
+        // 缺失 → None
+        assert_eq!(last_train_from_frame(&mk(56, None)), None);
     }
 }

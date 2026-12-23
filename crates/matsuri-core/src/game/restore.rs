@@ -89,6 +89,8 @@ pub struct RestoreInput<'a> {
     pub story_id: Option<i32>,
     /// 帧 `baseGame.skillHints`（实测已解锁技能 `skill_id -> hint_level`；`None` 或空表回落离线卡组先验）
     pub skill_hints: Option<&'a BTreeMap<u32, i32>>,
+    /// 同回合最近一次训练位（0–4；由帧 `lastAction` 还原，供 `ExtraStatus::LastTrain` 结算）
+    pub last_train: Option<usize>,
 }
 
 /// 全量状态数组 → 生病位集：只取 `chara_effect_id`（文本库分类 **142**）的 1–6
@@ -169,6 +171,7 @@ impl MatsuriGame {
             chara_effects,
             story_id,
             skill_hints,
+            last_train,
         } = input;
         let turn = base.turn;
         // 事件帧：插件可能只发 id（效果表未收录时没有 `story`），先按 id 查本地表
@@ -219,6 +222,7 @@ impl MatsuriGame {
             .clamp(0, game.data.rules.assist_support.count.max(0));
         game.kensan_pending = festa.kensan_any();
         game.fatigue_recovery = festa.fatigue_recovery;
+        game.base.last_train = last_train.filter(|&train| train < ACT_COUNT);
 
         // 人头建完才能把分布从协议 id 翻成 `person_index`
         let raw_distribution = std::mem::take(&mut game.base.distribution);
@@ -229,7 +233,13 @@ impl MatsuriGame {
         // 两者都没有则由路由层跳过（事件帧的训练 / 分布 / 等级都是残值，不能拿来做训练建议）
         if let Some(id) = story_id.filter(|id| *id > 0) {
             match pending {
-                Some(event) => {
+                Some(mut event) => {
+                    // 研鑽「追加の稽古」上档的理事长羁绊 +5 归到理事长人头（与离线 `trigger_kensan_event` 同口径）
+                    if event.id == super::event::KENSAN_EVENT_ID {
+                        event.person_index = game
+                            .person_index_of_type(umasim::game::PersonType::Yayoi)
+                            .map(|index| index as i32);
+                    }
                     match game
                         .base
                         .unresolved_events

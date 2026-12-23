@@ -1565,7 +1565,8 @@ fn apex_preserves_pt_favor_and_emits_utility_summary_and_diag() {
     let expected_sd = pooled_official_stdev(&summary.candidates);
     assert!((summary.baseline_stdev - expected_sd).abs() < 1e-9);
 
-    // Event 面同样处于效用模式且不混用 no-op 展示基线
+    // Event 面：APEX 默认 pt_favor_rate == 1.0 可无损逆映射有序样本，应恢复官方分口径 no-op 展示基线；
+    // 不可逆的 pt_favor_rate != 1.0 档仍保持 display_baseline = None
     let mut event_game = crate::testing::sample_game();
     event_game.stage = Stage::Begin;
     event_game.plan = event_game.derive_plan();
@@ -1597,7 +1598,25 @@ fn apex_preserves_pt_favor_and_emits_utility_summary_and_diag() {
         .expect("apex event");
     let ev_summary = trainer.last_search().expect("apex event summary");
     assert!(ev_summary.score_is_utility);
-    assert!(ev_summary.display_baseline.is_none());
+    let ev_noop_base = ev_summary
+        .display_baseline
+        .expect("APEX 默认 pt_favor_rate == 1.0 事件搜索应恢复官方分口径 no-op 展示基线");
+    assert!(ev_noop_base.is_finite());
+    assert!(
+        (ev_summary.display_score_baseline() - ev_noop_base).abs() < 1e-9,
+        "有 display_baseline 时 display_score_baseline 应优先返回 no-op 基准"
+    );
+
+    let mut ev_rng_pt5 = StdRng::seed_from_u64(9914);
+    let _ = trainer_pt5
+        .select_event_choice(&event_game, &event, &event.choices, &mut ev_rng_pt5)
+        .expect("apex pt5 event");
+    let ev_summary_pt5 = trainer_pt5.last_search().expect("apex pt5 event summary");
+    assert!(ev_summary_pt5.score_is_utility);
+    assert!(
+        ev_summary_pt5.display_baseline.is_none(),
+        "APEX pt_favor_rate != 1.0 不可逆效用模式事件基线应置空"
+    );
 }
 
 /// `[search.advice_coarse]` 开启时遵守 `keep_topk`、保送 `hand_index`，

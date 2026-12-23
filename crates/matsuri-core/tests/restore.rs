@@ -130,6 +130,7 @@ fn restore_frame(
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -168,6 +169,7 @@ fn restore_round_trip_at_decision_point() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         config,
@@ -327,6 +329,7 @@ fn restore_keeps_build_roster_before_scenario_start() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -407,6 +410,7 @@ fn restore_carries_level_baseline_when_frame_zero() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -442,6 +446,7 @@ fn restore_after_training_stage() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -479,6 +484,7 @@ fn restore_rejects_deck_without_ssr_friend() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -518,6 +524,7 @@ fn restore_rejects_unknown_guest() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -558,6 +565,7 @@ fn restore_rejects_roster_order_mismatch() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -718,6 +726,7 @@ fn distribution_maps_protocol_ids() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -782,6 +791,7 @@ fn restore_maps_check_point_results() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -851,6 +861,7 @@ fn restore_chara_effects_table() -> Result<()> {
                 chara_effects: effects,
                 story_id: None,
                 skill_hints: None,
+                last_train: None,
             },
             Arc::clone(&data),
             MatsuriConfig::default(),
@@ -889,6 +900,7 @@ fn restore_injects_event_by_story_id() -> Result<()> {
             chara_effects: &[],
             story_id,
             skill_hints: None,
+            last_train: None,
         },
         Arc::clone(&data),
         MatsuriConfig::default(),
@@ -915,6 +927,7 @@ fn restore_injects_event_by_story_id() -> Result<()> {
             chara_effects: &[],
             story_id,
             skill_hints: None,
+            last_train: None,
         },
         Arc::clone(&data),
         MatsuriConfig::default(),
@@ -941,6 +954,7 @@ fn restore_injects_event_by_story_id() -> Result<()> {
             chara_effects: &[],
             story_id,
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -985,6 +999,7 @@ fn restore_prefers_local_event_over_frame_story() -> Result<()> {
             chara_effects: &[],
             story_id: Some(400015106),
             skill_hints: None,
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -1031,6 +1046,7 @@ fn restore_injects_online_skill_hints_snapshot() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: Some(&empty),
+            last_train: None,
         },
         Arc::clone(&data),
         MatsuriConfig::default(),
@@ -1055,6 +1071,7 @@ fn restore_injects_online_skill_hints_snapshot() -> Result<()> {
             chara_effects: &[],
             story_id: None,
             skill_hints: Some(&hints),
+            last_train: None,
         },
         data,
         MatsuriConfig::default(),
@@ -1068,5 +1085,70 @@ fn restore_injects_online_skill_hints_snapshot() -> Result<()> {
     assert_eq!(snap.baseline_total_hints, restored.uma().total_hints);
     assert!(snap.observed_base_cost_sum > 0.0);
     assert!(restored.calc_score()? > 0);
+    Ok(())
+}
+
+/// 在线追加稽古（`400015106`）：还原 `last_train` 与理事长羁绊归属，结算时直前属性 +20 与理事长 +5 生效
+#[test]
+fn restore_kensan_event_restores_last_train_and_yayoi_target() -> Result<()> {
+    let mut game = sample_game_with_uma(UMA_ID);
+    drive_to_train(&mut game, TARGET_TURN)?;
+    let data = Arc::clone(&game.data);
+    let festa = game.export_festa();
+    let persons = frame_persons(&game);
+    let mut base = game.base.clone();
+    base.distribution = protocol_distribution(&game);
+    base.unresolved_events.clear();
+    base.uma.five_status[4] = 1_200;
+
+    let mut restored = MatsuriGame::restore(
+        RestoreInput {
+            base,
+            festa: &festa,
+            stage: Stage::AfterTrain,
+            frame_persons: &persons,
+            prev_train_levels: None,
+            noncard_friendship: Some((52, 10)),
+            chara_effects: &[],
+            story_id: Some(400015106),
+            skill_hints: None,
+            last_train: Some(4),
+        },
+        data,
+        MatsuriConfig::default(),
+    )?;
+    assert_eq!(restored.base.last_train, Some(4), "同回合训练位应写回底座");
+    let yayoi_idx = restored
+        .persons
+        .iter()
+        .position(|p| p.origin == PersonOrigin::Yayoi)
+        .expect("理事长人头应在场");
+    let event = restored
+        .base
+        .unresolved_events
+        .iter()
+        .find(|ev| ev.id == 400015106)
+        .cloned()
+        .expect("追加稽古事件应被注入");
+    assert_eq!(
+        event.person_index,
+        Some(yayoi_idx as i32),
+        "追加稽古事件应归属理事长人头"
+    );
+
+    let wit_before = restored.uma().five_status[4];
+    let yayoi_before = restored.persons[yayoi_idx].friendship();
+    let mut rng = StdRng::seed_from_u64(42);
+    restored.apply_event(&event, 0, &mut rng)?;
+    assert_eq!(
+        restored.uma().five_status[4],
+        wit_before + 20,
+        "上档应生效 ExtraStatus::LastTrain(+20)"
+    );
+    assert_eq!(
+        restored.persons[yayoi_idx].friendship(),
+        yayoi_before + 5,
+        "上档应生效理事长羁绊 +5"
+    );
     Ok(())
 }

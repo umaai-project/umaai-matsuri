@@ -1716,13 +1716,28 @@ impl MatsuriSearchTrainer {
             );
         }
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
-        let display_baseline = if self.is_utility_mode() {
-            None
-        } else {
+        let display_baseline = if !self.is_utility_mode() {
             out.ordered_rollouts.as_ref().and_then(|ordered| {
                 let chosen_scores = ordered.per_candidate.get(picked)?;
                 self.compute_event_noop_baseline(game, ordered.root_seed, chosen_scores, mean)
             })
+        } else if self.can_invert_ordered_to_official() {
+            let chosen_official = out
+                .terminal_results
+                .get(picked)
+                .map_or(f64::NAN, |t| t.official_score.mean());
+            out.ordered_rollouts.as_ref().and_then(|ordered| {
+                let chosen_raw = ordered.per_candidate.get(picked)?;
+                let chosen_scores = self.map_ordered_row_for_display(chosen_raw);
+                self.compute_event_noop_baseline(
+                    game,
+                    ordered.root_seed,
+                    &chosen_scores,
+                    chosen_official,
+                )
+            })
+        } else {
+            None
         };
         self.finish_search(
             &out,
