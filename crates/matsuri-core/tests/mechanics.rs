@@ -301,26 +301,26 @@ fn camp_forced_rest_extends() -> Result<()> {
     Ok(())
 }
 
-/// 马娘特殊事件：凯斯奇迹 T41/T65 仍是目标赛回合，但实际执行休息（master condition_type=12）
+/// 马娘特殊事件：凯斯奇迹 T41 仍是目标赛回合，但实际执行休息（master condition_type=12）
 #[test]
-fn keis_miracle_t65_forced_rest() -> Result<()> {
+fn keis_miracle_t41_forced_rest() -> Result<()> {
     let repo = Repo::load()?;
     let obs = sweep(repo.game(109301)?, |turn, game| {
-        let expected = turn == 41 || turn == 65;
+        let expected = turn == 41;
         assert_eq!(
             game.forced_rest, expected,
             "turn {turn} 凯斯奇迹强制休息标记"
         );
-        if turn == 65 {
-            assert!(game.plan.race, "T65 仍按目标赛回合分类（赛程标记不变）");
+        if turn == 41 {
+            assert!(game.plan.race, "T41 仍按目标赛回合分类（赛程标记不变）");
             assert!(game.view().turn.forced_rest);
         }
         Ok(())
     })?;
-    let t65 = &obs[65];
-    assert!(t65.plan.race && t65.view.turn.forced_rest);
-    assert!(!t65.plan.camp_zone, "T65 在合宿窗口外（样例赛程）");
-    println!("凯斯奇迹 T65：目标赛回合分类保留 + 强制休息标记；T64 / T66 无标记");
+    let t41 = &obs[41];
+    assert!(t41.plan.race && t41.view.turn.forced_rest);
+    assert!(!obs[65].view.turn.forced_rest, "T65 不应再标记强制休息");
+    println!("凯斯奇迹 T41：目标赛回合分类保留 + 强制休息标记；T65 无强制休息标记");
     Ok(())
 }
 
@@ -1089,9 +1089,9 @@ fn action_set_by_turn_type() -> Result<()> {
     assert!(game.plan.race, "turn 11 是目标赛回合");
     assert_eq!(game.list_actions()?, vec![Action::Race]);
 
-    // 凯斯奇迹 T65：目标赛被强制休息占用 → 只有休息
+    // 凯斯奇迹 T41：目标赛被强制休息占用 → 只有休息
     let mut game = repo.game(109301)?;
-    drive_to_turn(&mut game, 65)?;
+    drive_to_turn(&mut game, 41)?;
     assert!(game.plan.race && game.forced_rest);
     assert_eq!(game.list_actions()?, vec![Action::Rest]);
 
@@ -1348,12 +1348,12 @@ fn self_race_reward_applied() -> Result<()> {
     Ok(())
 }
 
-/// 强制休息回合（凯斯奇迹 T65）：实际执行休息，不产生比赛事件 / 奖励
+/// 强制休息回合（凯斯奇迹 T41）：实际执行休息，不产生比赛事件 / 奖励
 #[test]
 fn forced_rest_turn_does_not_race() -> Result<()> {
     let repo = Repo::load()?;
     let mut game = repo.game(109301)?;
-    drive_to_turn(&mut game, 65)?;
+    drive_to_turn(&mut game, 41)?;
     assert!(game.plan.race && game.forced_rest);
     let career_id = Data::get()?.system_event("race_career")?.id;
     let before = Stats::of(&game);
@@ -1379,7 +1379,7 @@ fn forced_rest_turn_does_not_race() -> Result<()> {
         after.vital
     );
     println!(
-        "凯斯奇迹 T65 强制休息：无比赛事件、五维不变、体力 {} -> {}",
+        "凯斯奇迹 T41 强制休息：无比赛事件、五维不变、体力 {} -> {}",
         before.vital, after.vital
     );
     Ok(())
