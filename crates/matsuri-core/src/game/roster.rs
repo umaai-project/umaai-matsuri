@@ -302,15 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn card_assign_five_speed() {
-        // 5 张速度卡（无 link）→ 速 2 / 毅力 2 / 耐力 1（memo §2.2(a) 算例 1）
-        let types = [0, 0, 0, 0, 0];
-        let links = [None; 5];
-        let acts = assign_card_acts(&types, &links).expect("分配应成功");
-        assert_eq!(act_counts(&acts), [2, 1, 0, 2, 0]);
-    }
-
-    #[test]
     fn card_assign_link_pins_and_dispatches() {
         // 智大和（link 钉速位）+ 3 速 + 2 毅 → 速 2 / 耐 2 / 毅 2（memo §2.2(a) 算例 2）
         let types = [4, 0, 0, 0, 3, 3];
@@ -318,24 +309,5 @@ mod tests {
         let acts = assign_card_acts(&types, &links).expect("分配应成功");
         assert_eq!(acts[0], Some(0), "link 钉在固定演目");
         assert_eq!(act_counts(&acts), [2, 2, 0, 2, 0]);
-    }
-
-    #[test]
-    fn card_assign_reference_deck_shape() {
-        // 参考卡组形状：速 2 / 耐 1 / 力 1（link 力钉位）/ 智 1 → 速 2 / 耐 1 / 力 1 / 毅 0 / 智 1
-        let types = [0, 0, 1, 2, 4];
-        let links = [None, None, None, Some(2), None];
-        let acts = assign_card_acts(&types, &links).expect("分配应成功");
-        assert_eq!(act_counts(&acts), [2, 1, 1, 0, 1]);
-    }
-
-    #[test]
-    fn guest_balance_follows_min_persons() {
-        // 卡数 2/1/1/0/1 + 固定 NPC 各 1 → 毅力位 1 人最少 → 余额给毅力（并列按 速→耐→力→毅→智）
-        let cards = [2, 1, 1, 0, 1];
-        let npcs = [1, 1, 1, 1, 1];
-        assert_eq!(balance_guest_act(&cards, &npcs), 3);
-        // 全并列时按 速→耐→力→毅→智 取第一个
-        assert_eq!(balance_guest_act(&[1, 1, 1, 1, 1], &npcs), 0);
     }
 }

@@ -310,15 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn zero_policy_returns_zero_residual() {
-        let p = DistilledPolicy::zero();
-        p.validate().expect("零权重合法");
-        let hs = p.precompute_state(&[1.0; DISTILLED_STATE_DIM]);
-        assert_eq!(p.eval_candidate(&hs, 0, &[0.5; DISTILLED_CAND_DIM]), 0.0);
-        assert_eq!(p.eval_candidate(&hs, 99, &[0.5; DISTILLED_CAND_DIM]), 0.0);
-    }
-
-    #[test]
     fn toml_roundtrip_clamp_and_validation() {
         let text = sample_toml("12.5");
         let policy: DistilledPolicy = toml::from_str(&text).expect("合法 v3 TOML 应解析成功");

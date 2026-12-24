@@ -97,20 +97,6 @@ fn rollout_fork_skips_event_log_without_changing_game() -> Result<()> {
     Ok(())
 }
 
-/// 单候选不搜：教练分配窗口之外的强制赛也走手写
-#[test]
-fn single_candidate_skips_search() -> Result<()> {
-    let mut cfg = MatsuriConfig::default();
-    cfg.search.search_n = 1;
-    let trainer = MatsuriSearchTrainer::new(cfg, search_config(1))?;
-    let game = sample_game();
-    let actions = vec![matsuri_core::Action::Race];
-    let mut rng = StdRng::seed_from_u64(1);
-    let index = trainer.select_action(&game, &actions, &mut rng)?;
-    assert_eq!(index, 0);
-    Ok(())
-}
-
 struct SpeedOnly;
 
 impl Trainer<MatsuriGame> for SpeedOnly {

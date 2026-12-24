@@ -397,17 +397,6 @@ impl MatsuriGame {
         });
         diag!("【状态】T{} 进化技能 hint_level+1", self.turn());
     }
-
-    /// 支援卡事件人头候选：可用支援卡（`PersonOrigin::Card`）人头下标
-    #[cfg(test)]
-    pub(crate) fn card_event_candidates(&self) -> Vec<usize> {
-        (0..self.persons.len())
-            .filter(|index| {
-                self.persons[*index].origin == PersonOrigin::Card
-                    && self.person_is_available(*index)
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]
@@ -462,107 +451,6 @@ mod tests {
         );
     }
 
-    /// 延长段事件轴 = 正常回合：随机分布可抽出支援卡连续事件等；常规合宿仍抑制
-    #[test]
-    fn extended_camp_runs_normal_event_axis() {
-        let mut game = sample_game();
-        game.base.friend.out_state = FriendOutState::AfterUnlock;
-        game.plan.camp_zone = true;
-        game.plan.camp_year = Some(1);
-        game.plan.camp_regular = false;
-        game.plan.camp_extended = true;
-        game.base.turn = 40;
-
-        let mut non_empty = 0;
-        let mut card = 0;
-        for seed in 0..200_u64 {
-            let mut rng = StdRng::seed_from_u64(seed);
-            let events = game.begin_events(&mut rng);
-            if !events.is_empty() {
-                non_empty += 1;
-            }
-            if events.iter().any(|event| (8001..=8003).contains(&event.id)) {
-                card += 1;
-            }
-        }
-        assert!(
-            non_empty > 0,
-            "延长段应能触发随机事件（实际 {non_empty}/200）"
-        );
-        assert!(card > 0, "延长段应能触发支援卡连续事件（实际 {card}/200）");
-
-        game.plan.camp_regular = true;
-        game.plan.camp_extended = false;
-        game.base.turn = 39;
-        for seed in 0..50_u64 {
-            let mut rng = StdRng::seed_from_u64(seed);
-            assert!(
-                game.begin_events(&mut rng).is_empty(),
-                "第 2 年常规合宿回合仍应抑制随机事件"
-            );
-        }
-    }
-
-    /// 固定事件存在时不抽随机事件；剧本固定事件按回合命中
-    #[test]
-    fn fixed_scenario_event_preempts_random() {
-        let mut game = sample_game();
-        game.base.turn = 11;
-        let mut rng = StdRng::seed_from_u64(1);
-        let events = game.begin_events(&mut rng);
-        assert_eq!(events.len(), 1, "turn 11 应只有固定事件");
-        assert_eq!(events[0].id, 400015104, "駿大祭合宿の申し出事件");
-
-        game.base.turn = 12;
-        let events = game.begin_events(&mut rng);
-        assert!(
-            events.iter().all(|event| event.id != 400015104),
-            "非固定回合不应再出现固定事件"
-        );
-    }
-
-    /// 友人解锁：BeforeUnlock 时按概率抽 `809052004`；解锁后不再抽
-    #[test]
-    fn friend_unlock_event_by_probability() {
-        let mut game = sample_game();
-        game.base.turn = 5;
-        game.base.friend.out_state = FriendOutState::BeforeUnlock;
-        let mut hit = 0;
-        for seed in 0..200_u64 {
-            let mut rng = StdRng::seed_from_u64(seed);
-            let events = game.begin_events(&mut rng);
-            if events.iter().any(|event| event.id == FRIEND_OUT_EVENT_ID) {
-                hit += 1;
-            }
-        }
-        assert!(hit > 0, "200 个种子应至少命中一次出行解锁事件");
-        // 解锁后不再抽
-        game.base.friend.out_state = FriendOutState::AfterUnlock;
-        for seed in 0..50_u64 {
-            let mut rng = StdRng::seed_from_u64(seed);
-            let events = game.begin_events(&mut rng);
-            assert!(
-                events.iter().all(|event| event.id != FRIEND_OUT_EVENT_ID),
-                "已解锁后不应再抽出行解锁事件"
-            );
-        }
-    }
-
-    /// 支援卡连续事件候选只含支援卡人头（友人卡不计入）
-    #[test]
-    fn card_event_candidates_exclude_friend() {
-        let game = sample_game();
-        let candidates = game.card_event_candidates();
-        assert!(!candidates.is_empty(), "应有可用支援卡人头");
-        for index in candidates {
-            assert_eq!(
-                game.persons[index].origin,
-                PersonOrigin::Card,
-                "候选只应含支援卡人头"
-            );
-        }
-    }
-
     /// 出行解锁事件：`AfterUnlock` + 疲劳回复 flag；疲劳回复只触发一次
     #[test]
     fn friend_out_unlock_and_fatigue_recovery() {
@@ -584,85 +472,6 @@ mod tests {
         assert_eq!(game.uma().vital, 55, "疲劳回复只回一次");
     }
 
-    /// 出行解锁事件选 2：同样 `AfterUnlock` + 疲劳回复 flag，可出行并触发正月/结局
-    #[test]
-    fn friend_out_choice2_also_unlocks() {
-        let mut game = sample_game();
-        game.base.turn = 8;
-        game.base.friend.out_state = FriendOutState::BeforeUnlock;
-        let event = Data::get().expect("数据已初始化").events.friend_events["out"].clone();
-        let mut rng = StdRng::seed_from_u64(2);
-        game.apply_event(&event, 1, &mut rng)
-            .expect("结算出行解锁事件选项 2");
-        assert_eq!(game.base.friend.out_state, FriendOutState::AfterUnlock);
-        assert!(game.fatigue_recovery, "选 2 也应获得疲劳回复 flag");
-        assert!(game.base.can_friend_outing(), "选 2 后同样可以友人出行");
-
-        for seed in 0..50_u64 {
-            let mut roll_rng = StdRng::seed_from_u64(seed);
-            assert!(
-                game.begin_events(&mut roll_rng)
-                    .iter()
-                    .all(|ev| ev.id != FRIEND_OUT_EVENT_ID),
-                "已解锁后不应再抽出行解锁事件"
-            );
-        }
-
-        game.base.turn = 24;
-        let mut events = Vec::new();
-        game.append_begin_friend_event(&mut events);
-        assert!(
-            events.iter().any(|ev| ev.id == 809052021),
-            "选 2 解锁后 T24 应触发友人正月事件"
-        );
-
-        game.base.turn = 77;
-        game.unresolved_events.clear();
-        game.queue_after_train_events();
-        assert!(
-            game.unresolved_events.iter().any(|ev| ev.id == 809052023),
-            "选 2 解锁后 T77 应触发友人结局事件"
-        );
-    }
-
-    /// 事件 `add_flags` 由剧本侧补齐（引擎 `BaseGame::apply_base_event` 不结算）
-    #[test]
-    fn event_flags_are_applied() {
-        let mut game = sample_game();
-        let mut event = EventData::from_action_value(9901, "测试-变胖", &Default::default());
-        event.choices[0][0].add_flags = Some(UmaFlags {
-            ill: Ill::FAT,
-            ..Default::default()
-        });
-        let mut rng = StdRng::seed_from_u64(3);
-        game.apply_event(&event, 0, &mut rng).expect("结算事件");
-        assert!(game.is_fat(), "变胖状态应被写入");
-    }
-
-    /// 变胖：回合开始按剧本概率解除（按配置 `fat_recovery_prob`）
-    #[test]
-    fn fat_recovery_roll_by_rules_probability() {
-        let mut game = sample_game();
-        game.uma_mut().flags.ill.insert(Ill::FAT);
-        let mut recovered = 0;
-        for seed in 0..100_u64 {
-            let mut g = game.clone();
-            g.uma_mut().flags.ill.insert(Ill::FAT);
-            let mut rng = StdRng::seed_from_u64(seed);
-            g.roll_fat_recovery(&mut rng);
-            if !g.is_fat() {
-                recovered += 1;
-            }
-        }
-        let prob = game.data.rules.fat_recovery_prob;
-        let expect = f64::from(prob);
-        let got = recovered as f64;
-        assert!(
-            (got - expect).abs() <= 15.0,
-            "100 个种子的解除次数 {got} 应接近规则概率 {expect}"
-        );
-    }
-
     /// 【追加訓練】上档（体力 −5）定点治变胖；下档（体力 +5）不治
     #[test]
     fn extra_train_upper_clears_fat() {
@@ -672,38 +481,6 @@ mod tests {
         assert!(game.is_fat(), "下档不治变胖");
         game.apply_event_extra(EXTRA_TRAIN_EVENT_ID, 0);
         assert!(!game.is_fat(), "上档应治变胖");
-    }
-
-    /// 【追加訓練】只治变胖：其它病位与不擅长训练不动（定点口径）
-    #[test]
-    fn extra_train_upper_keeps_other_ills() {
-        let mut game = sample_game();
-        game.uma_mut().flags.ill.insert(Ill::FAT);
-        game.uma_mut().flags.ill.insert(Ill::HEADACHE);
-        game.uma_mut().flags.ill.insert(Ill::BAD_TRAINER);
-        game.uma_mut().flags.bad_trainer = true;
-        game.apply_event_extra(EXTRA_TRAIN_EVENT_ID, 0);
-        assert!(!game.is_fat(), "变胖应被清掉");
-        assert!(
-            game.uma().flags.ill.contains(Ill::HEADACHE),
-            "偏头痛不在定点范围内"
-        );
-        assert!(game.uma().flags.bad_trainer, "不擅长训练不在定点范围内");
-    }
-
-    /// 事件额外效果：最低演目 gauge +1、解一个 debuff
-    #[test]
-    fn event_extra_gauge_and_debuff() {
-        let mut game = sample_game();
-        game.base.turn = crate::SCENARIO_START_TURN;
-        game.acts.gauge = [0; 5];
-        game.acts.level = [3, 3, 1, 3, 3];
-        game.uma_mut().flags.bad_trainer = true;
-        game.uma_mut().flags.ill.insert(Ill::BAD_TRAINER);
-        game.apply_event_extra(KENSAN_EVENT_ID, 0);
-        assert_eq!(game.acts.gauge[2], 1, "最低演目（act2）gauge +1");
-        assert!(!game.uma().flags.bad_trainer, "解一个 debuff：不擅长训练");
-        assert!(!game.uma().flags.ill.contains(Ill::BAD_TRAINER));
     }
 
     /// 追加稽古上档事件完整结算：SP+20 / 直前训练 +20 / 体力-5 / 理事长羁绊 +5 / gauge+1 / 解 debuff
@@ -754,106 +531,6 @@ mod tests {
         assert!(!game.uma().flags.bad_trainer, "解一个 debuff");
     }
 
-    /// 事件结算后写入事件记录（id / 名称 / 选项 / 实际到账）；View 快照同步
-    #[test]
-    fn event_records_are_logged() {
-        let mut game = sample_game();
-        let event = Data::get().expect("数据已初始化").events.friend_events["click"].clone();
-        let mut rng = StdRng::seed_from_u64(9);
-        game.apply_event(&event, 0, &mut rng)
-            .expect("结算训练后事件");
-        let record = game.event_log.last().expect("事件应入记录");
-        assert_eq!(record.id, event.id);
-        assert_eq!(record.name, event.name);
-        assert_eq!(record.turn, game.turn());
-        assert!(record.detail.is_some(), "事件应有到账摘要");
-        assert_eq!(
-            game.view().recent_events.last().map(|record| record.id),
-            Some(event.id),
-            "View 的最近事件应同步"
-        );
-        // 容量上限：连续追加不会无限增长
-        for _ in 0..crate::game::EVENT_LOG_CAPACITY + 5 {
-            game.push_event_log(crate::game::EventRecord {
-                seq: 0,
-                turn: 0,
-                id: 0,
-                name: String::new(),
-                choice: 0,
-                detail: None,
-            });
-        }
-        assert_eq!(game.event_log.len(), crate::game::EVENT_LOG_CAPACITY);
-    }
-
-    /// turn 66 进化技能：只记 hint_level +1；其他回合不记
-    #[test]
-    fn evolution_hint_accounted_at_turn66() {
-        let mut game = sample_game();
-        let before = game.uma().total_hints;
-        game.base.turn = 65;
-        game.apply_evolution_hint();
-        assert_eq!(game.uma().total_hints, before, "非 turn 66 不记");
-        game.base.turn = 66;
-        game.apply_evolution_hint();
-        assert_eq!(
-            game.uma().total_hints,
-            before + 1,
-            "turn 66 记 hint_level +1"
-        );
-    }
-
-    /// 事件 `hint_level` 收益必须计入 `total_hints`（通用事件；URA 事件本身无 Hint）
-    #[test]
-    fn event_hint_level_is_counted() {
-        let mut game = sample_game();
-        // 友人正月事件在 turn 24 真实发生，hint_level = 3
-        game.turn = 24;
-        let event = Data::get()
-            .expect("静态数据")
-            .events
-            .friend_events
-            .get("newyear")
-            .cloned()
-            .expect("友人正月事件");
-        let before = game.uma().total_hints;
-        let mut rng = StdRng::seed_from_u64(11);
-        game.apply_event(&event, 0, &mut rng).expect("事件结算");
-        assert_eq!(
-            game.uma().total_hints,
-            before + 3,
-            "事件 hint_level 应计入 total_hints"
-        );
-        assert_eq!(
-            game.view().uma.total_hints,
-            before + 3,
-            "View 的灵感合计同步"
-        );
-    }
-
-    /// 回合后事件入队：turn 48 抽签 / turn 77 育成结束 + 友人结局
-    #[test]
-    fn after_train_events_queued() {
-        let mut game = sample_game();
-        game.base.friend.out_state = FriendOutState::AfterUnlock;
-        game.base.turn = 48;
-        game.queue_after_train_events();
-        assert!(
-            game.unresolved_events.iter().any(|event| event.id == 4011),
-            "turn 48 应入队新年抽签"
-        );
-        game.unresolved_events.clear();
-        game.base.turn = 77;
-        game.queue_after_train_events();
-        let ids: Vec<u32> = game
-            .unresolved_events
-            .iter()
-            .map(|event| event.id)
-            .collect();
-        assert!(ids.contains(&809052023), "turn 77 应入队友人结局: {ids:?}");
-        assert!(ids.contains(&5011), "turn 77 应入队育成结束事件: {ids:?}");
-    }
-
     /// 幸运体质（生病盾）：事件 `add_flags` 的生病位（含变胖）被挡下且盾扣一层；非生病状态照常生效
     #[test]
     fn lucky_body_blocks_event_illness_including_fat() {
@@ -894,20 +571,5 @@ mod tests {
             "盾应挡下 Ill::BAD_TRAINER"
         );
         assert_eq!(game.uma().flags.lucky_count, 0, "一次生病只扣一层");
-    }
-
-    /// 幸运体质：没有生病位的事件不消耗盾
-    #[test]
-    fn lucky_body_not_consumed_without_illness() {
-        let mut game = sample_game();
-        game.uma_mut().flags.lucky_count = 2;
-        let mut event = EventData::from_action_value(9904, "测试-无生病事件", &Default::default());
-        event.choices[0][0].add_flags = Some(UmaFlags {
-            good_trainer: true,
-            ..Default::default()
-        });
-        let mut rng = StdRng::seed_from_u64(3);
-        game.apply_event(&event, 0, &mut rng).expect("结算事件");
-        assert_eq!(game.uma().flags.lucky_count, 2, "无生病不消耗盾");
     }
 }

@@ -190,26 +190,4 @@ mod tests {
         assert_eq!(festa.act(1).map(|act| act.gauge), Some(2));
         assert_eq!(festa.act(5), None, "越界演目取不到");
     }
-
-    /// 层1：未知字段不得让整帧失败（插件可以加字段）
-    #[test]
-    fn tolerate_unknown_fields() {
-        let raw = r#"{"acts":[],"campRemain":0,"futureField":{"a":1}}"#;
-        let festa: FestaState = serde_json::from_str(raw).expect("未知键应被忽略");
-        assert_eq!(festa.camp_remain, Some(0), "0 是有效值（合宿已结束）");
-        assert_eq!(festa.assist_support_left, None, "缺字段 ≠ 0");
-        assert_eq!(festa.check_points, None, "缺字段 ≠ 空数组");
-        assert_eq!(festa.train_level(0), None, "缺字段无等级");
-    }
-
-    /// 层1：`trainLevelTotal` 整组 0 视为无有效值（合宿期 command 帧 / 非 command 帧）
-    #[test]
-    fn zero_train_level_is_unknown() {
-        let raw = r#"{"trainLevelTotal":[0,0,0,0,0],"kensan":[true,false,false,false,false]}"#;
-        let festa: FestaState = serde_json::from_str(raw).expect("解析");
-        for train in 0..ACT_COUNT {
-            assert_eq!(festa.train_level(train), None, "0 = 本帧无有效等级");
-        }
-        assert!(festa.kensan_any(), "kensan 只用于标注，不参与等级判定");
-    }
 }

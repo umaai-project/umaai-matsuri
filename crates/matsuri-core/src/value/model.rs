@@ -1282,34 +1282,6 @@ impl<'a> Model<'a> {
             + f64::from(level_delta) * self.ctx.level_values[act]
     }
 
-    #[cfg(test)]
-    pub(super) fn kensan_bonus(&self, action: &Action) -> f64 {
-        let Some(kensan_act) = self.ctx.kensan_act else {
-            return 0.0;
-        };
-        let train = match action {
-            Action::Train(train) => usize::from(*train),
-            Action::ActTrain(act) => self
-                .game
-                .data
-                .acts
-                .get(usize::from(*act))
-                .map_or(usize::from(*act), |row| row.train),
-            _ => return 0.0,
-        };
-        let hit = self.game.base.distribution.get(train).is_some_and(|slot| {
-            slot.iter().any(|index| {
-                *index >= 0
-                    && self
-                        .game
-                        .persons
-                        .get(*index as usize)
-                        .is_some_and(|person| person.act == Some(kensan_act))
-            })
-        });
-        if hit { KENSAN_TRIGGER_BONUS } else { 0.0 }
-    }
-
     /// 动作的演目资源价值（槽 / Lv / 达标急迫 / 亮起囤积惩罚；跳过 DiagGuard 原子操作与重复计算）
     pub(super) fn resource_value(&self, action: &Action) -> f64 {
         if matches!(

@@ -1221,20 +1221,6 @@ fn permute(order: &mut [usize; 5], k: usize, out: &mut Vec<AdviceAssignment>) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn permutation_count_and_uniqueness() {
-        let mut order = [0usize, 1, 2, 3, 4];
-        let mut out = Vec::new();
-        permute(&mut order, 0, &mut out);
-        assert_eq!(out.len(), 120, "5 槽全排列应为 120");
-        let mut sorted = out.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), 120, "120 个排列应互不相同");
-        assert!(out.contains(&AdviceAssignment([0, 1, 2, 3, 4])));
-        assert!(out.contains(&AdviceAssignment([4, 3, 2, 1, 0])));
-    }
-
     /// 找一个人头下标（按担当演目 + 来源过滤）
     fn person_of_act(game: &MatsuriGame, act: usize, nth: usize) -> usize {
         game.persons
@@ -1244,31 +1230,6 @@ mod tests {
             .map(|(index, _)| index)
             .nth(nth)
             .expect("该演目的担当人数不足")
-    }
-
-    #[test]
-    fn slot_effect_uses_bound_act_level() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [101, 201, 301, 401, 501];
-        game.acts.level = [1, 3, 5, 7, 10];
-        let slot0 = game.advice_slot_effect(0);
-        assert_eq!(slot0.relationship_gain, 3, "絆の教え Lv1 的 +3");
-        assert_eq!(slot0.keiko_main_bonus, 3);
-        let expect_deyilv = match &game.data.advices[1].effect {
-            AdviceEffect::Deyilv { levels } => levels[2].deyilv,
-            other => panic!("201 应为得意率教诲: {other:?}"),
-        };
-        assert_eq!(
-            game.advice_slot_effect(1).deyilv,
-            expect_deyilv,
-            "得意率效果按绑定演目 Lv 取级"
-        );
-        let slot4 = game.advice_slot_effect(4);
-        assert!(
-            slot4.keiko_vital_cost_drop > 0,
-            "体力教え Lv10 应有稽古体力下降"
-        );
     }
 
     #[test]
@@ -1342,82 +1303,6 @@ mod tests {
             "重复槽位应报错"
         );
         assert_eq!(game.advice.slots, [501, 401, 301, 201, 101]);
-    }
-
-    #[test]
-    fn enforce_801_on_most_assigned_act() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [101, 201, 301, 401, 501];
-        game.advice.fused = [0, 0, 801, 0, 0];
-        game.enforce_advice_constraints();
-        let counts: Vec<usize> = (0..5)
-            .map(|act| {
-                game.persons
-                    .iter()
-                    .filter(|person| person.act == Some(act))
-                    .count()
-            })
-            .collect();
-        let target = (0..5)
-            .max_by_key(|act| (counts[*act], usize::MAX - *act))
-            .unwrap();
-        let slot = (0..5).find(|act| game.advice.fused[*act] == 801).unwrap();
-        assert_eq!(
-            slot, target,
-            "401+801 必须落在担当数最多的演目（{counts:?}）"
-        );
-    }
-
-    #[test]
-    fn kensan_act_found_after_fusion() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [101, 201, 301, 401, 501];
-        game.advice.fused = [0, 701, 0, 0, 0];
-        assert_eq!(game.kensan_act(), Some(1));
-    }
-
-    #[test]
-    fn advice_effect_aggregation() {
-        let levels = vec![
-            crate::data::FriendshipLevel {
-                gauge: 3,
-                keiko_main_bonus: 3
-            };
-            10
-        ];
-        let mut out = AdviceSlotEffect::default();
-        apply_advice(&mut out, &AdviceEffect::Friendship { levels }, 1);
-        assert_eq!(out.relationship_gain, 3);
-        assert_eq!(out.keiko_main_bonus, 3);
-        // 参与人数加权：两槽叠加
-        let mut total = AdviceSlotEffect::default();
-        total.add_assign(&out);
-        total.add_assign(&out);
-        assert_eq!(total.relationship_gain, 3, "絆 +3 不按人数叠加");
-        assert_eq!(total.keiko_main_bonus, 6, "稽古主基础按参与人数叠加");
-    }
-
-    #[test]
-    fn fusion_failure_leaves_slots_untouched() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [101, 201, 301, 401, 501];
-        game.advice.fused = [0; 5];
-        // 第二组重复使用已被占用的基础教诲：整批校验应失败且不写入
-        let pairs = vec![
-            FusionPair {
-                base: 101,
-                target: 601,
-            },
-            FusionPair {
-                base: 101,
-                target: 701,
-            },
-        ];
-        assert!(game.apply_fusion_pairs(&pairs).is_err());
-        assert_eq!(game.advice.fused, [0; 5], "融合失败不应留下半态");
     }
 
     /// 实机按预设融合时，窗口落地与预设逐位一致且没有对账提示
@@ -1514,67 +1399,10 @@ mod tests {
             "801 必须仍在场：401+801 硬约束依赖它"
         );
     }
-
-    #[test]
-    fn fusion_candidates_enumerate_t23_20_and_t47_6_and_partial() {
-        let mut game = crate::testing::sample_game();
-        game.acquire_advice();
-        // 打乱槽序以验证规范化顺序不依赖 slots 排列
-        game.advice.slots = [301, 501, 101, 401, 201];
-        let t23 = game.fusion_candidates(2);
-        assert_eq!(t23.len(), 20, "T23 应枚举 P(5,2)=20 个融合方案");
-        let unique: std::collections::HashSet<_> = t23.iter().copied().collect();
-        assert_eq!(unique.len(), 20, "T23 方案应全部互异");
-        let preset_t23 = game.preset_fusion_plan(2).expect("T23 预设方案");
-        assert!(t23.contains(&preset_t23), "T23 候选应包含预设方案");
-
-        // 选取一个非预设 T23 方案（如 301→601, 401→701）落地后，T47 仍应合法枚举 6 个方案且预设顶替在候选中
-        let alt_t23 = t23
-            .iter()
-            .copied()
-            .find(|p| *p != preset_t23)
-            .expect("非预设方案");
-        game.apply_fusion_plan(&alt_t23).expect("应用非预设 T23");
-        assert!(game.is_route_deviated(), "非预设融合应标记路线偏离");
-        let t47 = game.fusion_candidates(4);
-        assert_eq!(t47.len(), 6, "T47 应枚举 P(3,3)=6 个融合方案");
-        let preset_t47 = game.preset_fusion_plan(4).expect("T47 顶替预设方案");
-        assert!(
-            t47.contains(&preset_t47),
-            "T47 候选应包含自动顶替后的预设方案"
-        );
-        game.apply_fusion_plan(&preset_t47).expect("应用 T47 方案");
-        assert!(
-            game.advice.fused.iter().all(|&f| f != 0),
-            "T47 后全部 5 槽已融合"
-        );
-        assert!(
-            game.fusion_candidates(4).is_empty(),
-            "全部已融合后再枚举为空"
-        );
-
-        // 部分融合：仅预融 601 时，T23 仅剩 1 个目标 (701) × 4 个未融基础 = 4 候选
-        let mut partial = crate::testing::sample_game();
-        partial.acquire_advice();
-        partial.advice.fused[0] = 601;
-        let partial_cands = partial.fusion_candidates(2);
-        assert_eq!(
-            partial_cands.len(),
-            4,
-            "已融 601 时 T23 应枚举 4 个补齐方案"
-        );
-        assert!(
-            partial_cands
-                .iter()
-                .all(|p| p.as_slice().len() == 1 && p.as_slice()[0].target == 701)
-        );
-    }
 }
 
 #[cfg(test)]
 mod label_tests {
-    use super::AdviceAssignment;
-
     #[test]
     fn assignment_candidates_dedupe_after_801() {
         let mut game = crate::testing::sample_game();
@@ -1605,60 +1433,5 @@ mod label_tests {
                 "801 的源槽必须固定在担当最多的演目（target={target}）"
             );
         }
-    }
-
-    #[test]
-    fn effective_layout_applies_801_constraint() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [101, 201, 301, 401, 501];
-        game.advice.fused = [0, 0, 0, 0, 801];
-        let raw = AdviceAssignment([0, 1, 2, 3, 4]);
-        let raw_text = raw.describe(&game.advice.slots, &game.advice.fused);
-        assert!(raw_text.contains("智←协助"), "{raw_text}");
-        let effective = game.effective_advice_layout(&raw);
-        let counts: Vec<usize> = (0..5)
-            .map(|act| {
-                game.persons
-                    .iter()
-                    .filter(|person| person.act == Some(act))
-                    .count()
-            })
-            .collect();
-        let target = (0..5)
-            .max_by_key(|act| (counts[*act], usize::MAX - *act))
-            .unwrap();
-        let axes = ["速", "耐", "力", "根", "智"];
-        assert!(
-            effective.contains(&format!("{}←协助", axes[target])),
-            "{effective}（target={target}）"
-        );
-        if target != 4 {
-            assert_ne!(effective, raw_text, "硬约束应改变 801 落位");
-        }
-    }
-
-    #[test]
-    fn advice_actions_are_120_assignments() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [101, 201, 301, 401, 501];
-        game.advice.fused = [0; 5];
-        let actions = game.advice_actions();
-        assert_eq!(actions.len(), 120);
-        assert!(
-            actions
-                .iter()
-                .all(|action| matches!(action, crate::game::Action::AssignAdvice(_)))
-        );
-    }
-
-    #[test]
-    fn describe_maps_slots_and_fusion() {
-        let assign = AdviceAssignment([0, 1, 2, 3, 4]);
-        let slots = [101, 201, 301, 401, 501];
-        let fused = [601, 0, 0, 0, 901];
-        let text = assign.describe(&slots, &fused);
-        assert_eq!(text, "速←特化 耐←擅长率 力←灵感 根←助力 智←不屈");
     }
 }

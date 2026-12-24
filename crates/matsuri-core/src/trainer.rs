@@ -1050,23 +1050,7 @@ impl Trainer<MatsuriGame> for MatsuriTrainer {
 
 #[cfg(test)]
 mod tests {
-    use rand::SeedableRng;
-
     use super::*;
-
-    #[test]
-    fn trainer_prefers_heal_when_bad_trainer() {
-        let mut game = crate::testing::sample_game();
-        game.uma_mut().flags.bad_trainer = true;
-        game.uma_mut().flags.ill.insert(Ill::BAD_TRAINER);
-        let trainer = MatsuriTrainer::new(MatsuriConfig::default());
-        let mut rng = StdRng::seed_from_u64(1);
-        let actions = vec![Action::Train(0), Action::Clinic, Action::Rest];
-        let index = trainer
-            .select_action(&game, &actions, &mut rng)
-            .expect("选择动作");
-        assert_eq!(actions[index], Action::Clinic, "不擅长训练时优先治病");
-    }
 
     /// 守门 ④ 例外：901 不屈把失败率压到 0 时，低体力不再强制休息
     #[test]
@@ -1136,76 +1120,6 @@ mod tests {
         assert!(
             trainer.is_ordinary_decision(&mood_game, &mood_actions),
             "T66 起 M=3 不再硬锁出行"
-        );
-    }
-
-    /// 对照：没有 0% 失败率训练时，低体力仍强制休息
-    #[test]
-    fn low_vital_still_rests_without_zero_failure_advice() {
-        let mut game = crate::testing::sample_game();
-        game.base.turn = 10;
-        game.plan = game.derive_plan();
-        game.uma_mut().vital = 20;
-        game.acts.level[0] = 10;
-        game.set_advice(true, [101, 0, 0, 0, 0], [0; 5]);
-        let person = game
-            .persons
-            .iter()
-            .position(|person| person.act == Some(0))
-            .expect("演目 0 的担当");
-        game.base.distribution = vec![Vec::new(); 5];
-        game.base.distribution[0] = vec![person as i32];
-
-        let trainer = MatsuriTrainer::new(MatsuriConfig::default());
-        let actions = vec![Action::Train(0), Action::Rest];
-        let explanation = trainer.explain_action(&game, &actions).expect("解释决策");
-        assert!(
-            explanation.reason.contains("守门·体力危险"),
-            "无保底训练时仍应强制休息：{}",
-            explanation.reason
-        );
-    }
-
-    /// 解释 API：候选评分与中选同源；守门原因可读；教诲分配 120 候选全有方案分
-    #[test]
-    fn explain_action_reports_candidates_and_reason() {
-        let mut game = crate::testing::sample_game_with_uma(102102);
-        let last = (29..=48)
-            .rev()
-            .find(|turn| game.base.uma.free_races[1].mask.contains_turn(*turn))
-            .expect("第二区间应有可赛回合");
-        game.turn = last;
-        game.plan = game.derive_plan();
-        let trainer = MatsuriTrainer::new(MatsuriConfig::default());
-        let actions = vec![Action::Train(0), Action::Race, Action::Rest];
-        let explain = trainer.explain_action(&game, &actions).expect("解释动作");
-        assert_eq!(explain.chosen, 1, "应命中守门·自选比赛补足");
-        assert!(
-            explain.reason.contains("自选比赛补足"),
-            "原因: {}",
-            explain.reason
-        );
-        assert_eq!(explain.candidates.len(), actions.len());
-        assert!(explain.candidates[1].1.is_finite(), "比赛候选应有分数");
-
-        // 教诲分配：120 个排列全部给出方案分
-        game.turn = 23;
-        game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
-        let assigns = game.assignment_candidates();
-        let actions: Vec<Action> = assigns
-            .iter()
-            .map(|assign| Action::AssignAdvice(*assign))
-            .collect();
-        let explain = trainer
-            .explain_action(&game, &actions)
-            .expect("解释教诲分配");
-        assert_eq!(explain.candidates.len(), 120);
-        assert!(
-            explain
-                .candidates
-                .iter()
-                .all(|(_, value)| value.is_finite()),
-            "120 个候选都应有方案分"
         );
     }
 

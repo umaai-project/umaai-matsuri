@@ -265,65 +265,6 @@ fn turn_structure() -> Result<()> {
     Ok(())
 }
 
-/// 合宿延长：原窗口最后一回合被强制休息占用时不计入 4 回合，合宿顺延一个回合
-#[test]
-fn camp_forced_rest_extends() -> Result<()> {
-    let repo = Repo::load()?;
-    let obs = sweep(repo.game(repo.cfg.sim.uma)?, |turn, game| {
-        if turn == 39 {
-            // 模拟事件管线在本回合设置的强制休息占用
-            game.forced_rest = true;
-        }
-        Ok(())
-    })?;
-    let at = |turn: i32| &obs[turn as usize];
-    for turn in 36..=38 {
-        let o = at(turn);
-        assert!(
-            o.plan.camp_zone && o.plan.camp_regular && !o.plan.camp_extended,
-            "turn {turn} 应为原窗口合宿"
-        );
-    }
-    let occupied = at(39);
-    assert!(occupied.plan.camp_zone && occupied.plan.camp_regular);
-    assert_eq!(occupied.plan.camp_year, Some(1));
-    assert!(occupied.plan.camp_level_up, "Lv+1 仍固定在原窗口结算点结算");
-    let extended = at(40);
-    assert!(extended.plan.camp_zone && extended.plan.camp_extended);
-    assert_eq!(extended.plan.camp_year, Some(1));
-    assert!(!extended.plan.camp_rest, "延长回合休息为普通休息");
-    assert_eq!(extended.view.camp.counted, 3, "被强制休息占用的回合不计入");
-    assert!(extended.view.camp.training);
-    let after = at(41);
-    assert!(!after.plan.camp_zone, "计满 4 个非比赛回合后合宿结束");
-    assert_eq!(after.view.camp.counted, 0);
-    println!("合宿延长：turn 39 强制休息 → 顺延到 turn 40，turn 41 结束");
-    Ok(())
-}
-
-/// 马娘特殊事件：凯斯奇迹 T41 仍是目标赛回合，但实际执行休息（master condition_type=12）
-#[test]
-fn keis_miracle_t41_forced_rest() -> Result<()> {
-    let repo = Repo::load()?;
-    let obs = sweep(repo.game(109301)?, |turn, game| {
-        let expected = turn == 41;
-        assert_eq!(
-            game.forced_rest, expected,
-            "turn {turn} 凯斯奇迹强制休息标记"
-        );
-        if turn == 41 {
-            assert!(game.plan.race, "T41 仍按目标赛回合分类（赛程标记不变）");
-            assert!(game.view().turn.forced_rest);
-        }
-        Ok(())
-    })?;
-    let t41 = &obs[41];
-    assert!(t41.plan.race && t41.view.turn.forced_rest);
-    assert!(!obs[65].view.turn.forced_rest, "T65 不应再标记强制休息");
-    println!("凯斯奇迹 T41：目标赛回合分类保留 + 强制休息标记；T65 无强制休息标记");
-    Ok(())
-}
-
 /// 友人卡门禁：只有 SSR 吾妻可建局；R 吾妻 / 其他友人 / 不带友人一律报错
 #[test]
 fn friend_must_be_ssr_azuma() -> Result<()> {

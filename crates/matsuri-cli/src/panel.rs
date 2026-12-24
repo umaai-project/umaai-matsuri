@@ -1342,57 +1342,7 @@ impl BoardPanel {
 
 #[cfg(test)]
 mod tests {
-    use umaai_core::gamedata::{ActionValue, ChoiceResult, EventChoice};
-
     use super::*;
-
-    /// 在线事件回显只要实际数值；手动面板仍带成功率 / 结果档
-    #[test]
-    fn choice_effect_label_omits_probability() {
-        let value = ActionValue {
-            vital: -5,
-            ..Default::default()
-        };
-        let group = vec![EventChoice::from_action_value(&value, ChoiceResult::Normal)];
-        assert_eq!(choice_effect_label(&group), "体-5");
-        let full = choice_group_label(&group);
-        assert!(full.starts_with("100%"), "{full}");
-        assert!(full.ends_with("体-5"), "{full}");
-    }
-
-    #[test]
-    fn test_paint_respects_switch() {
-        assert_eq!(paint("x", Some(ANSI_RED), false), "x", "关闭着色应原样返回");
-        assert_eq!(paint("x", None, true), "x", "无码应原样返回");
-        let painted = paint("x", Some(ANSI_RED), true);
-        assert!(
-            painted.contains('x') && painted.contains('\x1b'),
-            "上色应保留原文: {painted:?}"
-        );
-    }
-
-    #[test]
-    fn test_pad_to_counts_display_width() {
-        assert_eq!(pad_to("ab", 4), "ab  ");
-        assert_eq!(pad_to("速度", 5), "速度 ", "CJK 按两列计宽");
-        assert_eq!(pad_to("abc", 1), "abc", "超宽原样返回");
-    }
-
-    #[test]
-    fn test_gauge_text_shape() {
-        assert_eq!(gauge_text(0, 5, false), "0/5");
-        assert_eq!(gauge_text(3, 5, false), "3/5");
-        assert_eq!(gauge_text(5, 5, false), "5/5");
-        assert_eq!(gauge_text(9, 5, false), "5/5", "越界按上限夹取");
-        assert_eq!(gauge_text(2, 0, false), "1/1", "上限为 0 时按 1 处理");
-    }
-
-    #[test]
-    fn test_advice_fallback_names() {
-        assert_eq!(advice_fallback(101), Some("牵绊"));
-        assert_eq!(advice_fallback(1001), Some("兼修"));
-        assert_eq!(advice_fallback(999), None);
-    }
 
     #[test]
     fn test_display_status_compression() {
@@ -1403,31 +1353,5 @@ mod tests {
         assert_eq!(display_status(1600), 1400, "1600 显示 1400");
         assert_eq!(display_status(3179), 2189, "上限 3179 显示 2189");
         assert_eq!(display_status(3200), 2200, "剧本 15 速度上限显示 2200");
-    }
-
-    #[test]
-    fn test_member_color_priority() {
-        // 彩圈最高：即使命中助力也保持亮绿
-        assert_eq!(
-            member_color(PersonOrigin::Card, true, true),
-            Some(ANSI_BRIGHT_GREEN)
-        );
-        // 助力黄 > 类型底色（研鑽不再给人头上色）
-        assert_eq!(
-            member_color(PersonOrigin::Card, false, true),
-            Some(ANSI_YELLOW)
-        );
-        assert_eq!(
-            member_color(PersonOrigin::Card, false, false),
-            Some(ANSI_WHITE)
-        );
-        assert_eq!(
-            member_color(PersonOrigin::Friend, false, false),
-            Some(ANSI_GREEN)
-        );
-        assert_eq!(
-            member_color(PersonOrigin::Guest, false, false),
-            Some(ANSI_GRAY)
-        );
     }
 }

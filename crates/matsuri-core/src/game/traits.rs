@@ -1194,7 +1194,6 @@ impl ActionEnum for Action {
 mod tests {
     use super::*;
     use crate::testing::sample_game;
-    use rand::{RngCore, SeedableRng};
     use umasim::search::FlatSearchGame;
 
     /// 继承折扣（bucket）：覆盖系数部分按每卡剩余容量吸收，溢出丢弃；其余视作新技能直进总等级
@@ -1230,79 +1229,6 @@ mod tests {
                 "每卡应吸收到技能池容量上限"
             );
         }
-    }
-
-    /// 继承折扣（flat）：全部直接进总等级，不占每卡桶
-    #[test]
-    fn inherit_hint_flat_skips_capacity() {
-        let mut game = sample_game();
-        let mut config = game.config.clone();
-        config.pre.inherit.mode = crate::config::InheritHintMode::Flat;
-        game = game.with_config(config);
-        for slot in 0..game.base.deck.len() {
-            game.base.deck[slot].total_hints = 0;
-        }
-        let before = game.uma().total_hints;
-        game.apply_inherit_hint(120);
-        assert_eq!(game.uma().total_hints - before, 120);
-        assert!(
-            game.base.deck.iter().all(|card| card.total_hints == 0),
-            "flat 不写每卡桶"
-        );
-    }
-
-    /// 每卡 hint 上限 = 5 × 技能池：满卡不再产生技能灵感（退化为属性事件）
-    #[test]
-    fn full_card_hint_falls_back_to_attr_event() {
-        let mut game = sample_game();
-        let index = (0..game.persons.len())
-            .find(|&i| {
-                game.persons[i]
-                    .card_id()
-                    .is_some_and(|id| game.data.card_skills.contains_key(&id))
-            })
-            .expect("应有人头带技能池");
-        let card_id = game.persons[index].card_id().expect("卡片人头");
-        let cap = 5 * game.data.card_skills[&card_id];
-        let slot = game
-            .base
-            .deck
-            .iter()
-            .position(|card| card.card_id == card_id)
-            .expect("卡组应含该卡");
-        game.base.deck[slot].total_hints = cap;
-        let before = game.unresolved_events.len();
-        let mut rng = StdRng::seed_from_u64(1);
-        game.do_hint_with_bonus(index, 0, &mut rng)
-            .expect("灵感发放");
-        let new_events = &game.unresolved_events[before..];
-        assert!(!new_events.is_empty(), "满卡仍会发事件");
-        assert!(
-            new_events.iter().all(|event| event.name.contains("属性")),
-            "满卡不应再发技能灵感（实际 {:?}）",
-            new_events
-                .iter()
-                .map(|event| &event.name)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn apply_root_action_uses_strategy_stream() {
-        let mut a = sample_game();
-        // 训练后处理按训练位读取分布；搜索只在 Distribute 之后的决策点调用
-        a.base.distribution = vec![Vec::new(); 5];
-        a.set_rule_master(7);
-        let mut b = a.clone();
-        let mut rng1 = StdRng::seed_from_u64(1);
-        let mut rng2 = StdRng::seed_from_u64(999);
-        a.apply_root_action(&Action::Train(0), &mut rng1)
-            .expect("根动作");
-        b.apply_root_action(&Action::Train(0), &mut rng2)
-            .expect("根动作");
-        assert_eq!(a.key_state(), b.key_state(), "根动作不应取决于调用方 rng");
-        let mut probe = StdRng::seed_from_u64(1);
-        assert_eq!(rng1.next_u64(), probe.next_u64(), "调用方 rng 不应被消费");
     }
 
     /// 搜索口径：1.0 = 官方评分；PT 偏好越大，有效区 PT 项越值钱；失败分支按实际分

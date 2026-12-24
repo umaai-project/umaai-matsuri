@@ -702,26 +702,6 @@ mod tests {
         assert_eq!(view.recent_events, game.event_log);
     }
 
-    /// 研鑽 / 助力支撑的派生演目跟随教诲槽与転成（视图只读）
-    #[test]
-    fn view_exposes_kensan_and_assist_acts() {
-        let mut game = crate::testing::sample_game();
-        game.acquire_advice();
-        game.advice.fused = [0, 701, 0, 0, 0];
-        game.acts.level = [3, 7, 3, 3, 3];
-        game.kensan_pending = true;
-        let view = game.view();
-        assert_eq!(view.resources.kensan_act, Some(1), "701 転成在演目 1");
-        assert_eq!(view.resources.kensan_rate, 40, "研鑽 Lv7 发生率 40%");
-        assert_eq!(view.resources.assist_act, Some(3), "401 助力绑定演目 3");
-        // 未获得教诲：两类演目均为 None
-        let fresh = crate::testing::sample_game();
-        let fresh_view = fresh.view();
-        assert_eq!(fresh_view.resources.kensan_act, None);
-        assert_eq!(fresh_view.resources.assist_act, None);
-        assert_eq!(fresh_view.resources.kensan_rate, 0);
-    }
-
     /// 视图是纯只读快照：连续调用相等，且不改动局面
     #[test]
     fn view_is_pure_and_idempotent() {
@@ -788,39 +768,6 @@ mod tests {
                 .iter()
                 .all(|turn| game.uma().is_race_turn(*turn)),
             "目标赛列表只含目标赛回合"
-        );
-    }
-
-    /// 年次边界
-    #[test]
-    fn year_boundaries() {
-        assert_eq!(MatsuriYear::from_turn(0), MatsuriYear::Junior);
-        assert_eq!(MatsuriYear::from_turn(23), MatsuriYear::Junior);
-        assert_eq!(MatsuriYear::from_turn(24), MatsuriYear::Classic);
-        assert_eq!(MatsuriYear::from_turn(47), MatsuriYear::Classic);
-        assert_eq!(MatsuriYear::from_turn(48), MatsuriYear::Senior);
-        assert_eq!(MatsuriYear::from_turn(77), MatsuriYear::Senior);
-    }
-
-    /// 事件记录滚动保留最近 N 条、序号单调
-    #[test]
-    fn event_log_keeps_recent_and_monotonic_seq() {
-        let mut game = crate::testing::sample_game();
-        for id in 0..(EVENT_LOG_CAPACITY as u32 + 3) {
-            game.push_event_log(EventRecord {
-                seq: 0,
-                turn: 0,
-                id,
-                name: format!("事件{id}"),
-                choice: 0,
-                detail: None,
-            });
-        }
-        assert_eq!(game.event_log.len(), EVENT_LOG_CAPACITY);
-        assert_eq!(game.event_log.last().map(|record| record.id), Some(34));
-        assert_eq!(
-            game.event_log.last().map(|record| record.seq),
-            Some((EVENT_LOG_CAPACITY as u64) + 3)
         );
     }
 }

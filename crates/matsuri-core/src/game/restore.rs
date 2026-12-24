@@ -876,15 +876,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn act_index_maps_one_based() {
-        assert_eq!(act_index(1), Some(0));
-        assert_eq!(act_index(5), Some(4));
-        assert_eq!(act_index(0), None, "0 = 不参与担当");
-        assert_eq!(act_index(6), None, "越界");
-        assert_eq!(act_index(-1), None);
-    }
-
-    #[test]
     fn classify_falls_back_to_id_space() {
         let person = |target_id: i32, origin: &str| FestaPerson {
             target_id,

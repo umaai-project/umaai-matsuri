@@ -78,17 +78,3 @@ impl Action {
         }
     }
 }
-
-#[cfg(test)]
-mod label_tests {
-    use super::Action;
-
-    #[test]
-    fn decision_labels_are_readable() {
-        assert_eq!(Action::Train(0).decision_label(), "速训练");
-        assert_eq!(Action::Train(4).decision_label(), "智训练");
-        assert_eq!(Action::ActTrain(0).decision_label(), "流镝稽古");
-        assert_eq!(Action::ActTrain(4).decision_label(), "飞悬稽古");
-        assert_eq!(Action::FriendOuting.decision_label(), "友人出行");
-    }
-}

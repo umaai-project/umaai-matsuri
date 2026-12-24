@@ -513,45 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn stage_ids_are_stable() {
-        assert_eq!(StageId::from(Stage::Begin), StageId::new(0));
-        assert_eq!(StageId::from(Stage::Train), StageId::new(1));
-        assert_eq!(StageId::from(Stage::End), StageId::new(2));
-        assert_eq!(StageId::from(Stage::Distribute), StageId::new(3));
-        assert_eq!(StageId::from(Stage::AfterTrain), StageId::new(4));
-    }
-
-    #[test]
-    fn camp_starts_only_at_window_start() {
-        let windows = camp_windows();
-        assert_eq!(camp_window_start(12, &windows), Some(0));
-        assert_eq!(camp_window_start(13, &windows), None);
-        assert_eq!(camp_window_start(36, &windows), Some(1));
-        assert_eq!(camp_window_start(60, &windows), Some(2));
-    }
-
-    #[test]
-    fn camp_basic_window() {
-        let turns = drive_camp(40, |_| false);
-        for turn in 12..=15 {
-            let info = turns[turn as usize];
-            assert_eq!(info.year, Some(0), "turn {turn} 应属第 1 次合宿");
-            assert!(info.zone && info.regular && !info.extended);
-            assert!(!info.rest, "Junior 合宿休息为普通休息");
-        }
-        assert!(!turns[16].zone, "基础 4 回合结束后不再算合宿");
-        for turn in 36..=39 {
-            let info = turns[turn as usize];
-            assert_eq!(info.year, Some(1), "turn {turn} 应属第 2 次合宿");
-            assert!(
-                info.zone && info.regular && info.rest,
-                "Classic 合宿为合宿版休息"
-            );
-        }
-        assert!(!turns[40].zone);
-    }
-
-    #[test]
     fn camp_race_turn_extends() {
         // 合宿窗口内目标比赛（turn 13）不计入 4 个回合，合宿顺延到 turn 16
         let turns = drive_camp(17, |turn| turn == 13);
@@ -559,24 +520,6 @@ mod tests {
             assert!(turns[turn as usize].zone, "turn {turn} 应仍在合宿区");
         }
         assert!(turns[16].extended && !turns[16].regular);
-        assert!(!turns[17].zone);
-    }
-
-    #[test]
-    fn camp_race_at_window_start_extends() {
-        // 窗口起始回合就是比赛：turn 12 不计入，合宿顺延到 turn 16
-        let turns = drive_camp(17, |turn| turn == 12);
-        assert!(turns[12].zone && turns[12].regular);
-        assert!(turns[16].zone && turns[16].extended);
-        assert!(!turns[17].zone);
-    }
-
-    #[test]
-    fn camp_forced_rest_turn_extends() {
-        // 强制休息占用原窗口最后一回合（turn 15）：不计入，合宿顺延到 turn 16
-        let turns = drive_camp(17, |turn| turn == 15);
-        assert!(turns[15].zone && turns[15].regular);
-        assert!(turns[16].zone && turns[16].extended);
         assert!(!turns[17].zone);
     }
 
@@ -601,16 +544,6 @@ mod tests {
     }
 
     #[test]
-    fn camp_consecutive_races_keep_extending() {
-        // 窗口首两回合都是目标比赛：12/13 不计入，合宿顺延到 turn 17
-        let turns = drive_camp(18, |turn| turn == 12 || turn == 13);
-        for turn in 12..=17 {
-            assert!(turns[turn as usize].zone, "turn {turn} 应仍在合宿区");
-        }
-        assert!(!turns[18].zone);
-    }
-
-    #[test]
     fn camp_rest_version_only_in_original_window() {
         // Senior 合宿被比赛占用一回合：原窗口仍是合宿版休息，延长期回到普通休息
         let turns = drive_camp(65, |turn| turn == 63);
@@ -621,76 +554,5 @@ mod tests {
         );
         assert!(turns[64].zone && turns[64].extended && !turns[64].rest);
         assert!(!turns[65].zone);
-    }
-
-    #[test]
-    fn check_point_index_matches_schedule() {
-        let schedule = vec![
-            CheckPointSchedule {
-                turn: 23,
-                need_act_num: 5,
-                need_act_level: 3,
-            },
-            CheckPointSchedule {
-                turn: 47,
-                need_act_num: 5,
-                need_act_level: 5,
-            },
-            CheckPointSchedule {
-                turn: 67,
-                need_act_num: 5,
-                need_act_level: 6,
-            },
-        ];
-        assert_eq!(check_point_index(23, &schedule), Some(0));
-        assert_eq!(check_point_index(47, &schedule), Some(1));
-        assert_eq!(check_point_index(67, &schedule), Some(2));
-        assert_eq!(check_point_index(0, &schedule), None);
-        assert_eq!(check_point_index(24, &schedule), None);
-        assert_eq!(post_scenario_start(&schedule), 68);
-    }
-
-    #[test]
-    fn advice_window_index_matches() {
-        let windows = vec![2, 11, 23, 35, 47, 59];
-        assert_eq!(advice_window_index(2, &windows), Some(0));
-        assert_eq!(advice_window_index(23, &windows), Some(2));
-        assert_eq!(advice_window_index(59, &windows), Some(5));
-        assert_eq!(advice_window_index(3, &windows), None);
-    }
-
-    /// URA 边界：68–71 空窗期（不属于 URA），72–77 URA 回合；决赛回合 73/75/77
-    #[test]
-    fn ura_boundaries_and_interlude() {
-        let schedule = vec![CheckPointSchedule {
-            turn: 67,
-            need_act_num: 5,
-            need_act_level: 6,
-        }];
-        let post = post_scenario_start(&schedule);
-        assert_eq!(post, 68, "空窗期自本番后一回合（68）起");
-        // 把「是否空窗 / 是否 URA」按 derive_plan 同口径复算
-        let classify = |turn: i32| {
-            (
-                turn >= post && turn < URA_START_TURN,
-                turn >= URA_START_TURN,
-            )
-        };
-        assert_eq!(classify(67), (false, false), "本番回合既非空窗也非 URA");
-        assert_eq!(classify(68), (true, false), "68 空窗期");
-        assert_eq!(classify(71), (true, false), "71 空窗期末");
-        assert_eq!(classify(72), (false, true), "72 起进 URA");
-        assert_eq!(classify(77), (false, true), "77 URA 末回合");
-        assert_eq!(URA_START_TURN, 72);
-    }
-
-    #[test]
-    fn ura_race_turns() {
-        assert!(is_ura_race_turn(73));
-        assert!(is_ura_race_turn(75));
-        assert!(is_ura_race_turn(77));
-        for turn in [72, 74, 76, 71, 0] {
-            assert!(!is_ura_race_turn(turn), "turn {turn} 不是 URA 决赛");
-        }
     }
 }

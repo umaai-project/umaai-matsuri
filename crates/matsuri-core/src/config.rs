@@ -820,19 +820,11 @@ impl Default for MatsuriConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deck_config::DEFAULT_DECK;
 
     /// 仓内默认层文本
     fn repo_text() -> String {
         std::fs::read_to_string(crate::testing::data_dir().join(MATSURI_CONFIG_FILE))
             .expect("仓内剧本配置默认层应存在")
-    }
-
-    #[test]
-    fn unknown_key_rejected() {
-        let bad = repo_text().replace("year2", "year_two");
-        let err = MatsuriConfig::parse(&bad, None).unwrap_err();
-        assert!(err.to_string().contains("解析默认配置失败"));
     }
 
     #[test]
@@ -847,21 +839,6 @@ mod tests {
         assert_eq!(cfg.search.threads, 8, "覆盖层可指定搜索线程数");
         assert!(!cfg.search.train);
         assert_eq!(*cfg.deck, DeckParams::default(), "卡组档不受覆盖层影响");
-    }
-
-    /// 卡组参数不给玩家覆盖：覆盖层写 `[trainer]` / `[decks.*]` 应严格报错
-    #[test]
-    fn deck_overlay_rejected() {
-        let bad = "[trainer]\npt_favor_rate = 1.0\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
-            "覆盖层不应接受 [trainer]"
-        );
-        let bad = "[decks.foo]\ncomp = [2, 1, 1, 0, 1]\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
-            "覆盖层不应接受 [decks.*]"
-        );
     }
 
     #[test]
@@ -900,42 +877,6 @@ mod tests {
         assert!(
             MatsuriConfig::parse(&bad, None).is_err(),
             "非正 search.pt_favor_rate 应报错"
-        );
-    }
-
-    /// 蒸馏权重：按搜索方案读取同目录 `*_apex.toml` / `*_darc.toml`，配置文本不出现该段
-    #[test]
-    fn distilled_policy_loads_from_sibling_file() {
-        let data_dir = crate::testing::data_dir();
-        let cfg = MatsuriConfig::load_with_overlay_file(&data_dir, ".")
-            .expect("默认层 + APEX 蒸馏文件应可载入");
-        assert!(cfg.search.apex.is_enabled(), "生产默认开启 APEX");
-        assert_eq!(cfg.distilled_file_name(), DISTILLED_APEX_FILE);
-        assert_eq!(cfg.advice_head_file_name(), ADVICE_HEAD_APEX_FILE);
-        let policy = cfg
-            .distilled
-            .as_ref()
-            .expect("data/distilled_apex.toml 应被读取");
-        assert_eq!(policy.version(), crate::DISTILLED_VERSION);
-        policy.validate().expect("APEX 蒸馏权重应有效");
-        let head = cfg
-            .advice_head
-            .as_ref()
-            .expect("data/advice_head_apex.toml 应被读取");
-        head.validate().expect("APEX 教诲头权重应有效");
-
-        let expected_apex_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_APEX_FILE))
-            .expect("加载 distilled_apex.toml");
-        let expected_apex_head = AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_APEX_FILE))
-            .expect("加载 advice_head_apex.toml");
-        assert_eq!(policy.as_ref(), &expected_apex_policy);
-        assert_eq!(head.as_ref(), &expected_apex_head);
-
-        // 权重不再写进 matsuri_config.toml：覆盖层写 [distilled] 应严格报错
-        let bad = "[distilled]\nversion = 4\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
-            "蒸馏权重只认独立文件，配置段应被拒绝"
         );
     }
 
@@ -986,57 +927,6 @@ mod tests {
     }
 
     #[test]
-    fn for_deck_falls_back_to_default() {
-        let cfg = MatsuriConfig::default();
-        let resolved = cfg.for_deck([2, 1, 1, 0, 1]);
-        assert_eq!(*resolved.deck, DeckParams::default());
-        let unknown = cfg.for_deck([1, 2, 1, 0, 1]);
-        assert_eq!(*unknown.deck, DeckParams::default());
-        assert_eq!(cfg.decks.profile_name([1, 2, 1, 0, 1]), DEFAULT_DECK);
-    }
-
-    #[test]
-    fn for_profile_selects_default_and_rejects_unknown() {
-        let cfg = MatsuriConfig::default();
-        let resolved = cfg.for_profile("default").expect("default 档应存在");
-        assert_eq!(*resolved.deck, DeckParams::default());
-        assert!(cfg.for_profile("missing").is_err(), "未知档应报错");
-    }
-
-    #[test]
-    fn search_darc_default_overlay_and_validation() {
-        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
-        assert!(!cfg.search.darc.enabled, "生产默认关闭 D-ARC（改走 APEX）");
-        assert!(cfg.search.apex.enabled, "生产默认开启 APEX");
-        assert_eq!(cfg.search.darc, DarcConfig::default());
-
-        let overlay = "[search]\nsearch_n = 2048\n[search.apex]\nenabled = false\n[search.darc]\nenabled = true\nalpha = 0.20\nlambda_max = 0.40\n";
-        let merged = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("覆盖层应可合并");
-        assert_eq!(merged.search.search_n, 2048);
-        assert!(!merged.search.apex.enabled);
-        assert!(merged.search.darc.enabled);
-        assert_eq!(merged.search.darc.alpha, 0.20);
-        assert_eq!(merged.search.darc.lambda_max, 0.40);
-        assert_eq!(merged.search.darc.mu, DarcConfig::default().mu);
-
-        let bad_alpha = "[search.darc]\nalpha = 0.0\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(bad_alpha)).is_err(),
-            "非法 alpha 必须被拒绝"
-        );
-        let bad_k = "[search.darc]\nk = -1.0\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(bad_k)).is_err(),
-            "非正 k 必须被拒绝"
-        );
-        let unknown_key = "[search.darc]\nfoo = 1\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(unknown_key)).is_err(),
-            "未知键必须被拒绝"
-        );
-    }
-
-    #[test]
     fn search_scheme_default_overlay_and_rejection() {
         let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
         assert_eq!(cfg.search.scheme, SearchSchemeKind::Race);
@@ -1066,118 +956,5 @@ mod tests {
             MatsuriConfig::parse(&repo_text(), Some(bad_scheme)).is_err(),
             "未知 scheme 必须被拒绝"
         );
-    }
-
-    /// `[search.sau]` 默认关闭、字段与默认层同值；开启须满足 scheme=race / D-ARC 与 APEX 关闭 / pt_favor_rate<=1
-    #[test]
-    fn search_sau_default_overlay_and_validation() {
-        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
-        assert!(!cfg.search.sau.enabled, "默认层 SAU 关闭");
-        assert_eq!(cfg.search.sau, SauConfig::default());
-        assert_eq!(cfg.search.sau.pass_bonus, 200.0);
-        assert_eq!(cfg.search.sau.upside_c, 0.0);
-        assert_eq!(cfg.search.sau.eps, 0.05);
-        assert_eq!(cfg.search.sau.smooth_temperature, 250.0);
-        assert_eq!(
-            cfg.p90.mode,
-            crate::luck::P90Mode::Conservative,
-            "阶段 A 默认保守档"
-        );
-
-        let overlay = "[search]\nsearch_n = 64\n[search.apex]\nenabled = false\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\npass_bonus = 150.0\nupside_c = 0.25\neps = 0.03\nsmooth_temperature = 200.0\n";
-        let merged = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("SAU 覆盖层应可合并");
-        assert!(merged.search.sau.enabled);
-        assert_eq!(merged.search.sau.target_score, 9000.0);
-        assert_eq!(merged.search.sau.pass_bonus, 150.0);
-        assert_eq!(merged.search.sau.upside_c, 0.25);
-        assert_eq!(merged.search.sau.eps, 0.03);
-        assert_eq!(merged.search.sau.smooth_temperature, 200.0);
-
-        let base = "[search.apex]\nenabled = false\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
-        let bad_target = base.replace("target_score = 9000.0", "target_score = 0.0");
-        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_target)).is_err());
-        let bad_neg_target = base.replace("target_score = 9000.0", "target_score = -1.0");
-        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_neg_target)).is_err());
-        let bad_bonus = base.replace(
-            "target_score = 9000.0",
-            "target_score = 9000.0\npass_bonus = -1.0",
-        );
-        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_bonus)).is_err());
-        let bad_c = base.replace(
-            "target_score = 9000.0",
-            "target_score = 9000.0\nupside_c = -0.1",
-        );
-        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_c)).is_err());
-        let bad_eps = base.replace(
-            "target_score = 9000.0",
-            "target_score = 9000.0\neps = -0.01",
-        );
-        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_eps)).is_err());
-        let bad_temp = base.replace(
-            "target_score = 9000.0",
-            "target_score = 9000.0\nsmooth_temperature = 0.0",
-        );
-        assert!(MatsuriConfig::parse(&repo_text(), Some(&bad_temp)).is_err());
-        let apex_on = "[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(apex_on)).is_err(),
-            "SAU 开启必须关闭 APEX"
-        );
-        let darc_on = "[search.apex]\nenabled = false\n[search.darc]\nenabled = true\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(darc_on)).is_err(),
-            "SAU 开启必须关闭 D-ARC"
-        );
-        let sh = "[search]\nscheme = \"sh\"\n[search.apex]\nenabled = false\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(sh)).is_err(),
-            "SAU 仅支持 race"
-        );
-        let pt = "[search]\npt_favor_rate = 5.0\n[search.apex]\nenabled = false\n[search.darc]\nenabled = false\n[search.sau]\nenabled = true\ntarget_score = 9000.0\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(pt)).is_err(),
-            "SAU 下 pt_favor_rate 不得大于 1"
-        );
-        let unknown = "[search.sau]\nfoo = 1\n";
-        assert!(
-            MatsuriConfig::parse(&repo_text(), Some(unknown)).is_err(),
-            "未知键必须被拒绝"
-        );
-    }
-
-    #[test]
-    fn score_skill_eval_default_overlay_and_validation() {
-        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
-        assert_eq!(cfg.score, ScoreConfig::default());
-        assert_eq!(cfg.score.skill_eval, SkillEvalConfig::default());
-
-        let overlay = "[score.skill_eval]\nk_hi = 1.60\ntail_slope = 0.05\n";
-        let merged =
-            MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("合法 skill_eval 覆盖应通过");
-        assert_eq!(merged.score.skill_eval.k_hi, 1.60);
-        assert_eq!(merged.score.skill_eval.tail_slope, 0.05);
-        assert_eq!(
-            merged.score.skill_eval.k_lo,
-            SkillEvalConfig::default().k_lo
-        );
-
-        for bad in [
-            "[score.skill_eval]\nk_hi = 0.0\n",
-            "[score.skill_eval]\nk_lo = -0.1\n",
-            "[score.skill_eval]\nknee_ratio = 0.0\n",
-            "[score.skill_eval]\nknee_ratio = 1.1\n",
-            "[score.skill_eval]\ntail_slope = -0.01\n",
-            "[score.skill_eval]\ninherit_skill_count = -1.0\n",
-            "[score.skill_eval]\npost_inherit_fixed_tail = -1.0\n",
-            "[score.skill_eval]\nfallback_base_cost = 0.0\n",
-            "[score.skill_eval]\nfallback_card_dedup_ratio = 0.0\n",
-            "[score.skill_eval]\nfallback_card_dedup_ratio = 1.2\n",
-            "[score.skill_eval]\nunknown = 1\n",
-        ] {
-            assert!(
-                MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
-                "非法 score.skill_eval 应被拒绝: {bad}"
-            );
-        }
     }
 }

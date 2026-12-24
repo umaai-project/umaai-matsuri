@@ -1876,3 +1876,30 @@ impl Trainer<MatsuriGame> for MatsuriSearchTrainer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use umasim::game::Trainer;
+    use umasim::search::SearchConfig;
+
+    use super::*;
+
+    /// 单候选不搜：动作集只有一项时直接返回该项
+    #[test]
+    fn single_candidate_returns_only_action() {
+        let trainer = MatsuriSearchTrainer::new(
+            crate::MatsuriConfig::default(),
+            SearchConfig::default().with_search_n(1).with_ucb(false),
+        )
+        .expect("搜索训练员");
+        let game = crate::testing::sample_game();
+        let actions = vec![Action::Race];
+        let mut rng = StdRng::seed_from_u64(1);
+        let index = trainer
+            .select_action(&game, &actions, &mut rng)
+            .expect("单候选动作选择");
+        assert_eq!(index, 0);
+    }
+}

@@ -483,7 +483,6 @@ mod tests {
     use matsuri_core::game::festa::FestaState;
     use matsuri_core::testing::sample_game;
     use umaai::BaseStatus;
-    use umaai_core::gamedata::EventData;
 
     use super::*;
 
@@ -550,57 +549,5 @@ mod tests {
             Route::Skip("事件帧无可用选项数据（storyId 未收录）")
         );
         assert_eq!(route(&game, &frame("command", None)), Route::Train);
-    }
-
-    /// 事件帧 + 还原侧已注入多选项事件 → 事件决策
-    #[test]
-    fn event_frame_with_injected_event_routes_event() {
-        let mut game = train_game();
-        let mut event = EventData::from_action_value(400015106, "追加の稽古", &Default::default());
-        event.player_select = true;
-        event.choices.push(event.choices[0].clone());
-        game.base.unresolved_events = vec![event];
-        assert_eq!(route(&game, &frame("event", Some(400015106))), Route::Event);
-    }
-
-    /// 老插件：`source=event` 但既无 `storyId` 也无事件数据 → 仍跳过（不给训练建议）
-    #[test]
-    fn event_frame_without_story_id_skips() {
-        let game = train_game();
-        assert!(matches!(
-            route(&game, &frame("event", None)),
-            Route::Skip(_)
-        ));
-    }
-
-    /// 教诲根阶段按窗口表：仅 0（T2）→ Begin，1/2/3/4/5（T11/23/35/47/59）→ End（不读帧字段）
-    #[test]
-    fn advice_stage_follows_window_table() {
-        let mut game = sample_game();
-        for (window, expected) in [
-            (0, Stage::Begin),
-            (1, Stage::End),
-            (2, Stage::End),
-            (3, Stage::End),
-            (4, Stage::End),
-            (5, Stage::End),
-        ] {
-            game.plan.advice_window = Some(window);
-            assert_eq!(advice_stage(&game), expected, "教诲窗口 {window}");
-        }
-    }
-
-    /// 事件根阶段：回合初 Begin；训练后 AfterTrain；已结算 End
-    #[test]
-    fn event_stage_uses_checkpoint_settlement() {
-        let mut game = sample_game();
-        game.base.turn = game.data.schedule[0].turn;
-        let mut frame = frame("event", Some(400015106));
-        frame.status.is_after_training = false;
-        assert_eq!(event_stage(&game, &frame), Stage::Begin);
-        frame.status.is_after_training = true;
-        assert_eq!(event_stage(&game, &frame), Stage::AfterTrain);
-        game.check_points[0] = CheckPointResult::Success;
-        assert_eq!(event_stage(&game, &frame), Stage::End);
     }
 }

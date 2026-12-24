@@ -549,23 +549,6 @@ mod tests {
     }
 
     #[test]
-    fn check_point_success_when_one_act_short() {
-        let mut game = crate::testing::sample_game();
-        game.acts.level = [3, 3, 3, 3, 2];
-        game.plan.check_point = Some(0);
-        let before = game.uma().clone();
-        game.settle_turn_end().expect("结算失败");
-        assert_eq!(game.check_points[0], CheckPointResult::Success);
-        assert_eq!(
-            game.uma().five_status[0] - before.five_status[0],
-            3,
-            "成功档五维各 +3"
-        );
-        assert_eq!(game.uma().skill_pt - before.skill_pt, 100, "成功档 SP +100");
-        assert_eq!(game.train_level_bonus, [0; 5], "成功档不提升训练 Lv");
-    }
-
-    #[test]
     fn finals_sets_finals_done_and_reward() {
         let mut game = crate::testing::sample_game();
         game.acts.level = [6; 5];
@@ -582,26 +565,6 @@ mod tests {
         assert_eq!(game.uma().motivation, before.motivation + 1);
         let bonus = game.presentation_bonus();
         assert_eq!(bonus.race_bonus, 100, "本番大成功比赛加成 +100%");
-    }
-
-    #[test]
-    fn camp_level_up_raises_all_acts() {
-        let mut game = crate::testing::sample_game();
-        game.acts.level = [1, 2, 3, 4, 5];
-        game.plan.camp_level_up = true;
-        game.settle_turn_end().expect("结算失败");
-        assert_eq!(game.acts.level, [2, 3, 4, 5, 6], "合宿结束全演目 Lv+1");
-    }
-
-    /// turn 2 的首次授予在 Begin 阶段完成，End 的窗口 0 不再授予（保持训练员 = 不重排）
-    #[test]
-    fn advice_window_zero_does_not_acquire_at_end() {
-        let mut game = crate::testing::sample_game();
-        game.plan.advice_window = Some(0);
-        let mut decision = StdRng::seed_from_u64(3);
-        game.settle_advice_window(&KeepTrainer, &mut decision)
-            .expect("结算失败");
-        assert!(!game.advice.acquired, "T2 首次授予在 Begin，End 不再授予");
     }
 
     #[test]

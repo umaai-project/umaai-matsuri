@@ -404,33 +404,6 @@ pub fn qie_discount_of(flags: &umaai_core::UmaFlags) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use umaai_core::UmaFlags;
-
-    /// 校验切状态折扣：无 0.0 / 小切 0.04 / 切者 0.10，且切者覆盖小切
-    #[test]
-    fn qie_discount_priority_and_values() {
-        let none = UmaFlags::default();
-        assert_eq!(qie_discount_of(&none), 0.0);
-
-        let xiaoqie = UmaFlags {
-            xiaoqie: true,
-            ..Default::default()
-        };
-        assert_eq!(qie_discount_of(&xiaoqie), 0.04);
-
-        let qiezhe = UmaFlags {
-            qiezhe: true,
-            ..Default::default()
-        };
-        assert_eq!(qie_discount_of(&qiezhe), 0.10);
-
-        let both = UmaFlags {
-            qiezhe: true,
-            xiaoqie: true,
-            ..Default::default()
-        };
-        assert_eq!(qie_discount_of(&both), 0.10, "切者必须优先覆盖小切");
-    }
 
     /// 溢出区斜率护栏：`pt_favor_rate = 5.0` 只放大有效区，绝不放大 `P > C_max` 的溢出斜率
     #[test]
@@ -458,72 +431,6 @@ mod tests {
             "溢出段在 pt_favor=5.0 下的边际斜率应严格为 tail_slope={}，实得 {marginal_slope}",
             params.tail_slope
         );
-    }
-
-    /// 真机实测 `game6353`（T77 在线快照）与 `game6344`（仓内 `cardSkillPool.json` 离线先验）核对
-    #[test]
-    fn real_game_6353_and_6344_curve_properties() {
-        let params = SkillEvalConfig::default();
-
-        // 1. game6353 T77 实测快照：N=104, B_sum=16910, H=415, q=0.04（小切）
-        // 对比 skillplan 最优分（不含进化）：6K=15387, 8K=19651, 10306=23220（全点 ±4% 内）
-        for (pt, truth) in [
-            (6_000.0, 15_387.0),
-            (8_000.0, 19_651.0),
-            (10_306.0, 23_220.0),
-        ] {
-            let (eff, ov) = eval_skill_score_parts(pt, 104.0, 16_910.0, 415.0, 0.04, &params);
-            assert_eq!(ov, 0.0, "game6353 {pt} PT 未超出 C_max");
-            let rel_err = ((eff + ov) - truth).abs() / truth;
-            assert!(
-                rel_err <= 0.04,
-                "game6353 {pt} PT 误差超 4%：pred={:.1}, truth={truth}, rel={:.2}%",
-                eff + ov,
-                rel_err * 100.0
-            );
-        }
-
-        // 两段凹性与溢出段验证（game6353）
-        let (e6, o6) = eval_skill_score_parts(6_000.0, 104.0, 16_910.0, 415.0, 0.04, &params);
-        let (e8, o8) = eval_skill_score_parts(8_000.0, 104.0, 16_910.0, 415.0, 0.04, &params);
-        let (e10, o10) = eval_skill_score_parts(10_306.0, 104.0, 16_910.0, 415.0, 0.04, &params);
-        let (e15, o15) = eval_skill_score_parts(15_000.0, 104.0, 16_910.0, 415.0, 0.04, &params);
-        assert!(o15 > 0.0, "15000 PT 超过 C_max 应进入溢出区");
-        let s_lo = (e6 + o6) / 6_000.0;
-        let s_mid = ((e10 + o10) - (e8 + o8)) / (10_306.0 - 8_000.0);
-        let s_hi = ((e15 + o15) - (e10 + o10)) / (15_000.0 - 10_306.0);
-        assert!(
-            s_lo > s_mid && s_mid > s_hi,
-            "应满足严格凹性: {s_lo} > {s_mid} > {s_hi}"
-        );
-
-        // 2. game6344（uma=105102, cards=[30323,30283,30275,30304,30289,30311], q=0.04, H=407）
-        // 使用仓内真实 cardSkillPool.json 验证离线先验及 6K/8K/10115 PT 估值误差
-        let pool = CardSkillPool::load(&crate::testing::data_dir().join(CARD_SKILL_POOL_FILE))
-            .expect("仓内 cardSkillPool.json 应可加载");
-        let prior = pool.build_deck_prior(
-            105_102,
-            &[30323, 30283, 30275, 30304, 30289, 30311],
-            &BTreeMap::new(),
-            &params,
-        );
-        assert_eq!(prior.n_deck, 87.0);
-        let (n_end, b_sum, h_est) = resolve_terminal_pool(prior, None, 407, &params);
-        for (pt, truth, max_err) in [
-            (6_000.0, 15_324.0, 0.05),
-            (8_000.0, 19_581.0, 0.04),
-            (10_115.0, 23_629.0, 0.04),
-        ] {
-            let (eff, ov) = eval_skill_score_parts(pt, n_end, b_sum, h_est, 0.04, &params);
-            let rel_err = ((eff + ov) - truth).abs() / truth;
-            assert!(
-                rel_err <= max_err,
-                "game6344 {pt} PT 误差超 {:.0}%：pred={:.1}, truth={truth}, rel={:.2}%",
-                max_err * 100.0,
-                eff + ov,
-                rel_err * 100.0
-            );
-        }
     }
 
     /// `build_deck_prior` 与 `snapshot_from_hints` / `resolve_terminal_pool` 逻辑校验

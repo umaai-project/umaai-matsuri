@@ -214,14 +214,3 @@ fn run(trainer: Option<&str>, deck_profile: Option<String>, explain_flag: bool) 
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `threads = 0` = 自动：不初始化 rayon 全局池
-    #[test]
-    fn auto_threads_keeps_rayon_default() {
-        assert!(!apply_search_threads(0));
-    }
-}

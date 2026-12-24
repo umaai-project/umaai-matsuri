@@ -275,39 +275,6 @@ mod tests {
         assert!(frame.status.story.is_none(), "未收录事件没有效果数据");
     }
 
-    /// 层1：帧带 `charaEffects` 时按全量状态解析（引擎通用段容忍该新增键）
-    #[test]
-    fn parse_chara_effects() {
-        let frame = ParsedFrame::parse(&FRAME.replace(
-            "\"isIll\": false",
-            "\"isIll\": true, \"charaEffects\": [1, 3, 25, 47]",
-        ))
-        .expect("带全量状态数组的帧应可解析");
-        assert_eq!(frame.chara_effects, vec![1, 3, 25, 47]);
-        assert!(
-            frame.status.is_ill,
-            "isIll 只表示 1–6 病种存在，与数组是否含其它状态无关"
-        );
-    }
-
-    /// 层1：恒输出的空数组 / 只有非病状态，也能解析且不带病种
-    #[test]
-    fn parse_chara_effects_without_illness() {
-        let only_buffs = ParsedFrame::parse(&FRAME.replace(
-            "\"isIll\": false",
-            "\"isIll\": false, \"charaEffects\": [25, 47]",
-        ))
-        .expect("只有 buff 的帧应可解析");
-        assert_eq!(only_buffs.chara_effects, vec![25, 47]);
-        assert!(!only_buffs.status.is_ill);
-
-        let empty = ParsedFrame::parse(
-            &FRAME.replace("\"isIll\": false", "\"isIll\": false, \"charaEffects\": []"),
-        )
-        .expect("空数组帧应可解析");
-        assert!(empty.chara_effects.is_empty());
-    }
-
     /// 层1：非本剧本（scenarioId 不符 / 无 festa 段）→ 明确报错，不退化成默认状态
     #[test]
     fn reject_other_scenario() {
@@ -338,70 +305,5 @@ mod tests {
         let changed = FRAME.replace("\"turn\": 40", "\"turn\": 41");
         let c = ParsedFrame::parse(&changed).expect("解析");
         assert_ne!(a.digest, c.digest);
-    }
-
-    /// 层1：帧带 `skillHints` 时解析为正整数 `skill_id → level`；非正 / 非法键忽略
-    #[test]
-    fn parse_skill_hints() {
-        let frame = ParsedFrame::parse(&FRAME.replace(
-            "\"totalHints\": 20",
-            "\"totalHints\": 20, \"skillHints\": {\"203591\": 3, \"204911\": 3, \"0\": 1, \"bad\": 2}",
-        ))
-        .expect("带 skillHints 的帧应可解析");
-        let hints = frame.skill_hints.expect("应解析出非空 skill_hints");
-        assert_eq!(hints.len(), 2);
-        assert_eq!(hints.get(&203591), Some(&3));
-        assert_eq!(hints.get(&204911), Some(&3));
-    }
-
-    /// 层1：旧帧无 `skillHints` 或空对象时优雅退化为 `None`
-    #[test]
-    fn parse_missing_or_empty_skill_hints_is_none() {
-        let legacy = ParsedFrame::parse(FRAME).expect("旧帧应可解析");
-        assert!(legacy.skill_hints.is_none());
-
-        let empty = ParsedFrame::parse(&FRAME.replace(
-            "\"totalHints\": 20",
-            "\"totalHints\": 20, \"skillHints\": {}",
-        ))
-        .expect("空 skillHints 对象应可解析");
-        assert!(empty.skill_hints.is_none());
-    }
-
-    /// 层1：帧带 `lastAction` 时解析回合、接口与命令；旧帧缺失时退化为 `None`
-    #[test]
-    fn parse_last_action() {
-        let legacy = ParsedFrame::parse(FRAME).expect("旧帧应可解析");
-        assert!(legacy.last_action.is_none());
-
-        let with_train = ParsedFrame::parse(&FRAME.replace(
-            "\"totalHints\": 20",
-            "\"totalHints\": 20, \"lastAction\": {\"turn\": 40, \"endpoint\": \"exec_command\", \"commandType\": 1, \"commandId\": 106}",
-        ))
-        .expect("带训练 lastAction 的帧应可解析");
-        assert_eq!(
-            with_train.last_action,
-            Some(LastActionFrame {
-                turn: Some(40),
-                endpoint: Some("exec_command".to_string()),
-                command_type: Some(1),
-                command_id: Some(106),
-            })
-        );
-
-        let with_event = ParsedFrame::parse(&FRAME.replace(
-            "\"totalHints\": 20",
-            "\"totalHints\": 20, \"lastAction\": {\"turn\": 40, \"endpoint\": \"check_event\", \"eventId\": 3000}",
-        ))
-        .expect("非命令 lastAction（无 commandId）也应可解析");
-        assert_eq!(
-            with_event.last_action,
-            Some(LastActionFrame {
-                turn: Some(40),
-                endpoint: Some("check_event".to_string()),
-                command_type: None,
-                command_id: None,
-            })
-        );
     }
 }

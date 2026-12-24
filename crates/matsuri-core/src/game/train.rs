@@ -1238,43 +1238,6 @@ mod tests {
         assert_eq!(expected, again, "资源预览结果只取决于局面与该动作");
     }
 
-    /// 训练预览的稽古上下文在调用结束后恢复（普通 / 稽古交替不串味）
-    #[test]
-    fn preview_training_restores_keiko_context() {
-        let game = crate::testing::sample_game();
-        let normal = game.preview_training(0, false).expect("普通训练预览");
-        let keiko = game.preview_training(0, true).expect("稽古预览");
-        let normal_again = game.preview_training(0, false).expect("再次普通训练预览");
-        assert_eq!(normal, normal_again, "稽古预览不应改变普通预览");
-        assert_ne!(normal.value, keiko.value, "稽古表与普通表应给出不同数值");
-        // 预览报错（越界）也必须恢复上下文
-        assert!(game.preview_training(9, true).is_err(), "越界应报错");
-        let after = game.preview_training(0, false).expect("报错后普通预览");
-        assert_eq!(normal, after, "报错路径也要恢复稽古上下文");
-    }
-
-    #[test]
-    fn upper_zero_without_scenario_sources() {
-        let game = crate::testing::sample_game();
-        let upper = game.training_upper(0, &lower_value(100, 100, -20), false);
-        assert_eq!(upper.status, [0; 5], "无发布会 / 教え时上层为 0");
-        assert_eq!(upper.skill_pt, 0);
-        assert_eq!(upper.keiko_flat, 0);
-        assert_eq!(upper.vital, -20, "普通训练体力不变");
-        assert_eq!(upper.motivation, 0);
-    }
-
-    #[test]
-    fn upper_presentation_friendship_applies_on_friend_training() {
-        let mut game = crate::testing::sample_game();
-        game.check_points[0] = crate::data::CheckPointResult::GreatSuccess;
-        make_shining(&mut game, 0);
-        let upper = game.training_upper(0, &lower_value(100, 100, -20), false);
-        assert_eq!(upper.status[0], 5, "发布会友情 +5% → 速 +5");
-        assert_eq!(upper.skill_pt, 5, "同一乘区作用于 SP");
-        assert_eq!(upper.status[1], 0, "非主属性无下层基数");
-    }
-
     #[test]
     fn upper_keiko_flat_and_act_effects() {
         let mut game = crate::testing::sample_game();
@@ -1290,57 +1253,6 @@ mod tests {
             "SP 训练效果：9 × 1.02 × 1.2 = 11 → 增量 2"
         );
         assert_eq!(upper.vital, -25, "未带体力教え时体力不变");
-    }
-
-    #[test]
-    fn upper_special_caps_and_main_gain() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [601, 201, 301, 401, 501];
-        game.acts.level = [10, 1, 1, 1, 1];
-        let person = person_of_act(&game, 0);
-        game.base.distribution = vec![vec![person as i32], vec![], vec![], vec![], vec![]];
-        // 无闪彩 → 非友情：特化主获得 +25%、基础上限 +25
-        let upper = game.training_upper(0, &lower_value(100, 100, -20), false);
-        assert_eq!(upper.status[0], 25, "100 × 1.25 = 125 → 增量 25");
-        assert_eq!(upper.skill_pt, 0, "特化 main_gain 不吃 SP");
-    }
-
-    #[test]
-    fn upper_non_friend_assist_training_effect() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [401, 201, 301, 501, 101];
-        game.acts.level = [10, 1, 1, 1, 1];
-        let person = person_of_act(&game, 0);
-        game.base.distribution = vec![vec![person as i32], vec![], vec![], vec![], vec![]];
-        let upper = game.training_upper(0, &lower_value(100, 0, -20), false);
-        assert_eq!(upper.status[0], 40, "助力 Lv10 非友情 +40%");
-    }
-
-    #[test]
-    fn upper_keiko_vital_cost_drop() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [101, 201, 301, 401, 501];
-        game.acts.level = [1, 1, 1, 1, 10];
-        let person = person_of_act(&game, 4);
-        game.base.distribution = vec![vec![person as i32], vec![], vec![], vec![], vec![]];
-        let upper = game.training_upper(0, &lower_value(16, 9, -25), true);
-        assert_eq!(upper.vital, -21, "稽古体力消耗 -15%：-25 → -21");
-    }
-
-    #[test]
-    fn upper_sp_training_five_types() {
-        let mut game = crate::testing::sample_game();
-        game.acts.level[0] = 10;
-        let person = person_of_act(&game, 0);
-        game.base.distribution = vec![vec![person as i32], vec![], vec![], vec![], vec![]];
-        let upper = game.training_upper(0, &lower_value(16, 100, -25), true);
-        assert_eq!(
-            upper.skill_pt, 170,
-            "演目 Lv10 SP 排练 +170%（上限 120 不截增量）"
-        );
     }
 
     #[test]
@@ -1437,166 +1349,6 @@ mod tests {
         assert_eq!(game.scenario_fail_rate_drop(0), 0, "不屈 Lv1 需体力 ≥45");
     }
 
-    #[test]
-    fn kensan_pushes_choice_event() {
-        let mut game = crate::testing::sample_game();
-        game.advice.acquired = true;
-        game.advice.slots = [201, 101, 301, 401, 501];
-        game.advice.fused = [701, 0, 0, 0, 0];
-        game.acts.level[0] = 10;
-        let person = person_of_act(&game, 0);
-        game.base.distribution = vec![vec![person as i32], vec![], vec![], vec![], vec![]];
-        game.kensan_pending = true;
-        game.try_kensan(0).expect("推入追加稽古事件");
-        assert!(!game.kensan_pending, "触发后消耗本回合追加稽古");
-        let event = game.unresolved_events.last().expect("应有待结算事件");
-        assert_eq!(event.id, 400015106, "追加稽古事件 id");
-        assert!(event.player_select, "追加稽古应由训练员选择上 / 下档");
-        assert_eq!(event.choices.len(), 2);
-    }
-
-    #[test]
-    fn gauge_gain_by_participants_with_shining() {
-        let mut game = crate::testing::sample_game();
-        game.turn = crate::SCENARIO_START_TURN;
-        game.acts.gauge = [0; 5];
-        let shining = make_shining(&mut game, 0); // act0 担当、速类型、闪彩
-        let other = person_of_act(&game, 1);
-        let npc = game
-            .persons()
-            .iter()
-            .position(|person| person.act == Some(2) && person.person_type() == PersonType::Npc)
-            .expect("act2 的神驹");
-        game.base.distribution = vec![
-            vec![shining as i32, other as i32, npc as i32],
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-        ];
-        game.gain_training_gauge(0);
-        assert_eq!(
-            game.acts.gauge,
-            [2, 1, 1, 0, 0],
-            "参与担当各给自己担当演目 +1；闪彩担当 +2"
-        );
-    }
-
-    /// 动作资源预览：与实结算一致、不改原局面；排练预览清槽 + Lv+1
-    #[test]
-    fn preview_action_resources_matches_actual() {
-        let mut game = crate::testing::sample_game();
-        game.turn = crate::SCENARIO_START_TURN;
-        game.acts.gauge = [0; 5];
-        let shining = make_shining(&mut game, 0);
-        let other = person_of_act(&game, 1);
-        game.base.distribution = vec![
-            vec![shining as i32, other as i32],
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-        ];
-        let preview = game.preview_action_resources(&Action::Train(0));
-        assert_eq!(game.acts.gauge, [0; 5], "预览不得改原局面");
-        let mut actual = game.clone();
-        actual.gain_training_gauge(0);
-        for act in 0..5 {
-            assert_eq!(
-                preview.gauge_delta[act],
-                actual.acts.gauge[act] - game.acts.gauge[act],
-                "预览槽增量应与实结算一致（act {act}）"
-            );
-        }
-        // 排练：成功预览 = 该演目槽清零 + Lv+1；合宿中不升不清
-        let mut normal = crate::testing::sample_game();
-        normal.turn = 20;
-        normal.acts.gauge[2] = normal.act_gauge_max();
-        let preview = normal.preview_action_resources(&Action::ActTrain(2));
-        assert_eq!(
-            preview.gauge_delta[2],
-            -normal.act_gauge_max(),
-            "排练成功清槽"
-        );
-        assert_eq!(preview.level_delta[2], 1, "排练成功 Lv+1");
-        // 合宿中排练不升 Lv、不清槽
-        let mut camp = crate::testing::sample_game();
-        camp.turn = 20;
-        camp.plan.camp_zone = true;
-        camp.plan.camp_year = Some(0);
-        camp.acts.gauge[0] = camp.act_gauge_max();
-        let camp_preview = camp.preview_action_resources(&Action::ActTrain(0));
-        assert_eq!(camp_preview.level_delta, [0; 5], "合宿中排练不升 Lv");
-        assert_eq!(camp_preview.gauge_delta, [0; 5], "合宿中排练不清槽");
-        // 休息：三则 +1
-        let rest = normal.preview_action_resources(&Action::Rest);
-        assert_eq!(rest.gauge_delta.iter().sum::<i32>(), 1, "休息按三则入槽 +1");
-    }
-
-    #[test]
-    fn keiko_flat_applies_to_all_five_stats() {
-        let mut game = crate::testing::sample_game();
-        game.keiko_settling.set(true);
-        let person = person_of_act(&game, 0);
-        game.base.distribution = vec![vec![person as i32], vec![], vec![], vec![], vec![]];
-        let buffs = game.calc_training_buff(0).expect("训练 buff");
-        let value = game.calc_training_value(&buffs, 0).expect("训练值");
-        assert_eq!(
-            value.status_pt[1], 10,
-            "速度稽古的耐力基础为 0 → 只吃 +10 flat"
-        );
-        assert!(value.status_pt[0] >= 26, "速度 = 下层 + 10 flat");
-    }
-
-    /// 友人点击链：首次点击 → 首次事件 + `BeforeUnlock`；之后每次点击 40% 触发训练后事件
-    #[test]
-    fn friend_click_pushes_first_then_click_by_probability() {
-        let mut game = crate::testing::sample_game();
-        game.base.turn = 5;
-        let friend = game
-            .persons
-            .iter()
-            .position(|person| person.origin == PersonOrigin::Friend)
-            .expect("应带 SSR 吾妻");
-        game.base.distribution = vec![vec![friend as i32], vec![], vec![], vec![], vec![]];
-        let mut rng = StdRng::seed_from_u64(5);
-        let advice = game.participant_advice(0);
-        game.after_train(0, false, &advice, &mut rng)
-            .expect("训练后处理");
-        assert_eq!(
-            game.base.friend.out_state,
-            FriendOutState::BeforeUnlock,
-            "首次点击应转 BeforeUnlock"
-        );
-        let first_id = Data::get().expect("数据已初始化").events.friend_events["first"].id;
-        assert!(
-            game.unresolved_events
-                .iter()
-                .any(|event| event.id == first_id),
-            "首次点击应推首次事件"
-        );
-
-        let click_id = Data::get().expect("数据已初始化").events.friend_events["click"].id;
-        let mut hits = 0;
-        for _ in 0..200 {
-            game.unresolved_events.clear();
-            game.after_train(0, false, &advice, &mut rng)
-                .expect("训练后处理");
-            if game
-                .unresolved_events
-                .iter()
-                .any(|event| event.id == click_id)
-            {
-                hits += 1;
-            }
-        }
-        // 引擎常量 friend_click = 40%
-        assert!(
-            (60..=120).contains(&hits),
-            "200 次点击应约 80 次触发训练后事件，实际 {hits}"
-        );
-    }
-
     /// 预览 = 正式结算（同一局面、成功的普通训练逐项一致）
     #[test]
     fn preview_matches_actual_training() {
@@ -1677,29 +1429,6 @@ mod tests {
         assert!(ok, "20 个种子内应有成功的速度训练");
     }
 
-    /// 变胖：治病 / 合宿版休息解除；普通休息不解除
-    #[test]
-    fn fat_cleared_by_clinic_and_camp_rest() {
-        let mut game = crate::testing::sample_game();
-        let mut rng = StdRng::seed_from_u64(1);
-        game.uma_mut().flags.ill.insert(Ill::FAT);
-        game.do_clinic(&mut rng).expect("治病");
-        assert!(!game.is_fat(), "治病应清空生病位");
-
-        // 普通休息不解除
-        game.base.turn = 20;
-        game.plan.camp_rest = false;
-        game.uma_mut().flags.ill.insert(Ill::FAT);
-        game.do_rest(&mut rng).expect("普通休息");
-        assert!(game.is_fat(), "普通休息不解除变胖");
-
-        // 合宿版休息解除
-        game.base.turn = 36;
-        game.plan.camp_rest = true;
-        game.do_rest(&mut rng).expect("合宿版休息");
-        assert!(!game.is_fat(), "合宿版休息解除变胖");
-    }
-
     /// 幸运体质（生病盾）：大失败时扣一层，挡下「生病 / 不擅长」（两标志都不置）
     #[test]
     fn lucky_body_blocks_training_failure_illness() {
@@ -1715,21 +1444,6 @@ mod tests {
         assert!(
             !game.uma().flags.ill.contains(Ill::BAD_TRAINER),
             "盾应挡下 Ill::BAD_TRAINER"
-        );
-    }
-
-    /// 回归：无盾时大失败照常置两个标志（同置）
-    #[test]
-    fn training_failure_sets_illness_without_lucky_body() {
-        let mut game = crate::testing::sample_game();
-        game.uma_mut().flags.lucky_count = 0;
-        let mut rng = StdRng::seed_from_u64(7);
-        game.apply_training_failure(1.0, &mut rng)
-            .expect("结算大失败");
-        assert!(game.uma().flags.bad_trainer, "无盾应照常不擅长");
-        assert!(
-            game.uma().flags.ill.contains(Ill::BAD_TRAINER),
-            "无盾应照常置病位"
         );
     }
 

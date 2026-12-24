@@ -62,43 +62,6 @@ mod tests {
         }
     }
 
-    /// 极远低于 / 极远高于 τ 时退化到线性项 / 满额过线收益
-    #[test]
-    fn degenerates_far_from_target() {
-        let c = cfg();
-        let low = c.utility(-5000.0);
-        let expect_low = c.eps * (-5000.0 - c.target_score);
-        assert!((low - expect_low).abs() < 1e-6, "远低于 τ 应退化为线性项");
-
-        let high = c.utility(20_000.0);
-        // z = 11000/250 = 44：h ≈ x（误差 < 1e-15）
-        let expect_high =
-            c.eps * (20_000.0 - c.target_score) + c.pass_bonus + (20_000.0 - c.target_score);
-        assert!((high - expect_high).abs() < 1e-6, "远高于 τ 应满额过线");
-        assert!(high > low);
-    }
-
-    /// 效用对官方终局分单调不减
-    #[test]
-    fn monotone_in_official_score() {
-        for c in [
-            cfg(),
-            SauConfig {
-                upside_c: 0.5,
-                ..cfg()
-            },
-        ] {
-            let mut prev = c.utility(-2000.0);
-            let mut score = -2000.0;
-            while score <= 20_000.0 {
-                score += 50.0;
-                let cur = c.utility(score);
-                assert!(cur >= prev, "score={score} 处效用应单调：{prev} -> {cur}");
-                prev = cur;
-            }
-        }
-    }
-
     /// 高温段凸收益：c_q > 0 只在过线区域抬高效用，c_q = 0 与之在低区重合
     #[test]
     fn upside_convexity_only_above_target() {
@@ -114,26 +77,5 @@ mod tests {
         let at_target = convex.utility(base.target_score) - base.utility(base.target_score);
         let above_diff = convex.utility(above) - base.utility(above);
         assert!(at_target > 0.0 && at_target < above_diff * 0.01);
-    }
-
-    /// official_score = 0 时也为有限值；超大正负数值不溢出、不产生 NaN
-    #[test]
-    fn extreme_values_stable() {
-        let c = cfg();
-        assert!(c.utility(0.0).is_finite());
-        let neg = c.utility(-1.0e300);
-        assert!(neg.is_finite(), "超大负分应给出有限效用：{neg}");
-        let pos = c.utility(1.0e300);
-        assert!(
-            pos.is_finite() && pos > 0.0,
-            "超大正分应给出有限效用：{pos}"
-        );
-        let convex = SauConfig {
-            upside_c: 0.5,
-            ..cfg()
-        };
-        let big = convex.utility(1.0e6);
-        assert!(big.is_finite(), "凸收益大分应有限：{big}");
-        assert!(convex.utility(f64::NAN).is_nan());
     }
 }

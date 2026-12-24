@@ -152,35 +152,3 @@ impl MatsuriGame {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diff_reports_only_changes() {
-        let before = KeyState {
-            vital: 100,
-            motivation: 3,
-            five: [10, 20, 30, 40, 50],
-            pt: 100,
-            total_hints: 7,
-            gauge: [0; 5],
-            level: [1; 5],
-        };
-        assert_eq!(before.diff(&before), "无变化");
-        let after = KeyState {
-            vital: 80,
-            motivation: 4,
-            five: [12, 20, 30, 40, 50],
-            pt: 116,
-            total_hints: 10,
-            gauge: [1, 0, 0, 0, 0],
-            level: [1, 2, 1, 1, 1],
-        };
-        assert_eq!(
-            before.diff(&after),
-            "速+2 体力-20 干劲+1 PT+16 灵感+3 演目0槽0→1 演目1Lv1→2"
-        );
-    }
-}

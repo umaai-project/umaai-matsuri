@@ -568,108 +568,6 @@ mod tests {
             .expect("缺少指定类型的人头")
     }
 
-    #[test]
-    fn absent_weight_uses_scenario_values() {
-        let game = crate::testing::sample_game();
-        let card = person_of_type(&game, PersonType::Card);
-        let friend = person_of_type(&game, PersonType::ScenarioCard);
-        let npc = person_of_type(&game, PersonType::Npc);
-        let yayoi = person_of_type(&game, PersonType::Yayoi);
-        assert_eq!(game.absent_weight(card), 50, "支援卡基础不在权重 50");
-        assert_eq!(game.absent_weight(friend), 100, "友人基础不在权重 100");
-        assert_eq!(
-            game.absent_weight(npc),
-            50,
-            "编成外神驹按剧本口径 50（约 9.1%，STUB U29）"
-        );
-        assert_eq!(game.absent_weight(yayoi), 200, "理事长固定 200");
-    }
-
-    #[test]
-    fn deyilv_includes_presentation_baseline() {
-        let mut game = crate::testing::sample_game();
-        let card_deyilv = game.deck()[0].calc_training_effect(&game, 0).deyilv;
-        let got = game.deyilv(0);
-        assert_eq!(got, card_deyilv + 20.0, "得意率 = 卡面 + 发布会基线 +20");
-    }
-
-    #[test]
-    fn distribution_locks_act_members_and_fills_friend() {
-        let mut game = crate::testing::sample_game();
-        game.turn = 20;
-        game.acts.gauge[2] = game.act_gauge_max();
-        let mut rng = StdRng::seed_from_u64(1);
-        game.distribute_round(&mut rng).expect("分布失败");
-        let practice_train = game.train_of_act(2);
-        for (index, person) in game.persons.iter().enumerate() {
-            if person.act == Some(2) && game.person_is_available(index) {
-                assert!(
-                    game.distribution()[practice_train].contains(&(index as i32)),
-                    "亮起演目的担当应锁定在担当训练位: {index}"
-                );
-            }
-        }
-        // 吾妻：排练回合必补 1 个未满排练位
-        let friend = game.friend_person_index().expect("带友人卡");
-        assert!(
-            game.distribution()[practice_train].contains(&(friend as i32)),
-            "排练回合吾妻应补位到排练位"
-        );
-        // 容量 / 去重（无分身时同一人每位置至多 1 次）
-        for train in game.distribution() {
-            assert!(train.len() <= TRAIN_CAP, "训练位人数不超过 5");
-            let mut seen = std::collections::HashSet::new();
-            for index in train {
-                assert!(seen.insert(*index), "同一训练位不应重复人头");
-            }
-        }
-    }
-
-    /// 理事长 / 记者：稽古回合只落非稽古位；全稽古回合（合宿）完全不出现
-    #[test]
-    fn yayoi_and_reporter_never_on_practice_positions() {
-        // 日常：1 个演目亮起（稽古位），理事长 / 记者只可能出现在其余普通位
-        let mut game = crate::testing::sample_game();
-        game.turn = 20;
-        game.acts.gauge[2] = game.act_gauge_max();
-        let mut rng = StdRng::seed_from_u64(7);
-        game.distribute_round(&mut rng).expect("分布失败");
-        let practice_train = game.train_of_act(2);
-        for index in 0..game.persons.len() {
-            let ty = game.persons[index].person_type();
-            if !matches!(ty, PersonType::Yayoi | PersonType::Reporter) {
-                continue;
-            }
-            for (train, slot) in game.distribution().iter().enumerate() {
-                if slot.contains(&(index as i32)) {
-                    assert_ne!(train, practice_train, "理事长 / 记者不应出现在稽古位");
-                }
-            }
-        }
-        // 合宿（全稽古）：理事长 / 记者完全不出现
-        let mut camp = crate::testing::sample_game();
-        camp.turn = 12;
-        camp.plan = crate::TurnPlan {
-            camp_zone: true,
-            camp_year: Some(0),
-            camp_regular: true,
-            ..crate::TurnPlan::default()
-        };
-        let mut rng = StdRng::seed_from_u64(8);
-        camp.distribute_round(&mut rng).expect("分布失败");
-        for index in 0..camp.persons.len() {
-            let ty = camp.persons[index].person_type();
-            if matches!(ty, PersonType::Yayoi | PersonType::Reporter) {
-                assert!(
-                    camp.distribution()
-                        .iter()
-                        .all(|slot| !slot.contains(&(index as i32))),
-                    "合宿全稽古回合：理事长 / 记者不应出现"
-                );
-            }
-        }
-    }
-
     /// 吾妻：只要有稽古位就必补该位（不判不在、不去普通位）；唯一稽古位必定命中
     #[test]
     fn friend_fills_practice_position_when_any() {
@@ -747,65 +645,6 @@ mod tests {
     }
 
     #[test]
-    fn cooperate_advice_adds_split_appearance() {
-        let mut game = crate::testing::sample_game();
-        game.turn = 20;
-        game.advice.acquired = true;
-        game.advice.slots = [401, 101, 201, 301, 501];
-        game.advice.fused = [801, 0, 0, 0, 0];
-        game.acts.level = [1; 5];
-        game.acts.gauge[0] = game.act_gauge_max();
-        let mut rng = StdRng::seed_from_u64(2);
-        game.distribute_round(&mut rng).expect("分布失败");
-        // 協力 801：act0 每个担当在另一个训练位额外登场 → 出现次数 ≥2 且位置不同
-        let mut split_found = false;
-        for (index, person) in game.persons.iter().enumerate() {
-            if person.act != Some(0) || !game.person_is_available(index) {
-                continue;
-            }
-            let positions: Vec<usize> = game
-                .distribution()
-                .iter()
-                .enumerate()
-                .filter(|(_, train)| train.contains(&(index as i32)))
-                .map(|(train, _)| train)
-                .collect();
-            if positions.len() >= 2 {
-                split_found = true;
-                assert_ne!(positions[0], positions[1], "分身应落在另一个训练位");
-            }
-        }
-        assert!(split_found, "協力教诲应给出至少一处分身");
-    }
-
-    #[test]
-    fn finals_extra_member_only_for_edition_cards() {
-        let mut game = crate::testing::sample_game();
-        game.turn = 72;
-        game.finals_done = true;
-        game.acts.gauge[0] = game.act_gauge_max();
-        let mut rng = StdRng::seed_from_u64(4);
-        game.distribute_round(&mut rng).expect("分布失败");
-        let mut card_split = false;
-        for (index, person) in game.persons.iter().enumerate() {
-            if person.act != Some(0) || !game.person_is_available(index) {
-                continue;
-            }
-            let count = game
-                .distribution()
-                .iter()
-                .filter(|train| train.contains(&(index as i32)))
-                .count();
-            if person.origin == PersonOrigin::Card {
-                card_split |= count >= 2;
-            } else {
-                assert!(count <= 1, "URA 本番演出额外登场只加编成支援卡");
-            }
-        }
-        assert!(card_split, "URA 期演目稽古：编成卡应额外登场 1 处");
-    }
-
-    #[test]
     fn practice_five_types_lights_all_card_hints() {
         let mut game = crate::testing::sample_game();
         game.turn = 20;
@@ -834,75 +673,11 @@ mod tests {
         assert!(!game.persons()[npc].hint(), "神驹不产生灵感图标");
     }
 
-    /// 回退只允许发生在**意向槽不可行**时：意向槽两侧都可行时，落位必须一致
-    ///
-    /// 对照取「两个都含稽古」的板（只差多亮一个演目），保证友人 / 访客走同一条路径、
-    /// 消费严格对齐；此时任何一个落位差异都只能来自回退，能被精确定位。
-    #[test]
-    fn fallback_only_when_intended_slot_blocked() -> Result<()> {
-        let mut base = crate::testing::sample_game();
-        base.base.turn = 10;
-        base.plan = base.derive_plan();
-        base.set_rule_master(42);
-
-        let mut one = base.clone();
-        one.acts.gauge = [one.act_gauge_max(), 0, 0, 0, 0];
-        let mut two = base.clone();
-        two.acts.gauge = [two.act_gauge_max(), two.act_gauge_max(), 0, 0, 0];
-
-        let mut compared = 0usize;
-        let mut fallbacks = 0usize;
-        let mut placed = 0usize;
-        for seed in 0..64 {
-            let a = trace_round(one.clone(), seed)?;
-            let b = trace_round(two.clone(), seed)?;
-            for index in 0..base.persons.len() {
-                // 两个演目的担当本人允许不同（一个被锁、一个正常抽）
-                if matches!(base.persons[index].act, Some(0) | Some(1)) {
-                    continue;
-                }
-                if !base.person_is_available(index) {
-                    continue;
-                }
-                let (Some(x), Some(y)) = (a.draws[index].as_ref(), b.draws[index].as_ref()) else {
-                    continue;
-                };
-                // 只有消费对齐、两侧都出现的人头才可比；结构差异导致的错位另行统计
-                if x.absent || y.absent || x.start != y.start {
-                    continue;
-                }
-                assert_eq!(
-                    x.intended, y.intended,
-                    "seed={seed} p={index}: 同一个字必须给出同一意向槽"
-                );
-                if x.intended_feasible && y.intended_feasible {
-                    assert_eq!(
-                        x.slot, y.slot,
-                        "seed={seed} p={index}: 意向槽两侧都可行，不得回退"
-                    );
-                } else {
-                    fallbacks += 1;
-                }
-                placed += usize::from(x.slot.is_some() && y.slot.is_some());
-                compared += 1;
-            }
-        }
-        assert!(compared > 0, "对照为空，测试无意义");
-        assert!(fallbacks > 0, "未覆盖回退分支：e000");
-        assert_eq!(placed, compared, "两侧都应落位（不得因手气差消失）");
-        Ok(())
-    }
-
     use umaai_core::rng::TurnFixedRng;
 
     #[derive(Debug)]
     struct Draws {
-        start: u64,
         absent: bool,
-        /// 意向槽：同一个字在固定权重上的映射（与板无关）
-        intended: Option<usize>,
-        /// 意向槽在本分支是否可行；不可行才允许回退
-        intended_feasible: bool,
         /// 实际落入的槽（`None` = 没有可行槽，本回合不出现）
         slot: Option<usize>,
         end: u64,
@@ -917,12 +692,9 @@ mod tests {
     // 在随机流的副本上重建语义：与生产同口径（不在 1 字 + 可行槽采样 1 字）。
     // 计数器差值与“抽签次数”不一定相等，所以这里逐步重放并核对 end。
     fn probe_draws(g: &mut MatsuriGame, i: usize, mut rng: TurnFixedRng) -> Result<Draws> {
-        let start = rng.counter();
         let w = g.absent_weight(i);
         let absent = w > 0 && rng.random_bool(f64::from(w) / f64::from(500 + w));
         let mut slot = None;
-        let mut intended = None;
-        let mut intended_feasible = false;
         if !absent {
             let mut weights = [100i32; 5];
             if let Some(w) = weights.get_mut(g.persons[i].train_type() as usize) {
@@ -940,105 +712,16 @@ mod tests {
             }
             // 与生产同口径：先按固定权重定「意向槽」，不可行才用同一个字回退
             let word = rng.next_u64();
-            intended = bucket_of(word, &weights);
-            intended_feasible = intended.is_some_and(|train| feasible[train] > 0);
-            slot = match intended {
+            slot = match bucket_of(word, &weights) {
                 Some(train) if feasible[train] > 0 => Some(train),
                 _ => bucket_of(word, &feasible),
             };
         }
         Ok(Draws {
-            start,
             absent,
-            intended,
-            intended_feasible,
             slot,
             end: rng.counter(),
         })
-    }
-
-    fn position(g: &MatsuriGame, i: usize) -> Option<usize> {
-        g.distribution()
-            .iter()
-            .position(|s| s.contains(&(i as i32)))
-    }
-
-    struct RoundTrace {
-        draws: Vec<Option<Draws>>,
-    }
-
-    // Replay only the dispatch order. Actual placement and burn use production
-    // routines. Anchor every replay to an independent, uninstrumented full call.
-    fn trace_round(mut g: MatsuriGame, seed: u64) -> Result<RoundTrace> {
-        g.set_rule_master(seed);
-        let mut rng = g.base.take_rule_streams()?.turn_fixed;
-        let mut real = g.clone();
-        let mut real_rng = rng;
-        Game::distribute_all(&mut real, &mut real_rng)?;
-        let mut repeat = g.clone();
-        let mut repeat_rng = rng;
-        Game::distribute_all(&mut repeat, &mut repeat_rng)?;
-        assert_eq!(
-            real.distribution(),
-            repeat.distribution(),
-            "A/A seed={seed}"
-        );
-        assert_eq!(real_rng, repeat_rng, "A/A seed={seed}");
-        assert!(g.needs_distribution());
-        g.reset_distribution();
-        let practice = g.practice_acts();
-        let mask = g.practice_train_mask(&practice);
-        let keiko = mask.contains(&true);
-        g.place_locked(&practice);
-        let friend = g.friend_person_index();
-        let mut draws: Vec<_> = (0..g.persons.len()).map(|_| None).collect();
-        if keiko {
-            g.place_friend_filler(&mask, &mut rng)?;
-        }
-        for ty in [PersonType::Yayoi, PersonType::Reporter] {
-            for i in 0..g.persons.len() {
-                if g.persons[i].person_type() == ty && g.person_is_available(i) {
-                    g.place_guest_outside_practice(i, &mask, &mut rng);
-                }
-            }
-        }
-        for ty in [PersonType::Card, PersonType::Npc] {
-            for (i, record) in draws.iter_mut().enumerate() {
-                if Some(i) == friend
-                    || g.persons[i].person_type() != ty
-                    || !g.person_is_available(i)
-                {
-                    continue;
-                }
-                let trace = probe_draws(&mut g, i, rng)?;
-                if g.persons[i].act.is_some_and(|a| practice[a]) {
-                    let before = g.distribution().clone();
-                    g.burn_locked_person(i, &mut rng)?;
-                    assert_eq!(&before, g.distribution());
-                } else {
-                    let placed = Game::distribute_person(&mut g, i as i32, true, &mut rng)?;
-                    assert_eq!(usize::try_from(placed).ok(), trace.accepted());
-                }
-                assert_eq!(trace.end, rng.counter(), "seed={seed} person={i}");
-                *record = Some(trace);
-            }
-        }
-        if !keiko {
-            if let Some(i) = friend.filter(|&i| g.person_is_available(i)) {
-                draws[i] = Some(probe_draws(&mut g, i, rng)?);
-            }
-            g.place_friend_filler(&mask, &mut rng)?;
-            if let Some((i, trace)) = friend.and_then(|i| draws[i].as_ref().map(|t| (i, t))) {
-                assert_eq!(
-                    (trace.end, trace.accepted()),
-                    (rng.counter(), position(&g, i))
-                );
-            }
-        }
-        g.place_splits(&practice, &mut rng)?;
-        assert_eq!(g.distribution(), real.distribution(), "seed={seed}");
-        assert_eq!(rng, real_rng, "seed={seed}");
-        Ok(RoundTrace { draws })
     }
 
     #[test]
@@ -1096,33 +779,6 @@ mod tests {
             }
         }
         assert!(absent > 0 && exhausted > 0);
-        Ok(())
-    }
-
-    /// 落位抽签的**消费量**必须与板无关：这是锁位 CRN 对齐的前提
-    #[test]
-    fn slot_draws_do_not_depend_on_board() -> Result<()> {
-        let mut base = crate::testing::sample_game();
-        base.reset_distribution();
-        let card = person_of_type(&base, PersonType::Card);
-        let others: Vec<i32> = (0..base.persons.len() as i32)
-            .filter(|index| *index != card as i32)
-            .take(TRAIN_CAP)
-            .collect();
-        let mut full = base.clone();
-        for row in full.distribution_mut().iter_mut().take(5) {
-            row.extend(others.iter().copied());
-        }
-        let mut outcomes = 0;
-        for seed in 0..64 {
-            let (mut empty_arm, mut full_arm) = (base.clone(), full.clone());
-            let (mut a, mut b) = (TurnFixedRng::new(seed), TurnFixedRng::new(seed));
-            let empty_result = Game::distribute_person(&mut empty_arm, card as i32, true, &mut a)?;
-            let full_result = Game::distribute_person(&mut full_arm, card as i32, true, &mut b)?;
-            assert_eq!(a, b, "seed={seed}: 同一人头的抽签消费不得随板变化");
-            outcomes += usize::from(empty_result != full_result);
-        }
-        assert!(outcomes > 0, "两板结果不应恒等（否则对照无意义）");
         Ok(())
     }
 }

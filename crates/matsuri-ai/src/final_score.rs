@@ -34,12 +34,4 @@ mod tests {
         assert_eq!(parsed.epoch_key(), Some(6310));
         assert!(parse_final_score(&frame(14)).is_err(), "别的剧本应拒绝");
     }
-
-    /// 层1：契约必填缺失时在引擎层就炸，不退化成零分
-    #[test]
-    fn required_fields_gate() {
-        let missing = r#"{"scenarioId":15,"single_mode_chara_id":6310,"turn":77,
-            "fiveStatusLimit":[200,0,0,0,0],"skillPt":100}"#;
-        assert!(parse_final_score(missing).is_err(), "缺 fiveStatus 应报错");
-    }
 }

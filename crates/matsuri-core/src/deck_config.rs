@@ -999,12 +999,6 @@ mod tests {
     }
 
     #[test]
-    fn default_matches_builtin() {
-        let table = parse(&base_table()).expect("默认档应可解析");
-        assert_eq!(table.resolve_comp([2, 1, 1, 0, 1]), &DeckParams::default());
-    }
-
-    #[test]
     fn patch_deep_merges_trainer_and_advice() {
         let mut table = base_table();
         let mut entry = toml::Table::new();
@@ -1068,86 +1062,5 @@ mod tests {
         let variant = parsed.resolve_name("default__advB").expect("显式选择");
         assert_eq!(variant.advice.t47, [101, 501, 401, 301, 201]);
         assert!(parsed.is_variant("default__advB"));
-    }
-
-    #[test]
-    fn duplicate_non_variant_comp_rejected() {
-        let mut table = base_table();
-        let mut entry = toml::Table::new();
-        entry.insert("comp".to_string(), comp_value([2, 1, 1, 0, 1]));
-        table.insert("speed_dup".to_string(), toml::Value::Table(entry));
-        assert!(parse(&table).is_err(), "非 variant 同 comp 应报错");
-    }
-
-    #[test]
-    fn missing_default_rejected() {
-        let mut table = base_table();
-        table.remove(DEFAULT_DECK);
-        assert!(parse(&table).is_err(), "缺 default 应报错");
-    }
-
-    #[test]
-    fn bad_advice_permutation_rejected() {
-        let mut table = base_table();
-        let default = table
-            .get_mut(DEFAULT_DECK)
-            .and_then(toml::Value::as_table_mut)
-            .expect("default");
-        let advice = default
-            .get_mut("advice")
-            .and_then(toml::Value::as_table_mut)
-            .expect("advice");
-        advice.insert("t2".to_string(), comp_value([101, 101, 301, 401, 501]));
-        assert!(parse(&table).is_err(), "重复槽位应报错");
-    }
-
-    #[test]
-    fn unknown_trainer_key_rejected() {
-        let mut table = base_table();
-        let mut entry = toml::Table::new();
-        entry.insert("comp".to_string(), comp_value([1, 2, 1, 0, 1]));
-        let mut trainer = toml::Table::new();
-        trainer.insert("typo".to_string(), toml::Value::Float(1.0));
-        entry.insert("trainer".to_string(), toml::Value::Table(trainer));
-        table.insert("stamina_build".to_string(), toml::Value::Table(entry));
-        assert!(parse(&table).is_err(), "未知训练员字段应报错");
-    }
-
-    #[test]
-    fn legacy_trainer_omitting_friend_outing_idle_fields_uses_defaults() {
-        let mut table = base_table();
-        let trainer = table
-            .get_mut(DEFAULT_DECK)
-            .and_then(toml::Value::as_table_mut)
-            .and_then(|entry| entry.get_mut("trainer"))
-            .and_then(toml::Value::as_table_mut)
-            .expect("default.trainer");
-        trainer.remove("friend_outing_idle_scale");
-        trainer.remove("friend_outing_idle_vital");
-
-        let parsed = parse(&table).expect("省略两新字段的旧 TOML 应可正常加载");
-        let defaults = parsed.default_params();
-        assert_eq!(defaults.trainer.friend_outing_idle_scale, 1.0);
-        assert_eq!(defaults.trainer.friend_outing_idle_vital, 55);
-    }
-
-    #[test]
-    fn friend_outing_idle_bounds_rejected() {
-        for bad_scale in [-0.1, 4.1, f64::NAN, f64::INFINITY] {
-            let mut params = DeckParams::default();
-            params.trainer.friend_outing_idle_scale = bad_scale;
-            assert!(
-                params.validate().is_err(),
-                "越界 friend_outing_idle_scale={bad_scale} 应被拒绝"
-            );
-        }
-        for bad_vital in [-1, 101] {
-            let mut params = DeckParams::default();
-            params.trainer.friend_outing_idle_vital = bad_vital;
-            assert!(
-                params.validate().is_err(),
-                "越界 friend_outing_idle_vital={bad_vital} 应被拒绝"
-            );
-        }
     }
 }

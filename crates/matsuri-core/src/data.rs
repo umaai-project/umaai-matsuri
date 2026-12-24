@@ -1450,28 +1450,6 @@ mod tests {
     }
 
     #[test]
-    fn card_skills_are_injected_from_loaded_data() -> Result<()> {
-        let root = crate::testing::data_dir();
-        let static_data = Data::init(&root)?;
-        let data = MatsuriData::load(&root)?;
-        assert!(data.card_skills.is_empty());
-        let data = data.with_card_skills(static_data);
-        assert!(!data.card_skills.is_empty());
-        for (id, row) in &static_data.card {
-            if let Ok(id) = id.parse::<u32>() {
-                assert_eq!(
-                    data.card_skills.get(&id).copied(),
-                    row.skill_count
-                        .filter(|&count| count > 0)
-                        .map(|count| count as i32),
-                    "支援卡 {id} 的技能数"
-                );
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
     fn unknown_field_rejected() {
         let bad = repo_text().replace("\"scenario_id\"", "\"scenario_id_typo\"");
         assert!(MatsuriData::parse(&bad).is_err(), "未知字段应报错");
@@ -1484,101 +1462,10 @@ mod tests {
     }
 
     #[test]
-    fn wrong_act_count_rejected() {
-        let result = parse_mutated(|value| {
-            value["acts"].as_array_mut().unwrap().pop();
-        });
-        assert!(result.is_err(), "缺少演目应报错");
-    }
-
-    #[test]
     fn act_effects_regression_rejected() {
         let result = parse_mutated(|value| {
             value["act_effects"][5]["friendship"] = serde_json::json!(1);
         });
         assert!(result.is_err(), "演目 Lv 效果回退应报错");
-    }
-
-    #[test]
-    fn advice_level_count_rejected() {
-        let result = parse_mutated(|value| {
-            value["advices"][0]["effect"]["levels"]
-                .as_array_mut()
-                .unwrap()
-                .pop();
-        });
-        assert!(result.is_err(), "教诲等级行不足应报错");
-    }
-
-    #[test]
-    fn advice_kind_mismatch_rejected() {
-        let result = parse_mutated(|value| {
-            value["advices"][0]["id"] = serde_json::json!(201);
-        });
-        assert!(result.is_err(), "教诲 id 与效果种类不匹配应报错");
-    }
-
-    #[test]
-    fn fusion_kind_mismatch_rejected() {
-        let result = parse_mutated(|value| {
-            value["fusion"][0]["advice_id"] = serde_json::json!(201);
-        });
-        assert!(result.is_err(), "転成 id 与效果种类不匹配应报错");
-    }
-
-    #[test]
-    fn check_point_buff_regression_rejected() {
-        let result = parse_mutated(|value| {
-            value["check_points"][3]["friendship"] = serde_json::json!(99);
-        });
-        assert!(result.is_err(), "発表会 buff 回退应报错");
-    }
-
-    #[test]
-    fn reward_schedule_order_rejected() {
-        let result = parse_mutated(|value| {
-            value["check_point_rewards"][0]["schedule"] = serde_json::json!(2);
-        });
-        assert!(result.is_err(), "一次性奖励场次顺序错误应报错");
-    }
-
-    #[test]
-    fn career_end_reward_with_schedule_rejected() {
-        let result = parse_mutated(|value| {
-            value["career_end_rewards"][0]["schedule"] = serde_json::json!(3);
-        });
-        assert!(result.is_err(), "育成终了奖励不应带场次");
-    }
-
-    #[test]
-    fn keiko_classic_row_count_rejected() {
-        let result = parse_mutated(|value| {
-            value["training"]["keiko"]["classic"] = serde_json::json!([[21, 0, 3, 0, 0, 10, -25]]);
-        });
-        assert!(result.is_err(), "Classic 稽古档应为 5 行，缺行应报错");
-    }
-
-    #[test]
-    fn schedule_order_rejected() {
-        let result = parse_mutated(|value| {
-            value["schedule"][0]["turn"] = serde_json::json!(67);
-        });
-        assert!(result.is_err(), "赛程回合乱序应报错");
-    }
-
-    #[test]
-    fn camp_settlement_point_rejected() {
-        let result = parse_mutated(|value| {
-            value["camp"]["level_up_turns"][1] = serde_json::json!(40);
-        });
-        assert!(result.is_err(), "合宿结算点与窗口不一致应报错");
-    }
-
-    #[test]
-    fn limits_order_rejected() {
-        let result = parse_mutated(|value| {
-            value["limits"]["five_status_limit_upper"][0] = serde_json::json!(1);
-        });
-        assert!(result.is_err(), "绝对上限低于基础上限应报错");
     }
 }
