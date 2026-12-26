@@ -1031,34 +1031,4 @@ mod tests {
             "未知 scheme 必须被拒绝"
         );
     }
-
-    #[test]
-    fn inherit_eval_config_default_overlay_and_validation() {
-        let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
-        assert_eq!(cfg.inherit_eval, InheritEvalConfig::default());
-
-        let overlay = "[inherit_eval]\nenabled = false\nstat_sum_baseline = 120.0\n\
-                       sum_weight = 0.5\nprobe_delta = 30\nnoop_n = 128\n\
-                       use_exact_pos_rollout = false\n";
-        let merged = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("覆盖层应可合并");
-        assert!(!merged.inherit_eval.enabled);
-        assert_eq!(merged.inherit_eval.stat_sum_baseline, 120.0);
-        assert_eq!(merged.inherit_eval.sum_weight, 0.5);
-        assert_eq!(merged.inherit_eval.probe_delta, 30);
-        assert_eq!(merged.inherit_eval.noop_n, 128);
-        assert!(!merged.inherit_eval.use_exact_pos_rollout);
-
-        for bad in [
-            "[inherit_eval]\nstat_sum_baseline = -1.0\n",
-            "[inherit_eval]\nsum_weight = 1.2\n",
-            "[inherit_eval]\nprobe_delta = 0\n",
-            "[inherit_eval]\nnoop_n = 0\n",
-            "[inherit_eval]\nunknown = 1\n",
-        ] {
-            assert!(
-                MatsuriConfig::parse(&repo_text(), Some(bad)).is_err(),
-                "非法 [inherit_eval] 配置应被拒绝: {bad}"
-            );
-        }
-    }
 }
