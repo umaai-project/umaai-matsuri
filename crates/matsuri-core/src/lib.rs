@@ -25,8 +25,8 @@ pub mod trainer;
 mod value;
 
 pub use config::{
-    AdviceCoarseConfig, ApexConfig, MatsuriConfig, Qie, SauConfig, ScoreConfig, SearchSchemeKind,
-    SkillEvalConfig,
+    AdviceCoarseConfig, ApexConfig, InheritEvalConfig, MatsuriConfig, Qie, SauConfig, ScoreConfig,
+    SearchSchemeKind, SkillEvalConfig,
 };
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};

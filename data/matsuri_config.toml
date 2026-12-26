@@ -132,6 +132,15 @@ post_inherit_fixed_tail = 7.0
 fallback_base_cost = 165.0
 fallback_card_dedup_ratio = 0.85
 
+# 在线继承事件实测评估参数（仅作用于在线搜索档 T30/T54 诊断报告，不动离线 [pre.inherit]）
+[inherit_eval]
+enabled = true
+stat_sum_baseline = 126.0
+sum_weight = 0.3
+probe_delta = 20
+noop_n = 256
+use_exact_pos_rollout = true
+
 # ---------- 卡组参数 ----------
 
 [decks.default]
