@@ -26,7 +26,7 @@ use matsuri_ai::{
     error_payload, resolve_live_root,
 };
 use matsuri_core::luck::{LuckP90Snapshot, P90Config, QuitReason, QuitStatus};
-use matsuri_core::{MatsuriConfig, MatsuriData, SearchCandidate};
+use matsuri_core::{InheritEvalReport, MatsuriConfig, MatsuriData, SearchCandidate};
 use umaai::{Config, FrameKind};
 use umaai_cli::render::term;
 use umaai_core::Data;
@@ -351,6 +351,9 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
             color,
         )?;
     }
+    if let Some(report) = &output.inherit_eval {
+        render_inherit_eval(stdout, report, color)?;
+    }
     if let Some(fusion) = record
         .extra
         .as_ref()
@@ -497,6 +500,55 @@ fn render_event_detail(
             choice_effect_label(group)
         )?;
     }
+    Ok(())
+}
+
+/// 在线继承事件（T30 / T54）实测算分紧凑摘要行
+fn render_inherit_eval(
+    stdout: &mut impl Write,
+    report: &InheritEvalReport,
+    color: bool,
+) -> Result<()> {
+    let total = report.total_score_delta.round() as i64;
+    let total_code = if total < 0 {
+        "31"
+    } else if total < 300 {
+        "33"
+    } else if total < 800 {
+        "32"
+    } else {
+        "92"
+    };
+    let stat_net = report.stat_score_delta.round() as i64;
+    let sum_part = report.sum_score_delta.round() as i64;
+    let pos_part = report.pos_score_delta.round() as i64;
+    let limit_part = report.limit_score_delta.round() as i64;
+    let skill_text = match &report.skill {
+        Some(skill) => format!(
+            "技能 {:+} [+{}技/+{}级]",
+            skill.score_delta.round() as i64,
+            skill.new_skill_count,
+            skill.existing_hints_delta + skill.new_hints_delta,
+        ),
+        None => "技能 缺失".to_string(),
+    };
+    writeln!(
+        stdout,
+        "[回合 {} 继承]总盈亏：{}（五维和 {} vs {:.0}，五维净 {:+} [量{:+}/位{:+}]{}，{}）",
+        report.turn,
+        paint(&format!("{total:+}"), Some(total_code), color),
+        report.five_status_sum,
+        report.stat_sum_baseline,
+        stat_net,
+        sum_part,
+        pos_part,
+        if report.five_status_limit_delta.iter().any(|&d| d > 0) || limit_part != 0 {
+            format!("，上限 {limit_part:+}")
+        } else {
+            String::new()
+        },
+        skill_text,
+    )?;
     Ok(())
 }
 

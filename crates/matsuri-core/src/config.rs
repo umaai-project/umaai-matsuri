@@ -40,6 +40,9 @@ pub struct MatsuriConfig {
     /// 终局评分参数（`[score]`）
     #[serde(default)]
     pub score: ScoreConfig,
+    /// 在线继承事件实测评估参数（`[inherit_eval]`）
+    #[serde(default)]
+    pub inherit_eval: InheritEvalConfig,
     /// 搜索蒸馏权重（独立 `distilled_{darc,apex}.toml`；`None` = 纯手写打分）
     ///
     /// `Arc` 共享只读权重，避免 rollout 克隆复制；加载时由 `Self::load` 按当前搜索方案从同目录读取。
@@ -523,6 +526,68 @@ impl SkillEvalConfig {
     }
 }
 
+/// 在线继承事件实测评估配置（`[inherit_eval]`）
+///
+/// 仅作用于在线搜索档 T30 / T54 的独立诊断评估，不影响离线模拟器 `[pre.inherit]` 结算。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InheritEvalConfig {
+    /// 是否启用在线继承评估（默认 `true`）
+    pub enabled: bool,
+    /// 五维增量总量基准线（默认 `126.0` = `21 × 6`）
+    pub stat_sum_baseline: f64,
+    /// 总量盈亏在五维综合净值中的权重 α ∈ `[0, 1]`（默认 `0.3`）
+    pub sum_weight: f64,
+    /// 估算五维单轴边际价值 $w_i(t)$ 的探针增量（须 `> 0`，默认 `20`）
+    pub probe_delta: i32,
+    /// CRN `no-op` 与各对照分支的 rollout 次数（须 `> 0`，默认 `256`）
+    pub noop_n: usize,
+    /// 是否额外执行实测五维增量的精确 CRN 差分（默认 `true`；关闭则用线性内积 `Σ w_i Δs_i`）
+    pub use_exact_pos_rollout: bool,
+}
+
+impl Default for InheritEvalConfig {
+    /// 与仓内默认层 `[inherit_eval]` 段同值
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            stat_sum_baseline: 126.0,
+            sum_weight: 0.3,
+            probe_delta: 20,
+            noop_n: 256,
+            use_exact_pos_rollout: true,
+        }
+    }
+}
+
+impl InheritEvalConfig {
+    /// 校验字段有限性与取值范围
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.stat_sum_baseline.is_finite() || self.stat_sum_baseline < 0.0 {
+            return Err(format!(
+                "stat_sum_baseline 应为非负有限数（当前 {}）",
+                self.stat_sum_baseline
+            ));
+        }
+        if !self.sum_weight.is_finite() || !(0.0..=1.0).contains(&self.sum_weight) {
+            return Err(format!(
+                "sum_weight 应在 [0, 1]（当前 {}）",
+                self.sum_weight
+            ));
+        }
+        if self.probe_delta <= 0 {
+            return Err(format!(
+                "probe_delta 必须大于 0（当前 {}）",
+                self.probe_delta
+            ));
+        }
+        if self.noop_n == 0 {
+            return Err("noop_n 必须大于 0".to_string());
+        }
+        Ok(())
+    }
+}
+
 /// 覆盖层：与默认层同构、字段全 `Option`（`None` = 沿用默认层）
 ///
 /// 卡组参数（`[decks.*]`）不提供玩家覆盖；覆盖层只调全局运行设置。
@@ -537,6 +602,8 @@ pub struct MatsuriConfigOverlay {
     p90: Option<P90Config>,
     /// 终局评分配置：给了就**整段替换**
     score: Option<ScoreConfig>,
+    /// 在线继承评估配置：给了就**整段替换**
+    inherit_eval: Option<InheritEvalConfig>,
 }
 
 impl OverlayConfig for MatsuriConfig {
@@ -554,6 +621,9 @@ impl OverlayConfig for MatsuriConfig {
         }
         if let Some(score) = overlay.score {
             self.score = score;
+        }
+        if let Some(inherit_eval) = overlay.inherit_eval {
+            self.inherit_eval = inherit_eval;
         }
     }
 
@@ -704,6 +774,9 @@ impl MatsuriConfig {
             .skill_eval
             .validate()
             .map_err(|msg| anyhow::anyhow!("score.skill_eval 配置非法: {msg}"))?;
+        self.inherit_eval
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("inherit_eval 配置非法: {msg}"))?;
         self.search
             .darc
             .validate()
@@ -807,6 +880,7 @@ impl Default for MatsuriConfig {
             search: SearchScopeConfig::default(),
             p90: P90Config::default(),
             score: ScoreConfig::default(),
+            inherit_eval: InheritEvalConfig::default(),
             distilled: None,
             rollout_distilled: None,
             advice_head: None,
