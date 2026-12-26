@@ -350,6 +350,7 @@ mod advice;
 mod apex;
 mod darc;
 mod game;
+pub mod inherit_eval;
 mod luck;
 pub mod sau;
 mod trainer;

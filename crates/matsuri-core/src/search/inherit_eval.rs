@@ -17,12 +17,10 @@ use serde::Serialize;
 use umaai_core::RolloutSeeds;
 use umasim::game::Game;
 
+use super::{CrnStateSample, MatsuriSearchTrainer};
 use crate::config::{InheritEvalConfig, SkillEvalConfig};
 use crate::game::MatsuriGame;
-use crate::search::{CrnStateSample, MatsuriSearchTrainer};
-use crate::skill_eval::{
-    DeckPoolPrior, OnlineSkillSnapshot, eval_skill_score_parts, qie_discount_of,
-};
+use crate::skill_eval::{DeckPoolPrior, eval_skill_score_parts, qie_discount_of};
 
 /// 继承事件实测技能池增量（不含 PT）
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -232,148 +230,134 @@ pub fn compute_skill_eval_monotonic(
     ((eff1 + ov1) - (eff0 + ov0)).max(0.0)
 }
 
-/// 在真实 T30 / T54 局面上执行反事实 CRN 继承事件评估
-///
-/// 调用方应传入已还原至 `Stage::Train` 的真实继承后局面 `post_game` 与独立派生的 `root_seed`；
-/// 本函数不修改 `post_game`，不消费外部决策 RNG，离线 `traits.rs` 保持零改动。
-pub fn evaluate_inherit(
-    trainer: &MatsuriSearchTrainer,
-    post_game: &MatsuriGame,
-    delta: &InheritObservedDelta,
-    cfg: &InheritEvalConfig,
-    root_seed: u64,
-) -> Result<InheritEvalReport> {
-    cfg.validate()
-        .map_err(|msg| anyhow::anyhow!("inherit_eval 配置非法: {msg}"))?;
-    ensure!(cfg.noop_n > 0, "inherit_eval.noop_n 必须大于 0");
+impl MatsuriSearchTrainer {
+    /// 在真实 T30 / T54 局面上执行反事实 CRN 继承事件评估
+    ///
+    /// 调用方应传入已还原至 `Stage::Train` 的真实继承后局面 `post_game` 与独立派生的 `root_seed`；
+    /// 本函数不修改 `post_game`，不消费外部决策 RNG，离线 `traits.rs` 保持零改动。
+    pub fn evaluate_inherit(
+        &self,
+        post_game: &MatsuriGame,
+        delta: &InheritObservedDelta,
+        cfg: &InheritEvalConfig,
+        root_seed: u64,
+    ) -> Result<InheritEvalReport> {
+        cfg.validate()
+            .map_err(|msg| anyhow::anyhow!("inherit_eval 配置非法: {msg}"))?;
+        ensure!(cfg.noop_n > 0, "inherit_eval.noop_n 必须大于 0");
 
-    let turn = post_game.turn();
-    let seeds = RolloutSeeds::from_root(root_seed);
+        let turn = post_game.turn();
+        let seeds = RolloutSeeds::from_root(root_seed);
+        let pre_skill = delta.skill.map(|s| {
+            (
+                s.pre_observed_n,
+                s.pre_observed_base_cost_sum,
+                s.pre_observed_hints,
+            )
+        });
+        let noop_game =
+            post_game.rollback_inherit(delta.five_status, delta.five_status_limit, pre_skill);
+        let noop_samples = self.eval_state_crn_samples(&noop_game, &seeds, cfg.noop_n);
+        let (noop_count, mean_terminal_pt, mean_future_hints) = summarize_noop(&noop_samples)?;
 
-    let noop_game = build_noop_game(post_game, delta);
-    let noop_samples = trainer.eval_state_crn_samples(&noop_game, &seeds, cfg.noop_n);
-    let (noop_count, mean_terminal_pt, mean_future_hints) = summarize_noop(&noop_samples)?;
-
-    // 新上限基准：仅当五维上限实际变化时才多跑 1 组 CRN rollout
-    let has_limit_delta = delta.five_status_limit.iter().any(|&d| d > 0);
-    let (with_limit_game, with_limit_samples, limit_score_delta) = if has_limit_delta {
-        let mut g = noop_game.clone();
-        g.uma_mut().five_status_limit = post_game.uma().five_status_limit;
-        let samples = trainer.eval_state_crn_samples(&g, &seeds, cfg.noop_n);
-        let diff = paired_score_diff(&samples, &noop_samples).unwrap_or(0.0);
-        (g, samples, diff)
-    } else {
-        (noop_game, noop_samples, 0.0)
-    };
-
-    // 5 轴边际价值 w_i(t)（在实测新上限 `with_limit_game` 上探测）
-    let mut axis_weights = [0.0_f64; 5];
-    for (axis, slot) in axis_weights.iter_mut().enumerate() {
-        let cur = with_limit_game.uma().five_status[axis];
-        let lim = with_limit_game.uma().five_status_limit[axis];
-        let step = cfg.probe_delta.min((lim - cur).max(0));
-        if step <= 0 {
-            *slot = 0.0;
-            continue;
-        }
-        let mut probe_game = with_limit_game.clone();
-        probe_game.uma_mut().five_status[axis] = cur + step;
-        let probe_samples = trainer.eval_state_crn_samples(&probe_game, &seeds, cfg.noop_n);
-        if let Some(diff) = paired_score_diff(&probe_samples, &with_limit_samples) {
-            *slot = diff / f64::from(step);
-        }
-    }
-
-    // 精确五维位置差分（在实测新上限与继承前技能快照上施加实测五维增量）
-    let exact_pos_gain = if cfg.use_exact_pos_rollout {
-        if delta.five_status.iter().all(|&d| d == 0) {
-            Some(0.0)
+        // 新上限基准：仅当五维上限实际变化时才多跑 1 组 CRN rollout
+        let has_limit_delta = delta.five_status_limit.iter().any(|&d| d > 0);
+        let (with_limit_game, with_limit_samples, limit_score_delta) = if has_limit_delta {
+            let mut g = noop_game.clone();
+            g.uma_mut().five_status_limit = post_game.uma().five_status_limit;
+            let samples = self.eval_state_crn_samples(&g, &seeds, cfg.noop_n);
+            let diff = paired_score_diff(&samples, &noop_samples).unwrap_or(0.0);
+            (g, samples, diff)
         } else {
-            let mut exact_game = with_limit_game.clone();
-            let post_five = post_game.uma().five_status;
-            let post_lim = post_game.uma().five_status_limit;
-            for axis in 0..5 {
-                exact_game.uma_mut().five_status[axis] = post_five[axis].min(post_lim[axis]);
-            }
-            let exact_samples = trainer.eval_state_crn_samples(&exact_game, &seeds, cfg.noop_n);
-            paired_score_diff(&exact_samples, &with_limit_samples)
-        }
-    } else {
-        None
-    };
-
-    let stat_parts = compute_stat_eval_from_weights(
-        delta.five_status,
-        axis_weights,
-        exact_pos_gain,
-        cfg.stat_sum_baseline,
-        cfg.sum_weight,
-    );
-
-    let skill = delta.skill.map(|skill_delta| {
-        let q = qie_discount_of(&post_game.uma().flags);
-        let score_delta = compute_skill_eval_monotonic(
-            turn,
-            post_game.skill_pool_prior(),
-            &skill_delta,
-            mean_terminal_pt,
-            mean_future_hints,
-            q,
-            &post_game.config.score.skill_eval,
-        );
-        InheritSkillEvalReport {
-            new_skill_count: skill_delta.new_skill_count,
-            new_base_cost_sum: skill_delta.new_base_cost_sum,
-            existing_hints_delta: skill_delta.existing_hints_delta,
-            new_hints_delta: skill_delta.new_hints_delta,
-            terminal_pt_mean: mean_terminal_pt,
-            score_delta,
-        }
-    });
-
-    let total_score_delta =
-        stat_parts.stat_score_delta + limit_score_delta + skill.map_or(0.0, |s| s.score_delta);
-
-    Ok(InheritEvalReport {
-        turn,
-        five_status_delta: delta.five_status,
-        five_status_sum: delta.five_status.iter().sum(),
-        stat_sum_baseline: cfg.stat_sum_baseline,
-        five_status_limit_delta: delta.five_status_limit,
-        axis_weights,
-        mean_axis_weight: stat_parts.mean_axis_weight,
-        sum_score_delta: stat_parts.sum_score_delta,
-        pos_score_delta: stat_parts.pos_score_delta,
-        stat_score_delta: stat_parts.stat_score_delta,
-        limit_score_delta,
-        skill,
-        total_score_delta,
-        samples: noop_count,
-    })
-}
-
-/// 构造无继承基准局面 `s_noop`：扣回五维、属性上限与技能快照（保留真实回合与人头分布）
-fn build_noop_game(post_game: &MatsuriGame, delta: &InheritObservedDelta) -> MatsuriGame {
-    let mut noop = post_game.clone();
-    let post_five = post_game.uma().five_status;
-    let post_limit = post_game.uma().five_status_limit;
-    for axis in 0..5 {
-        let base_stat = (post_five[axis] - delta.five_status[axis].max(0)).max(0);
-        let base_limit = (post_limit[axis] - delta.five_status_limit[axis].max(0)).max(base_stat);
-        noop.uma_mut().five_status[axis] = base_stat;
-        noop.uma_mut().five_status_limit[axis] = base_limit;
-    }
-    if let (Some(skill_delta), Some(snap)) = (delta.skill, post_game.online_skill_snapshot()) {
-        let pre_snap = OnlineSkillSnapshot {
-            observed_turn: snap.observed_turn,
-            observed_n: skill_delta.pre_observed_n.max(0.0),
-            observed_base_cost_sum: skill_delta.pre_observed_base_cost_sum.max(0.0),
-            observed_hints: skill_delta.pre_observed_hints.max(0.0),
-            baseline_total_hints: noop.uma().total_hints,
+            (noop_game, noop_samples, 0.0)
         };
-        noop.set_online_skill_snapshot(Some(pre_snap));
+
+        // 5 轴边际价值 w_i(t)（在实测新上限 `with_limit_game` 上探测）
+        let mut axis_weights = [0.0_f64; 5];
+        for (axis, slot) in axis_weights.iter_mut().enumerate() {
+            let cur = with_limit_game.uma().five_status[axis];
+            let lim = with_limit_game.uma().five_status_limit[axis];
+            let step = cfg.probe_delta.min((lim - cur).max(0));
+            if step <= 0 {
+                *slot = 0.0;
+                continue;
+            }
+            let mut probe_game = with_limit_game.clone();
+            probe_game.uma_mut().five_status[axis] = cur + step;
+            let probe_samples = self.eval_state_crn_samples(&probe_game, &seeds, cfg.noop_n);
+            if let Some(diff) = paired_score_diff(&probe_samples, &with_limit_samples) {
+                *slot = diff / f64::from(step);
+            }
+        }
+
+        // 精确五维位置差分（在实测新上限与继承前技能快照上施加实测五维增量）
+        let exact_pos_gain = if cfg.use_exact_pos_rollout {
+            if delta.five_status.iter().all(|&d| d == 0) {
+                Some(0.0)
+            } else {
+                let mut exact_game = with_limit_game.clone();
+                let post_five = post_game.uma().five_status;
+                let post_lim = post_game.uma().five_status_limit;
+                for axis in 0..5 {
+                    exact_game.uma_mut().five_status[axis] = post_five[axis].min(post_lim[axis]);
+                }
+                let exact_samples = self.eval_state_crn_samples(&exact_game, &seeds, cfg.noop_n);
+                paired_score_diff(&exact_samples, &with_limit_samples)
+            }
+        } else {
+            None
+        };
+
+        let stat_parts = compute_stat_eval_from_weights(
+            delta.five_status,
+            axis_weights,
+            exact_pos_gain,
+            cfg.stat_sum_baseline,
+            cfg.sum_weight,
+        );
+
+        let skill_params = &self.rollout_config.score.skill_eval;
+        let skill = delta.skill.map(|skill_delta| {
+            let q = qie_discount_of(&post_game.uma().flags);
+            let score_delta = compute_skill_eval_monotonic(
+                turn,
+                post_game.skill_pool_prior(),
+                &skill_delta,
+                mean_terminal_pt,
+                mean_future_hints,
+                q,
+                skill_params,
+            );
+            InheritSkillEvalReport {
+                new_skill_count: skill_delta.new_skill_count,
+                new_base_cost_sum: skill_delta.new_base_cost_sum,
+                existing_hints_delta: skill_delta.existing_hints_delta,
+                new_hints_delta: skill_delta.new_hints_delta,
+                terminal_pt_mean: mean_terminal_pt,
+                score_delta,
+            }
+        });
+
+        let total_score_delta =
+            stat_parts.stat_score_delta + limit_score_delta + skill.map_or(0.0, |s| s.score_delta);
+
+        Ok(InheritEvalReport {
+            turn,
+            five_status_delta: delta.five_status,
+            five_status_sum: delta.five_status.iter().sum(),
+            stat_sum_baseline: cfg.stat_sum_baseline,
+            five_status_limit_delta: delta.five_status_limit,
+            axis_weights,
+            mean_axis_weight: stat_parts.mean_axis_weight,
+            sum_score_delta: stat_parts.sum_score_delta,
+            pos_score_delta: stat_parts.pos_score_delta,
+            stat_score_delta: stat_parts.stat_score_delta,
+            limit_score_delta,
+            skill,
+            total_score_delta,
+            samples: noop_count,
+        })
     }
-    noop
 }
 
 /// 汇总 `s_noop` 有效样本：返回 `(count, mean_terminal_pt, mean_future_hints_delta)`
@@ -561,8 +545,8 @@ mod tests {
             ..InheritEvalConfig::default()
         };
 
-        let report_a = evaluate_inherit(&trainer, &game, &delta, &eval_cfg, 777)?;
-        let report_b = evaluate_inherit(&trainer, &game, &delta, &eval_cfg, 777)?;
+        let report_a = trainer.evaluate_inherit(&game, &delta, &eval_cfg, 777)?;
+        let report_b = trainer.evaluate_inherit(&game, &delta, &eval_cfg, 777)?;
         assert_eq!(report_a, report_b, "同种子同局面必须逐位可复现");
         assert_eq!(report_a.turn, 54);
         assert_eq!(report_a.five_status_sum, 170);
@@ -578,7 +562,7 @@ mod tests {
         // PT 变动绝不改变 five_status_delta / stat_sum（接口不含 PT）
         let mut game_more_pt = game.clone();
         game_more_pt.uma_mut().skill_pt += 1000;
-        let report_pt = evaluate_inherit(&trainer, &game_more_pt, &delta, &eval_cfg, 777)?;
+        let report_pt = trainer.evaluate_inherit(&game_more_pt, &delta, &eval_cfg, 777)?;
         assert_eq!(report_pt.five_status_delta, delta.five_status);
         assert_eq!(report_pt.five_status_sum, 170);
         Ok(())

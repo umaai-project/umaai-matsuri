@@ -26,7 +26,7 @@ use matsuri_ai::{
     error_payload, resolve_live_root,
 };
 use matsuri_core::luck::{LuckP90Snapshot, P90Config, QuitReason, QuitStatus};
-use matsuri_core::{MatsuriConfig, MatsuriData, SearchCandidate};
+use matsuri_core::{InheritEvalReport, MatsuriConfig, MatsuriData, SearchCandidate};
 use umaai::{Config, FrameKind};
 use umaai_cli::render::term;
 use umaai_core::Data;
@@ -351,6 +351,9 @@ fn render_decision(stdout: &mut impl Write, output: &OnlineTurnOutput, color: bo
             color,
         )?;
     }
+    if let Some(report) = &output.inherit_eval {
+        render_inherit_eval(stdout, report, color)?;
+    }
     if let Some(fusion) = record
         .extra
         .as_ref()
@@ -497,6 +500,55 @@ fn render_event_detail(
             choice_effect_label(group)
         )?;
     }
+    Ok(())
+}
+
+/// 在线继承事件（T30 / T54）实测算分紧凑摘要行
+fn render_inherit_eval(
+    stdout: &mut impl Write,
+    report: &InheritEvalReport,
+    color: bool,
+) -> Result<()> {
+    let total = report.total_score_delta.round() as i64;
+    let total_code = if total < 0 {
+        "31"
+    } else if total < 300 {
+        "33"
+    } else if total < 800 {
+        "32"
+    } else {
+        "92"
+    };
+    let stat_net = report.stat_score_delta.round() as i64;
+    let sum_part = report.sum_score_delta.round() as i64;
+    let pos_part = report.pos_score_delta.round() as i64;
+    let limit_part = report.limit_score_delta.round() as i64;
+    let skill_text = match &report.skill {
+        Some(skill) => format!(
+            "技能 {:+} [+{}技/+{}级]",
+            skill.score_delta.round() as i64,
+            skill.new_skill_count,
+            skill.existing_hints_delta + skill.new_hints_delta,
+        ),
+        None => "技能 缺失".to_string(),
+    };
+    writeln!(
+        stdout,
+        "[回合 {} 继承]总盈亏：{}（五维和 {} vs {:.0}，五维净 {:+} [量{:+}/位{:+}]{}，{}）",
+        report.turn,
+        paint(&format!("{total:+}"), Some(total_code), color),
+        report.five_status_sum,
+        report.stat_sum_baseline,
+        stat_net,
+        sum_part,
+        pos_part,
+        if report.five_status_limit_delta.iter().any(|&d| d > 0) || limit_part != 0 {
+            format!("，上限 {limit_part:+}")
+        } else {
+            String::new()
+        },
+        skill_text,
+    )?;
     Ok(())
 }
 
@@ -815,5 +867,56 @@ mod tests {
         );
         assert!(!text.contains("P90需从T0开启"));
         assert!(text.contains("[建议退出：达标率过低(2/2)]"));
+    }
+
+    #[test]
+    fn render_inherit_eval_formats_with_and_without_skill() {
+        use super::{InheritEvalReport, render_inherit_eval};
+        use matsuri_core::InheritSkillEvalReport;
+
+        let report = InheritEvalReport {
+            turn: 30,
+            five_status_delta: [50, 30, 42, 20, 40],
+            five_status_sum: 182,
+            stat_sum_baseline: 126.0,
+            five_status_limit_delta: [95, 0, 0, 0, 0],
+            axis_weights: [2.0, 4.0, 5.0, 3.0, 4.0],
+            mean_axis_weight: 3.6,
+            sum_score_delta: 215.0,
+            pos_score_delta: 351.0,
+            stat_score_delta: 310.0,
+            limit_score_delta: 82.0,
+            skill: Some(InheritSkillEvalReport {
+                new_skill_count: 14,
+                new_base_cost_sum: 2310.0,
+                existing_hints_delta: 10,
+                new_hints_delta: 18,
+                terminal_pt_mean: 11_200.0,
+                score_delta: 220.0,
+            }),
+            total_score_delta: 612.0,
+            samples: 256,
+        };
+        let mut out = Vec::new();
+        render_inherit_eval(&mut out, &report, false).expect("render with skill");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("[回合 30 继承]总盈亏：+612"));
+        assert!(text.contains("五维和 182 vs 126"));
+        assert!(text.contains("五维净 +310 [量+215/位+351]"));
+        assert!(text.contains("上限 +82"));
+        assert!(text.contains("技能 +220 [+14技/+28级]"));
+
+        let no_skill = InheritEvalReport {
+            skill: None,
+            five_status_limit_delta: [0; 5],
+            limit_score_delta: 0.0,
+            total_score_delta: 310.0,
+            ..report
+        };
+        let mut out = Vec::new();
+        render_inherit_eval(&mut out, &no_skill, false).expect("render without skill");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("技能 缺失"));
+        assert!(!text.contains("上限"));
     }
 }

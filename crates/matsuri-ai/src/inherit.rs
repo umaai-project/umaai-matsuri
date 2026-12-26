@@ -11,7 +11,6 @@
 
 use std::collections::BTreeMap;
 
-use matsuri_core::inherit_eval::evaluate_inherit;
 use matsuri_core::skill_eval::CardSkillPool;
 use matsuri_core::{
     InheritEvalConfig, InheritEvalReport, InheritObservedDelta, InheritSkillDelta, MatsuriGame,
@@ -155,7 +154,9 @@ impl InheritTracker {
         let delta =
             self.extract_delta(post_frame, pool, fallback_base_cost, predicted_prev_five)?;
         let root_seed = rng::decision_seed(master, turn as u64, INHERIT_EVAL_SEED_SURFACE, 0);
-        let report = evaluate_inherit(trainer, post_game, &delta, cfg, root_seed).ok()?;
+        let report = trainer
+            .evaluate_inherit(post_game, &delta, cfg, root_seed)
+            .ok()?;
         self.cached_reports.insert(turn, report.clone());
         Some(report)
     }
