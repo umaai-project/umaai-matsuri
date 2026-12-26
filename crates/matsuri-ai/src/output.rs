@@ -10,7 +10,7 @@
 //! 由 `scenario_extra.score_source` 标明来源。
 
 use matsuri_core::luck::{LuckP90Snapshot, QuitStatus};
-use matsuri_core::{Action, MAX_TURN, MatsuriGame, MatsuriView, SearchSummary};
+use matsuri_core::{Action, InheritEvalReport, MAX_TURN, MatsuriGame, MatsuriView, SearchSummary};
 use serde_json::{Value, json};
 use umaai::DecisionRecord;
 use umaai::protocol::output as envelope;
@@ -66,6 +66,8 @@ pub struct OnlineTurnOutput {
     pub summary: Option<SearchSummary>,
     /// 本帧零漂移运气与 P90 早期重开快照（搜索档 `Train`/`Advice` 决策产出；手写档 / 跳过帧为 `None`）
     pub luck_p90: Option<LuckP90Snapshot>,
+    /// 本帧继承事件实测算分诊断报告（搜索档 T30 / T54 产出；其余回合与手写档为 `None`）
+    pub inherit_eval: Option<InheritEvalReport>,
 }
 
 impl OnlineTurnOutput {
@@ -163,6 +165,10 @@ impl OnlineTurnOutput {
                             json!((snap.p90_z * 1000.0).round() / 1000.0),
                         );
                         map.insert("quit_status".to_string(), json!(quit_str));
+                    }
+                    // 在线继承事件实测算分诊断报告（搜索档 T30 / T54）
+                    if let Some(report) = &self.inherit_eval {
+                        map.insert("inherit_eval".to_string(), json!(report));
                     }
                 }
                 envelope::DecisionEnvelope {
@@ -351,5 +357,56 @@ mod tests {
 
         let raw = projected_summary(&sample(82140.0, "LG9"), 32, 0);
         assert_eq!(raw.expected_score, 82140.0);
+    }
+
+    /// `inherit_eval` 非空时应写入 JSON `scenario_extra.inherit_eval`
+    #[test]
+    fn json_payload_includes_inherit_eval_in_scenario_extra() {
+        let game = matsuri_core::testing::sample_game();
+        let view = game.view();
+        let record = umaai::DecisionRecord::action_only("train", "速");
+        let report = InheritEvalReport {
+            turn: 30,
+            five_status_delta: [40, 20, 30, 20, 30],
+            five_status_sum: 140,
+            stat_sum_baseline: 126.0,
+            five_status_limit_delta: [95, 0, 0, 0, 0],
+            axis_weights: [2.0, 4.0, 5.0, 3.0, 4.0],
+            mean_axis_weight: 3.6,
+            sum_score_delta: 50.4,
+            pos_score_delta: 120.0,
+            stat_score_delta: 99.12,
+            limit_score_delta: 80.0,
+            skill: None,
+            total_score_delta: 179.12,
+            samples: 256,
+        };
+        let out = OnlineTurnOutput {
+            turn: 30,
+            epoch: 1,
+            scenario: "matsuri".to_string(),
+            frame_digest: 1,
+            story_id: None,
+            story_options: Vec::new(),
+            kind: TurnKind::Decision,
+            record: Some(record),
+            skip_reason: None,
+            notes: Vec::new(),
+            view,
+            search_backed: true,
+            verify: None,
+            game,
+            actions: Vec::new(),
+            candidate_scores: Vec::new(),
+            summary: None,
+            luck_p90: None,
+            inherit_eval: Some(report),
+        };
+        let payload = out.json_payload();
+        let ie = &payload["scenario_extra"]["inherit_eval"];
+        assert_eq!(ie["turn"], 30);
+        assert_eq!(ie["five_status_sum"], 140);
+        assert_eq!(ie["samples"], 256);
+        assert!(ie["skill"].is_null());
     }
 }

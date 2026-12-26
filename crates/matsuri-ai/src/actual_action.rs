@@ -303,6 +303,15 @@ impl PendingDecision {
         self.hand_index
     }
 
+    /// 返回指定候选动作下标对应的模拟器五维预测增量（无预览或越界时为 `None`）
+    #[must_use]
+    pub fn predicted_five_delta(&self, index: usize) -> Option<[i32; 5]> {
+        self.previews
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .map(|preview| preview.five_delta)
+    }
+
     /// 根据下一帧账本回推玩家实际执行的动作
     #[must_use]
     pub fn resolve_actual(&self, next_frame: &ParsedFrame) -> ActionMatch {
