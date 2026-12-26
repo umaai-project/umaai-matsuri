@@ -629,6 +629,11 @@ impl MatsuriGame {
         self.online_skill_snapshot
     }
 
+    /// 覆写在线帧实测技能池快照（供反事实 CRN 继承评估剥离技能池变化用）
+    pub(crate) fn set_online_skill_snapshot(&mut self, snapshot: Option<OnlineSkillSnapshot>) {
+        self.online_skill_snapshot = snapshot;
+    }
+
     /// 演目 Lv 上限（仅支持 SSR 吾妻 → 带友人档 10）
     #[must_use]
     pub fn act_level_cap(&self) -> i32 {

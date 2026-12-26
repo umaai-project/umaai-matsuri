@@ -363,3 +363,4 @@ mod tests_extra;
 pub(crate) use darc::*;
 pub use luck::ExternalLuck;
 use luck::*;
+pub(crate) use trainer::CrnStateSample;

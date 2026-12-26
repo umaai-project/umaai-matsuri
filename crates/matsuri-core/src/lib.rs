@@ -16,6 +16,7 @@ pub mod data;
 pub mod deck_config;
 pub mod game;
 mod heads;
+pub mod inherit_eval;
 pub mod luck;
 pub mod risk_config;
 pub mod search;
@@ -48,6 +49,9 @@ pub use heads::distilled_head::{
     self, DISTILLED_APEX_FILE, DISTILLED_CAND_DIM, DISTILLED_DARC_FILE, DISTILLED_GROUPS,
     DISTILLED_HIDDEN_DIM, DISTILLED_NON_TRAIN_CAND_INDICES, DISTILLED_STATE_DIM, DISTILLED_VERSION,
     DistilledPolicy,
+};
+pub use inherit_eval::{
+    InheritEvalReport, InheritObservedDelta, InheritSkillDelta, InheritSkillEvalReport,
 };
 pub use luck::{
     ActualChoiceInput, DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker, P90Config,
