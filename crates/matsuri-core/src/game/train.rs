@@ -1045,12 +1045,10 @@ impl MatsuriGame {
                     .position(|card| card.card_id == card_id)
             }
         });
-        let (hint_level, hint_count) = match card {
+        let (base_level, hint_count) = match card {
             Some(index) => {
-                let level = (1 + self.base.deck[index].card_value().hint_level + level_bonus)
-                    .min(5)
-                    .min(max_hint - self.base.deck[index].total_hints)
-                    .max(0);
+                let level =
+                    (1 + self.base.deck[index].card_value().hint_level + level_bonus).min(5);
                 // 灵感次数按**当前羁绊**现算（复用预计算阈值缓存，与闪彩无关）。
                 let count = 1 + if let Some(cache) = self.card_effects.get(index) {
                     cache
@@ -1066,7 +1064,20 @@ impl MatsuriGame {
             None => (1 + level_bonus, 1),
         };
         let mut skill_levels = 0;
-        for _ in 0..hint_count {
+        let mut first_hint_level = 0;
+        for hit in 0..hint_count {
+            // 每次命中按当前剩余容量重新钳位：多次命中（hint_count_bonus > 0）不得越单卡上限，
+            // 已超限时按 0 级走属性档，不反向扣减累计。
+            let hint_level = match card {
+                Some(index) => {
+                    let remaining = (max_hint - self.base.deck[index].total_hints).max(0);
+                    base_level.min(remaining)
+                }
+                None => base_level,
+            };
+            if hit == 0 {
+                first_hint_level = hint_level;
+            }
             // 全局灵感效率：把「单技能封顶」的期望损耗折算成确定性小数进位（不新增随机点）；
             // 每个事件独立折算，保证 cnt > 1 时不重复计账。
             let effective_level = if hint_level > 0 {
@@ -1078,7 +1089,7 @@ impl MatsuriGame {
             } else {
                 0
             };
-            let mut event = if rng.random_bool(attr_prob) || hint_level == 0 || effective_level == 0
+            let mut event = if rng.random_bool(attr_prob) || hint_level <= 0 || effective_level == 0
             {
                 umasim::game::hint_attr_event(
                     self.persons[person_index].train_type() as usize,
@@ -1103,7 +1114,7 @@ impl MatsuriGame {
             "【灵感发放】T{} person={} lv={} cnt={} skill={}",
             self.turn(),
             person_index,
-            hint_level,
+            first_hint_level,
             hint_count,
             skill_levels
         );
@@ -1444,6 +1455,65 @@ mod tests {
         assert!(
             !game.uma().flags.ill.contains(Ill::BAD_TRAINER),
             "盾应挡下 Ill::BAD_TRAINER"
+        );
+    }
+
+    /// 回归：多次灵感命中按每次剩余容量钳位，不越过单卡上限
+    #[test]
+    fn multi_hit_hint_is_clamped_per_hit() {
+        const INDEX: usize = 0;
+        let mut game = crate::testing::sample_game();
+        assert_eq!(
+            game.base.deck[INDEX].card_id, 30317,
+            "默认卡组首槽应为 30317"
+        );
+        game.base.add_friendship(&mut game.persons, INDEX, 80);
+        assert!(
+            game.base.deck[INDEX].friendship >= 80,
+            "羁绊跨过两次灵感门槛"
+        );
+        let card_id = game.base.deck[INDEX].card_id;
+        let max_hint = game
+            .data
+            .card_skills
+            .get(&card_id)
+            .map(|count| 5 * count)
+            .unwrap_or_else(|| {
+                umaai_core::Data::get()
+                    .expect("数据已初始化")
+                    .consts
+                    .max_hint_per_card
+            });
+        let base_level = (1 + game.base.deck[INDEX].card_value().hint_level).min(5);
+        // 留恰好一次命中的容量；第二次命中剩余额度为 0，应降级为属性灵感。
+        game.base.deck[INDEX].total_hints = max_hint - base_level;
+        let attr_prob = crate::game::event::cached_event_data()
+            .expect("事件数据已初始化")
+            .hint_attr;
+        let seed = (0..10_000_u64)
+            .find(|&seed| {
+                let mut rng = StdRng::seed_from_u64(seed);
+                !rng.random_bool(attr_prob) && !rng.random_bool(attr_prob)
+            })
+            .expect("应存在连续两次技能档的种子");
+        let mut rng = StdRng::seed_from_u64(seed);
+        game.unresolved_events.clear();
+        game.do_hint_with_bonus(INDEX, 0, &mut rng)
+            .expect("发放灵感");
+        assert_eq!(game.unresolved_events.len(), 2, "羁绊达门槛应发 2 条");
+        assert!(
+            game.unresolved_events[0].name.contains("技能"),
+            "首击为技能档: {}",
+            game.unresolved_events[0].name
+        );
+        assert!(
+            game.unresolved_events[1].name.contains("属性"),
+            "第二次剩余额度为 0 应走属性档: {}",
+            game.unresolved_events[1].name
+        );
+        assert_eq!(
+            game.base.deck[INDEX].total_hints, max_hint,
+            "总灵感不超过单卡上限"
         );
     }
 
