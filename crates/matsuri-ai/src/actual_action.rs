@@ -16,7 +16,8 @@ use matsuri_core::game::{Action, MatsuriGame};
 use matsuri_core::luck::{ActualChoiceInput, DecisionSurface};
 use matsuri_core::search::SearchSummary;
 
-use crate::frame::ParsedFrame;
+use crate::frame::{LastActionFrame, ParsedFrame};
+use crate::online::command_to_train;
 
 /// 预览最近邻匹配的绝对距离上限（超出则视为噪声过大，回落 `FallbackChosen`）
 const MAX_INFER_DIST: f64 = 180.0;
@@ -216,9 +217,13 @@ pub struct PendingDecision {
     chosen_index: usize,
     hand_index: usize,
     official_q: Vec<f64>,
+    /// 每候选相对手写基策的 CRN 配对确定性等价差 $\Delta\text{CE}_T$（不可用时为 `None`）
+    ce_delta_vs_hand: Vec<Option<f64>>,
     /// 该动作下标是否真实进入本次搜索候选表（防止教诲两段剪枝未评估槽用占位分算虚假遗憾）
     evaluated: Vec<bool>,
     unbiased_chosen_official: Option<f64>,
+    /// 本回合已捕获到的 `exec_command` 真值指令（防止后续 `check_event` 覆盖 `lastAction`）
+    observed_last_action: Option<LastActionFrame>,
     actions: Vec<Action>,
     pre: FrameLedgerSnapshot,
     previews: Vec<Option<SimGainPreview>>,
@@ -248,14 +253,21 @@ impl PendingDecision {
             pre.acts_advice = game.advice_slots();
         }
         let mut official_q = vec![summary.expected_score; actions.len()];
+        let mut ce_delta_vs_hand = vec![None; actions.len()];
         let mut evaluated = vec![false; actions.len()];
         for cand in &summary.candidates {
             if let Some(slot) = official_q.get_mut(cand.index) {
                 *slot = cand.official_score;
             }
+            if let Some(slot) = ce_delta_vs_hand.get_mut(cand.index) {
+                *slot = cand.ce_delta_vs_hand;
+            }
             if let Some(flag) = evaluated.get_mut(cand.index) {
                 *flag = true;
             }
+        }
+        if let Some(slot) = ce_delta_vs_hand.get_mut(summary.hand_index) {
+            *slot = Some(0.0);
         }
         let previews = if surface == DecisionSurface::Train {
             actions
@@ -271,8 +283,10 @@ impl PendingDecision {
             chosen_index: summary.chosen,
             hand_index: summary.hand_index,
             official_q,
+            ce_delta_vs_hand,
             evaluated,
             unbiased_chosen_official: summary.chosen_unbiased_official_score,
+            observed_last_action: None,
             actions: actions.to_vec(),
             pre,
             previews,
@@ -301,6 +315,45 @@ impl PendingDecision {
     #[must_use]
     pub fn hand_index(&self) -> usize {
         self.hand_index
+    }
+
+    /// 捕获与本挂起决策同回合的 `exec_command` 真值指令（避免后续事件帧覆盖 `lastAction`）
+    pub fn observe_last_action(&mut self, frame: &ParsedFrame) {
+        if self.surface != DecisionSurface::Train {
+            return;
+        }
+        if let Some(last) = frame.last_action.as_ref()
+            && last.turn == Some(self.turn)
+            && last.endpoint.as_deref() == Some("exec_command")
+        {
+            self.observed_last_action = Some(last.clone());
+        }
+    }
+
+    /// 计算本步实际动作对应的操作分增量（优先 CRN 配对 $\Delta\text{CE}_T$，不可用时回落官方均分差）
+    #[must_use]
+    pub fn skill_delta(&self, matched: ActionMatch) -> Option<f64> {
+        let effective_index = if self.evaluated.get(matched.index).copied().unwrap_or(false) {
+            matched.index
+        } else {
+            self.chosen_index
+        };
+        if effective_index == self.hand_index {
+            return Some(0.0);
+        }
+        if let Some(delta) = self
+            .ce_delta_vs_hand
+            .get(effective_index)
+            .copied()
+            .flatten()
+            .filter(|v| v.is_finite())
+        {
+            return Some(delta);
+        }
+        let hand_q = *self.official_q.get(self.hand_index)?;
+        let actual_q = *self.official_q.get(effective_index)?;
+        let diff = actual_q - hand_q;
+        diff.is_finite().then_some(diff)
     }
 
     /// 返回指定候选动作下标对应的模拟器五维预测增量（无预览或越界时为 `None`）
@@ -397,6 +450,38 @@ impl PendingDecision {
     fn resolve_train(&self, next_frame: &ParsedFrame) -> ActionMatch {
         let next = FrameLedgerSnapshot::from_frame(next_frame);
 
+        // 0. 帧内真值 `baseGame.lastAction`（同回合 `exec_command`）：覆盖训练失败 / 合宿 / 满级 URA / 治病
+        let exec_last = self.observed_last_action.as_ref().or_else(|| {
+            next_frame.last_action.as_ref().filter(|la| {
+                la.turn == Some(self.turn) && la.endpoint.as_deref() == Some("exec_command")
+            })
+        });
+        if let Some(last) = exec_last {
+            match last.command_type {
+                Some(1) => {
+                    if let Some((train, _)) = last.command_id.and_then(command_to_train)
+                        && let Some(index) = self.find_action(|a| {
+                            matches!(a, Action::Train(slot) | Action::ActTrain(slot) if usize::from(*slot) == train)
+                        })
+                    {
+                        return ActionMatch {
+                            index,
+                            kind: ActionMatchKind::ExactLedger,
+                        };
+                    }
+                }
+                Some(7) => {
+                    if let Some(index) = self.find_action(|a| matches!(a, Action::Clinic)) {
+                        return ActionMatch {
+                            index,
+                            kind: ActionMatchKind::ExactLedger,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // 1. 比赛：必须命中 `self.turn` 本回合新增参赛记录。
         // 不可在跨强制赛桥接（`next_turn > self.turn + 1`）时仅凭 `race_history.len()` 增长判定，
         // 否则会把强制赛前一回合的训练/稽古/友人出行误判为当回合打了低分自选赛。
@@ -419,52 +504,66 @@ impl PendingDecision {
             };
         }
 
-        // 预先检查演目稽古与普通训练的确定性计数变化
-        let act_hits: Vec<usize> = (0..ACT_COUNT)
-            .filter(|&i| {
-                next.acts_level[i] > self.pre.acts_level[i]
-                    || (self.pre.acts_gauge[i] >= 5 && next.acts_gauge[i] < self.pre.acts_gauge[i])
-            })
-            .collect();
-        let train_hits: Vec<usize> = (0..5)
-            .filter(|&i| next.train_level_count[i] - self.pre.train_level_count[i] == 1)
-            .collect();
+        // 已确认本回合指令为休息/出行（commandType == 3 且非友人出行）：
+        // 直接跳过医务室/训练分支，仅在 Rest / NormalOuting 中做预览区分。
+        let rest_or_outing_only = exec_last.is_some_and(|la| la.command_type == Some(3));
+        if !rest_or_outing_only {
+            // 预先检查演目稽古与普通训练的确定性计数变化
+            let act_hits: Vec<usize> = (0..ACT_COUNT)
+                .filter(|&i| {
+                    next.acts_level[i] > self.pre.acts_level[i]
+                        || (self.pre.acts_gauge[i] >= 5
+                            && next.acts_gauge[i] < self.pre.acts_gauge[i])
+                })
+                .collect();
+            let train_hits: Vec<usize> = (0..5)
+                .filter(|&i| next.train_level_count[i] - self.pre.train_level_count[i] == 1)
+                .collect();
 
-        // 3. 医务室：生病痊愈且未发生训练 / 稽古
-        if self.pre.is_ill
-            && !next.is_ill
-            && act_hits.is_empty()
-            && train_hits.is_empty()
-            && let Some(index) = self.find_action(|a| matches!(a, Action::Clinic))
-        {
-            return ActionMatch {
-                index,
-                kind: ActionMatchKind::ExactLedger,
-            };
-        }
+            // 3. 医务室：生病痊愈、未发生训练/稽古，且排除事件加属性/加干劲或休息大额回体导致的连带痊愈
+            let obs_vital = next.vital - self.pre.vital;
+            let clinic_vital = (self.pre.vital + 20).min(self.pre.max_vital) - self.pre.vital;
+            let no_five_gain = (0..5).all(|i| next.five_status[i] <= self.pre.five_status[i]);
+            let no_motiv_gain = next.motivation <= self.pre.motivation;
+            let not_big_rest = obs_vital <= clinic_vital + 15;
+            if self.pre.is_ill
+                && !next.is_ill
+                && act_hits.is_empty()
+                && train_hits.is_empty()
+                && no_five_gain
+                && no_motiv_gain
+                && not_big_rest
+                && let Some(index) = self.find_action(|a| matches!(a, Action::Clinic))
+            {
+                return ActionMatch {
+                    index,
+                    kind: ActionMatchKind::ExactLedger,
+                };
+            }
 
-        // 4. 演目稽古：唯一演目 Lv+1 或满槽清零（友人出行已由步骤 2 排除）
-        if act_hits.len() == 1
-            && let Some(index) = self.find_action(
-                |a| matches!(a, Action::ActTrain(slot) if usize::from(*slot) == act_hits[0]),
-            )
-        {
-            return ActionMatch {
-                index,
-                kind: ActionMatchKind::ExactLedger,
-            };
-        }
+            // 4. 演目稽古：唯一演目 Lv+1 或满槽清零（友人出行已由步骤 2 排除）
+            if act_hits.len() == 1
+                && let Some(index) = self.find_action(
+                    |a| matches!(a, Action::ActTrain(slot) if usize::from(*slot) == act_hits[0]),
+                )
+            {
+                return ActionMatch {
+                    index,
+                    kind: ActionMatchKind::ExactLedger,
+                };
+            }
 
-        // 5. 普通训练：唯一训练位 train_level_count +1
-        if train_hits.len() == 1
-            && let Some(index) = self.find_action(
-                |a| matches!(a, Action::Train(slot) if usize::from(*slot) == train_hits[0]),
-            )
-        {
-            return ActionMatch {
-                index,
-                kind: ActionMatchKind::ExactLedger,
-            };
+            // 5. 普通训练：唯一训练位 train_level_count +1
+            if train_hits.len() == 1
+                && let Some(index) = self.find_action(
+                    |a| matches!(a, Action::Train(slot) if usize::from(*slot) == train_hits[0]),
+                )
+            {
+                return ActionMatch {
+                    index,
+                    kind: ActionMatchKind::ExactLedger,
+                };
+            }
         }
 
         // 6. 模拟器预览最近邻推断（覆盖合宿期、休息 vs 普通出行、训练失败等）
@@ -475,7 +574,8 @@ impl PendingDecision {
         let polluted_boundary = next_frame.source() == "special"
             || next_frame.status.turn > self.turn + 1
             || matches!(next_frame.status.turn, 2 | 11 | 23 | 35 | 47 | 59);
-        if !polluted_boundary && let Some(index) = self.infer_by_preview(&next) {
+        if !polluted_boundary && let Some(index) = self.infer_by_preview(&next, rest_or_outing_only)
+        {
             return ActionMatch {
                 index,
                 kind: ActionMatchKind::InferredPreview,
@@ -485,7 +585,11 @@ impl PendingDecision {
         self.fallback()
     }
 
-    fn infer_by_preview(&self, next: &FrameLedgerSnapshot) -> Option<usize> {
+    fn infer_by_preview(
+        &self,
+        next: &FrameLedgerSnapshot,
+        rest_or_outing_only: bool,
+    ) -> Option<usize> {
         let mut obs_five = [0; 5];
         for (i, slot) in obs_five.iter_mut().enumerate() {
             *slot = next.five_status[i] - self.pre.five_status[i];
@@ -496,6 +600,12 @@ impl PendingDecision {
         let mut obs_gauge = [0; ACT_COUNT];
         for (i, slot) in obs_gauge.iter_mut().enumerate() {
             *slot = next.acts_gauge[i] - self.pre.acts_gauge[i];
+        }
+
+        // 训练失败 / 负面事件护栏：所有成功动作预览均不会扣减基础五维或干劲，
+        // 观测到负向扣减时放弃最近邻匹配，避免把训练失败错配为休息或普通出行。
+        if obs_five.iter().any(|&d| d < 0) || obs_motiv < 0 {
+            return None;
         }
 
         // 污染护栏：单次训练/休息/出行不会让 4 维及以上同时上涨（典型为発表会/继承/剧本事件），
@@ -525,6 +635,9 @@ impl PendingDecision {
         for (idx, (action, preview_opt)) in
             self.actions.iter().zip(self.previews.iter()).enumerate()
         {
+            if rest_or_outing_only && !matches!(action, Action::Rest | Action::NormalOuting) {
+                continue;
+            }
             let Some(preview) = preview_opt else {
                 continue;
             };
@@ -644,6 +757,7 @@ mod tests {
                 official_stdev: 1000.0,
                 career_failed_rate: 0.0,
                 paired_se: None,
+                ce_delta_vs_hand: None,
                 eliminated: false,
             })
             .collect();
@@ -883,6 +997,175 @@ mod tests {
         assert!(
             (s_follow.total_skill - s_dev.total_skill - 120.0).abs() < 1e-9,
             "total_skill 精确少 120，无二次扣减"
+        );
+    }
+
+    #[test]
+    fn last_action_matches_failed_training_camp_and_clinic_even_after_check_event() {
+        let game = matsuri_core::testing::sample_game();
+        let actions = vec![
+            Action::Train(0),
+            Action::ActTrain(2),
+            Action::Rest,
+            Action::NormalOuting,
+            Action::Clinic,
+        ];
+        let summary = make_summary(&actions, 0, 2, None);
+        let pre = base_frame(20);
+
+        // 1. 同回合 post-action 帧捕捉到失败训练（exec_command, type=1, id=101），
+        // 即使下一回合帧 lastAction 已被 check_event 覆盖、且训练失败导致五维与干劲下降，
+        // 仍应精确命中 Train(0) 而非回落或误判。
+        let mut pending =
+            PendingDecision::from_decision(&game, &pre, DecisionSurface::Train, &actions, &summary);
+        let mut mid_frame = base_frame(20);
+        mid_frame.last_action = Some(LastActionFrame {
+            turn: Some(20),
+            endpoint: Some("exec_command".to_string()),
+            command_type: Some(1),
+            command_id: Some(101),
+        });
+        pending.observe_last_action(&mid_frame);
+
+        let mut next_after_event = base_frame(21);
+        next_after_event.status.five_status[0] -= 10;
+        next_after_event.status.motivation -= 1;
+        next_after_event.last_action = Some(LastActionFrame {
+            turn: Some(20),
+            endpoint: Some("check_event".to_string()),
+            command_type: None,
+            command_id: None,
+        });
+        assert_eq!(
+            pending.resolve_actual(&next_after_event),
+            ActionMatch {
+                index: 0,
+                kind: ActionMatchKind::ExactLedger,
+            }
+        );
+
+        // 2. 合宿演目排练（5103 → ActTrain(2)）无 Lv/槽变化，仍凭 lastAction 精确命中
+        let mut next_camp = base_frame(21);
+        next_camp.last_action = Some(LastActionFrame {
+            turn: Some(20),
+            endpoint: Some("exec_command".to_string()),
+            command_type: Some(1),
+            command_id: Some(5103),
+        });
+        let pending2 =
+            PendingDecision::from_decision(&game, &pre, DecisionSurface::Train, &actions, &summary);
+        assert_eq!(
+            pending2.resolve_actual(&next_camp),
+            ActionMatch {
+                index: 1,
+                kind: ActionMatchKind::ExactLedger,
+            }
+        );
+
+        // 3. 治病（commandType = 7）精确命中 Clinic
+        let mut next_clinic = base_frame(21);
+        next_clinic.last_action = Some(LastActionFrame {
+            turn: Some(20),
+            endpoint: Some("exec_command".to_string()),
+            command_type: Some(7),
+            command_id: Some(701),
+        });
+        assert_eq!(
+            pending2.resolve_actual(&next_clinic),
+            ActionMatch {
+                index: 4,
+                kind: ActionMatchKind::ExactLedger,
+            }
+        );
+    }
+
+    #[test]
+    fn hardened_fallback_prevents_false_clinic_and_failed_train_misclassification() {
+        let game = matsuri_core::testing::sample_game();
+        let actions = vec![
+            Action::Train(0),
+            Action::Rest,
+            Action::NormalOuting,
+            Action::Clinic,
+        ];
+        let summary = make_summary(&actions, 0, 0, None);
+
+        // 1. 生病期间点休息回 +50 体且被事件治好：不得误判为 Clinic
+        let mut pre_ill = base_frame(20);
+        pre_ill.status.is_ill = true;
+        pre_ill.status.vital = 30;
+        let pending_ill = PendingDecision::from_decision(
+            &game,
+            &pre_ill,
+            DecisionSurface::Train,
+            &actions,
+            &summary,
+        );
+        let mut next_rest_cured = pre_ill.clone();
+        next_rest_cured.status.turn = 21;
+        next_rest_cured.status.is_ill = false;
+        next_rest_cured.status.vital = 80; // +50，远超 Clinic +20
+        assert_ne!(pending_ill.resolve_actual(&next_rest_cured).index, 3);
+
+        // 2. 生病期间事件加属性治好（如追加训练治变胖）：不得误判为 Clinic
+        let mut next_event_cured = pre_ill.clone();
+        next_event_cured.status.turn = 21;
+        next_event_cured.status.is_ill = false;
+        next_event_cured.status.five_status[0] += 15;
+        assert_ne!(pending_ill.resolve_actual(&next_event_cured).index, 3);
+
+        // 3. 无 lastAction 时训练失败（属性/干劲下降）：放弃最近邻并回落 FallbackChosen
+        let pre = base_frame(20);
+        let pending =
+            PendingDecision::from_decision(&game, &pre, DecisionSurface::Train, &actions, &summary);
+        let mut next_fail = pre.clone();
+        next_fail.status.turn = 21;
+        next_fail.status.five_status[0] -= 10;
+        next_fail.status.motivation = 2;
+        assert_eq!(
+            pending.resolve_actual(&next_fail),
+            ActionMatch {
+                index: 0,
+                kind: ActionMatchKind::FallbackChosen,
+            }
+        );
+    }
+
+    #[test]
+    fn skill_delta_prefers_paired_ce_delta_and_falls_back_cleanly() {
+        let game = matsuri_core::testing::sample_game();
+        let pre = base_frame(20);
+        let actions = vec![Action::Train(0), Action::Train(1), Action::Rest];
+        let mut summary = make_summary(&actions, 0, 2, None);
+        summary.candidates[0].official_score = 79_950.0; // 均分低 50，但上限 CE 高 +140
+        summary.candidates[0].ce_delta_vs_hand = Some(140.0);
+        summary.candidates[1].official_score = 79_800.0;
+        summary.candidates[1].ce_delta_vs_hand = None;
+        summary.candidates[2].official_score = 80_000.0;
+        summary.candidates[2].ce_delta_vs_hand = Some(0.0);
+
+        let pending =
+            PendingDecision::from_decision(&game, &pre, DecisionSurface::Train, &actions, &summary);
+        assert_eq!(
+            pending.skill_delta(ActionMatch {
+                index: 0,
+                kind: ActionMatchKind::ExactLedger,
+            }),
+            Some(140.0)
+        );
+        assert_eq!(
+            pending.skill_delta(ActionMatch {
+                index: 2,
+                kind: ActionMatchKind::ExactLedger,
+            }),
+            Some(0.0)
+        );
+        assert_eq!(
+            pending.skill_delta(ActionMatch {
+                index: 1,
+                kind: ActionMatchKind::ExactLedger,
+            }),
+            Some(-200.0)
         );
     }
 }

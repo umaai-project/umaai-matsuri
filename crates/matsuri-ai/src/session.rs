@@ -215,6 +215,10 @@ pub struct OnlineSession {
     last_luck_p90_key: Option<(i32, DecisionSurface)>,
     /// 最近一次推进零漂移状态机的回合（用于 `turn < last_turn` 读档回退保护）
     last_luck_p90_turn: Option<i32>,
+    /// 累计 CRN 配对 $\Delta\text{CE}_T$ 操作分（均值 + 右尾上限溢价，用于呈现与记录）
+    ce_skill_total: f64,
+    /// 最近一次已结算动作的配对 $\Delta\text{CE}_T$ 操作分增量
+    last_ce_skill_delta: Option<f64>,
     /// 在线继承事件（T30 / T54）前序末帧快照与同回合幂等评估缓存
     inherit_tracker: InheritTracker,
 }
@@ -268,6 +272,8 @@ impl OnlineSession {
             last_luck_p90: None,
             last_luck_p90_key: None,
             last_luck_p90_turn: None,
+            ce_skill_total: 0.0,
+            last_ce_skill_delta: None,
             inherit_tracker: InheritTracker::default(),
         })
     }
@@ -371,6 +377,10 @@ impl OnlineSession {
         let is_post_action = game.stage == Stage::AfterTrain
             || (frame.source() == "event" && frame.is_after_training());
         self.inherit_tracker.observe_frame(&frame, is_post_action);
+        // 同步捕捉同回合 `exec_command` 指令，避免后续事件帧覆盖 `lastAction`
+        if let Some(pending) = self.pending_decision.as_mut() {
+            pending.observe_last_action(&frame);
+        }
 
         // 过期快照（预览非零但分布全空）不验算：还原态人数恒 0，只会产出假偏差；
         // 预览全零的帧照常验算（`verify_training` 会跳过全零行，产出空表）
@@ -928,6 +938,8 @@ impl OnlineSession {
         self.last_luck_p90 = None;
         self.last_luck_p90_key = None;
         self.last_luck_p90_turn = None;
+        self.ce_skill_total = 0.0;
+        self.last_ce_skill_delta = None;
         self.inherit_tracker.reset();
     }
 
@@ -1001,6 +1013,10 @@ impl OnlineSession {
         }
         if let Some(pending) = self.pending_decision.take() {
             let matched = pending.resolve_actual(frame);
+            if let Some(delta_ce) = pending.skill_delta(matched) {
+                self.ce_skill_total += delta_ce;
+                self.last_ce_skill_delta = Some(delta_ce);
+            }
             if let Some(actual) = pending.to_actual_choice_input(matched) {
                 let _ = self.luck_tracker.record_actual(actual);
             }
@@ -1038,7 +1054,9 @@ impl OnlineSession {
             career_failed_rate,
             hard_quit_triggered,
         };
-        let snap = self.luck_tracker.observe_decision(input).ok()?;
+        let mut snap = self.luck_tracker.observe_decision(input).ok()?;
+        snap.total_skill = self.ce_skill_total;
+        snap.delta_skill = self.last_ce_skill_delta;
         self.last_luck_p90 = Some(snap);
         self.last_luck_p90_key = Some((turn, surface));
         self.last_luck_p90_turn = Some(turn);
@@ -1266,6 +1284,7 @@ mod tests {
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
                     paired_se: None,
+                    ce_delta_vs_hand: None,
                     eliminated: false,
                 },
                 matsuri_core::SearchCandidate {
@@ -1280,6 +1299,7 @@ mod tests {
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
                     paired_se: None,
+                    ce_delta_vs_hand: None,
                     eliminated: false,
                 },
             ],
@@ -1336,6 +1356,114 @@ mod tests {
         assert!(snap_back.mid_entry, "回退至 T1>0 应按中途介入降级");
         assert_eq!(snap_back.delta_luck, None, "读档回退不应把旧分差记为运气");
         assert_eq!(snap_back.total_luck, 0.0);
+        assert_eq!(snap_back.total_skill, 0.0);
+    }
+
+    /// 配对 CE 操作分替换展示快照中的 `total_skill`，不影响 `total_luck`，且读档回退清零
+    #[test]
+    fn luck_p90_reports_paired_ce_skill_without_affecting_pure_luck() {
+        let data_root = data_dir();
+        let static_data = ensure_data(&data_root).expect("静态数据");
+        let engine_cfg = umaai::Config::load_with_overlay_file(&data_root, ".").expect("engine");
+        let data = Arc::new(
+            MatsuriData::load(&data_root)
+                .expect("data")
+                .with_card_skills(static_data),
+        );
+        let config = MatsuriConfig::load_with_overlay_file(&data_root, ".").expect("config");
+        let mut session = OnlineSession::new(&engine_cfg, data, config, TrainerKind::Hand, false)
+            .expect("session");
+        let game = matsuri_core::testing::sample_game();
+        let actions = vec![Action::Train(0), Action::Rest];
+
+        let mk_frame = |turn: i32, train0_cnt: i32| {
+            let mut f = ParsedFrame {
+                status: umaai::BaseStatus::default(),
+                festa: matsuri_core::game::festa::FestaState::default(),
+                training: std::collections::BTreeMap::new(),
+                digest: turn as u64,
+                chara_effects: Vec::new(),
+                story_id: None,
+                proper_ground: Vec::new(),
+                proper_distance: Vec::new(),
+                skill_hints: None,
+                last_action: None,
+            };
+            f.status.turn = turn;
+            f.status.train_level_count[0] = train0_cnt;
+            f
+        };
+        // APEX 选了均分略低（-40）但上限更高的动作（ce_delta_vs_hand = +110）
+        let s0 = SearchSummary {
+            candidates: vec![
+                matsuri_core::SearchCandidate {
+                    index: 0,
+                    description: "速".to_string(),
+                    score: 1.0,
+                    stdev: 1200.0,
+                    n: 64,
+                    five: [0.0; 5],
+                    pt: 0.0,
+                    official_score: 79_960.0,
+                    official_stdev: 1200.0,
+                    career_failed_rate: 0.0,
+                    paired_se: None,
+                    ce_delta_vs_hand: Some(110.0),
+                    eliminated: false,
+                },
+                matsuri_core::SearchCandidate {
+                    index: 1,
+                    description: "休".to_string(),
+                    score: 0.9,
+                    stdev: 1000.0,
+                    n: 64,
+                    five: [0.0; 5],
+                    pt: 0.0,
+                    official_score: 80_000.0,
+                    official_stdev: 1000.0,
+                    career_failed_rate: 0.0,
+                    paired_se: None,
+                    ce_delta_vs_hand: Some(0.0),
+                    eliminated: false,
+                },
+            ],
+            chosen: 0,
+            hand_index: 1,
+            chosen_unbiased_official_score: Some(79_960.0),
+            baseline: 1.0,
+            baseline_stdev: 1200.0,
+            expected_score: 79_980.0,
+            expected_rank: String::new(),
+            display_baseline: None,
+            darc: None,
+            score_is_utility: true,
+        };
+        let snap0 = session
+            .step_luck_p90(
+                &game,
+                &mk_frame(0, 0),
+                DecisionSurface::Train,
+                &actions,
+                Some(&s0),
+            )
+            .expect("t0");
+        assert_eq!(snap0.total_skill, 0.0);
+
+        let snap1 = session
+            .step_luck_p90(
+                &game,
+                &mk_frame(1, 1),
+                DecisionSurface::Train,
+                &actions,
+                Some(&s0),
+            )
+            .expect("t1");
+        assert!((snap1.total_luck - 40.0).abs() < 1e-9, "纯运气保持官方分差");
+        assert!(
+            (snap1.total_skill - 110.0).abs() < 1e-9,
+            "操作分应按配对 ΔCE_T 显示 +110 而非 -40"
+        );
+        assert_eq!(snap1.delta_skill, Some(110.0));
     }
 
     /// 在线 D-ARC 门控注入：玩家偏离 AI 一选后，preview 必须经 `actual_action` 修正，
@@ -1390,6 +1518,7 @@ mod tests {
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
                     paired_se: None,
+                    ce_delta_vs_hand: None,
                     eliminated: false,
                 },
                 matsuri_core::SearchCandidate {
@@ -1404,6 +1533,7 @@ mod tests {
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
                     paired_se: None,
+                    ce_delta_vs_hand: None,
                     eliminated: false,
                 },
             ],
