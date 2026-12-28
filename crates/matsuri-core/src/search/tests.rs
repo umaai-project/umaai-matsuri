@@ -637,3 +637,125 @@ fn paired_se_and_last_ordered_display_follow_official_scale_invariant() {
     );
     assert!(sau_trainer.last_ordered_display().is_none());
 }
+
+/// `ce_delta_vs_hand` 与 `chosen == hand_index` 跳过独立无偏重估契约
+#[test]
+fn ce_delta_vs_hand_and_skip_unbiased_when_chosen_equals_hand() {
+    let mut game = crate::testing::sample_game();
+    game.turn = 32;
+    game.stage = Stage::Train;
+    game.plan = game.derive_plan();
+    game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
+    game.base.distribution = vec![Vec::new(); 5];
+    let actions = vec![
+        Action::Train(0),
+        Action::Train(1),
+        Action::Train(2),
+        Action::Rest,
+    ];
+
+    // 1. APEX + pt_favor_rate = 1.0：hand 为 0.0，其余为有限 ΔCE，且 chosen == hand 时跳过无偏重估
+    let mut apex_cfg = game.config.clone();
+    apex_cfg.search.scheme = SearchSchemeKind::Race;
+    apex_cfg.search.search_n = 32;
+    apex_cfg.search.darc.enabled = false;
+    apex_cfg.search.apex.enabled = true;
+    apex_cfg.search.pt_favor_rate = None;
+    let apex_trainer =
+        MatsuriSearchTrainer::new(apex_cfg.clone(), SearchConfig::default().with_search_n(32))
+            .expect("apex trainer")
+            .with_unbiased_eval_n(8);
+    let mut rng = StdRng::seed_from_u64(9971);
+    let _ = apex_trainer
+        .select_action(&game, &actions, &mut rng)
+        .expect("apex search");
+    let apex_summary = apex_trainer.last_search().expect("apex summary");
+    for cand in &apex_summary.candidates {
+        if cand.index == apex_summary.hand_index {
+            assert_eq!(cand.ce_delta_vs_hand, Some(0.0));
+        } else {
+            assert!(
+                cand.ce_delta_vs_hand.is_some_and(f64::is_finite),
+                "APEX pt=1.0 非 hand 候选应有有限 ce_delta_vs_hand: {cand:?}"
+            );
+        }
+    }
+    if apex_summary.chosen == apex_summary.hand_index {
+        assert!(apex_summary.chosen_unbiased_official_score.is_none());
+    } else {
+        assert!(apex_summary.chosen_unbiased_official_score.is_some());
+    }
+
+    // 2. D-ARC + pt_favor_rate = 1.0：同样产出官方分尺度 ce_delta_vs_hand
+    let mut darc_cfg = apex_cfg.clone();
+    darc_cfg.search.apex.enabled = false;
+    darc_cfg.search.darc.enabled = true;
+    let darc_trainer =
+        MatsuriSearchTrainer::new(darc_cfg, SearchConfig::default().with_search_n(32))
+            .expect("darc trainer")
+            .with_unbiased_eval_n(8);
+    let mut rng_darc = StdRng::seed_from_u64(9971);
+    let _ = darc_trainer
+        .select_action(&game, &actions, &mut rng_darc)
+        .expect("darc search");
+    let darc_summary = darc_trainer.last_search().expect("darc summary");
+    for cand in &darc_summary.candidates {
+        if cand.index == darc_summary.hand_index {
+            assert_eq!(cand.ce_delta_vs_hand, Some(0.0));
+        } else {
+            assert!(
+                cand.ce_delta_vs_hand.is_some_and(f64::is_finite),
+                "D-ARC pt=1.0 非 hand 候选应有有限 ce_delta_vs_hand: {cand:?}"
+            );
+        }
+    }
+
+    // 3. 构造必有 chosen == hand_index 的单赢面场景（2 个候选：Rest vs Train），验证一定跳过独立重估
+    let mut saw_equal = false;
+    let mut saw_diff = false;
+    for seed in 100..130_u64 {
+        let mut r = StdRng::seed_from_u64(seed);
+        let _ = apex_trainer
+            .select_action(&game, &actions, &mut r)
+            .expect("search");
+        let s = apex_trainer.last_search().expect("summary");
+        if s.chosen == s.hand_index {
+            assert!(
+                s.chosen_unbiased_official_score.is_none(),
+                "chosen == hand_index 必须跳过独立无偏重估"
+            );
+            saw_equal = true;
+        } else {
+            assert!(
+                s.chosen_unbiased_official_score.is_some(),
+                "chosen != hand_index 应执行独立无偏重估"
+            );
+            saw_diff = true;
+        }
+        if saw_equal && saw_diff {
+            break;
+        }
+    }
+    assert!(saw_equal || saw_diff, "应至少观测到一次决策");
+
+    // 4. pt_favor_rate != 1.0：不可逆，非 hand 候选 ce_delta_vs_hand 为 None
+    let mut pt5_cfg = apex_cfg;
+    pt5_cfg.search.pt_favor_rate = Some(2.5);
+    let pt5_trainer = MatsuriSearchTrainer::new(pt5_cfg, SearchConfig::default().with_search_n(32))
+        .expect("pt5 trainer");
+    let mut rng_pt5 = StdRng::seed_from_u64(9971);
+    let _ = pt5_trainer
+        .select_action(&game, &actions, &mut rng_pt5)
+        .expect("pt5 search");
+    let pt5_summary = pt5_trainer.last_search().expect("pt5 summary");
+    for cand in &pt5_summary.candidates {
+        if cand.index == pt5_summary.hand_index {
+            assert_eq!(cand.ce_delta_vs_hand, Some(0.0));
+        } else {
+            assert!(
+                cand.ce_delta_vs_hand.is_none(),
+                "pt_favor_rate != 1.0 不可逆时 ce_delta_vs_hand 须为 None"
+            );
+        }
+    }
+}

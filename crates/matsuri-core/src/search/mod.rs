@@ -20,7 +20,7 @@ use umasim::game::{Game, Trainer};
 use umasim::search::objective::risk::{self as risk, RiskContext, RiskGate, RiskPick};
 use umasim::search::{
     ActionResult, FlatSearch, FlatSearchGame, OrderedRollouts, RolloutOutcome, SearchConfig,
-    SearchOutput, SearchProbe, SearchScheme, ShRanking, ShRoundView, race_paired_diff,
+    SearchOutput, SearchProbe, SearchScheme, ShRanking, ShRoundView,
 };
 
 use crate::config::{MatsuriConfig, SearchSchemeKind, SearchScopeConfig};
@@ -140,6 +140,10 @@ pub struct SearchCandidate {
     /// 非效用模式为搜索分尺度，APEX 且 `pt_favor_rate == 1.0` 时经无损逆映射为官方分尺度；
     /// `chosen` 自身、不可逆效用模式及无 ≥2 对公共有效样本时为 `None`）
     pub paired_se: Option<f64>,
+    /// 相对手写基策（`hand_index`）的 CRN 配对确定性等价差 $\Delta\text{CE}_T$
+    /// （合并官方均分差与右尾上限溢价；`hand_index` 自身为 `Some(0.0)`，无官方分尺度
+    /// 有序样本或无公共有效样本时为 `None`）
+    pub ce_delta_vs_hand: Option<f64>,
     /// 该候选是否在 `Race` / `Sh` 搜索过程中被提前淘汰（存活至终局集或非淘汰制搜索为 `false`）
     pub eliminated: bool,
 }
@@ -323,6 +327,13 @@ impl MatsuriSearchTrainer {
     #[must_use]
     pub(crate) fn can_invert_ordered_to_official(&self) -> bool {
         self.scope.apex.is_enabled() && (self.pt_favor_rate - 1.0).abs() <= 1e-12
+    }
+
+    /// 当前有序 rollout 样本是否处于（或可无损还原为）官方评分尺度
+    #[must_use]
+    pub(crate) fn has_official_ordered_scale(&self) -> bool {
+        let unit_pt = (self.pt_favor_rate - 1.0).abs() <= 1e-12;
+        (!self.is_utility_mode() && unit_pt) || self.can_invert_ordered_to_official()
     }
 
     /// 将单条候选的 APEX 有序效用样本还原为官方分样本（调用前须确认 [`Self::can_invert_ordered_to_official`]）
