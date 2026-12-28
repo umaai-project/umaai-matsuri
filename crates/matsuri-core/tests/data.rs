@@ -580,3 +580,32 @@ fn umadb_target_race_corrections() -> Result<()> {
     assert!(races("109201").contains(&58), "109201 烈焰快驹应补入 T58");
     Ok(())
 }
+
+/// 固有类型 24（30330 目白光明）：编成含速度支援卡时初始体力上限 +8，否则不加
+#[test]
+fn unique_effect_24_initial_vital() -> Result<()> {
+    use matsuri_core::MatsuriGame;
+    use umaai_core::Data;
+    use umasim::game::{Game, InheritInfo};
+
+    let root = data_dir();
+    let static_data = Data::init(&root)?;
+    let data = std::sync::Arc::new(MatsuriData::load(&root)?.with_card_skills(static_data));
+    let cfg = umaai::Config::load_with_overlay_file(&root, ".")?;
+    let grades = cfg.race_grades()?;
+    // 速×2 + 耐 + 力 + 智(30330) + 友：速度卡在场 → 108/108
+    let with_speed = [303174, 303114, 303244, 303224, 303304, 303234];
+    let game = MatsuriGame::newgame(
+        105902,
+        &with_speed,
+        InheritInfo::default(),
+        grades,
+        data.clone(),
+    )?;
+    assert_eq!((game.uma().vital, game.uma().max_vital), (108, 108));
+    // 无速度卡（耐 + 智×3 + 力 + 友）：条件不满足 → 100/100
+    let without_speed = [303244, 303314, 303224, 303304, 303204, 303234];
+    let game = MatsuriGame::newgame(105902, &without_speed, InheritInfo::default(), grades, data)?;
+    assert_eq!((game.uma().vital, game.uma().max_vital), (100, 100));
+    Ok(())
+}

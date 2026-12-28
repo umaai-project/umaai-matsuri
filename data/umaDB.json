@@ -9768,6 +9768,55 @@
     ],
     "star": 5
   },
+  "109002": {
+    "bonusData": [],
+    "fiveStatusBonus": [
+      0,
+      0,
+      14,
+      8,
+      8
+    ],
+    "fiveStatusInitial": [
+      121,
+      105,
+      95,
+      114,
+      115
+    ],
+    "freeRaces": [
+      {
+        "startTurn": 12,
+        "endTurn": 22,
+        "count": 1
+      }
+    ],
+    "gameId": 109002,
+    "name": "[青藍なるアネモネ]极峰",
+    "preferRaces": [],
+    "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      1
+    ],
+    "races": [
+      11,
+      30,
+      33,
+      43,
+      53,
+      56,
+      68,
+      69
+    ],
+    "star": 5
+  },
   "109101": {
     "bonusData": [],
     "fiveStatusBonus": [
@@ -11811,6 +11860,56 @@
     ],
     "gameId": 111701,
     "name": "[戏剧性・芭蕾裙]凯旋芭蕾",
+    "preferRaces": [],
+    "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      1,
+      3,
+      7,
+      7
+    ],
+    "races": [
+      11,
+      31,
+      33,
+      43,
+      45,
+      53,
+      55,
+      59,
+      71
+    ],
+    "star": 5
+  },
+  "111702": {
+    "bonusData": [],
+    "fiveStatusBonus": [
+      0,
+      8,
+      14,
+      8,
+      0
+    ],
+    "fiveStatusInitial": [
+      118,
+      99,
+      112,
+      115,
+      106
+    ],
+    "freeRaces": [
+      {
+        "startTurn": 12,
+        "endTurn": 26,
+        "count": 1
+      }
+    ],
+    "gameId": 111702,
+    "name": "[レゾルート・スワン]凯旋芭蕾",
     "preferRaces": [],
     "preferReds": [],
     "properGround": [

@@ -80,6 +80,7 @@ _support_card_effect_name_mapping = {
     SupportCardEffectType.GoodTrainingRateUp.value : "deYiLv",
     32: "初期PTアップ",
     33: "Hint数量提升",
+    34: "最大体力增加",
     41: "全属性Bonus"
 }
 
@@ -95,6 +96,16 @@ def _getExEffectName(type:int)->str:
 
 def _getEffectName(type:int)->str:
     return _support_card_effect_name_mapping.get(type, "未知")
+
+# 123（AI 24）仅有 30330 一例，条件段 (param[1], param[2]) 的字段语义未证实，按原值登记摘要；
+# 效果段 param[3] = 词条 id、param[4] = 值。
+_effect_type_24_conditions = {
+    (1, 1): "编成速度支援卡时",
+}
+
+def _effect_type_24_summary(params:list[int], summary:str)->str:
+    condition = _effect_type_24_conditions.get(tuple(params[1:3]), f"条件{tuple(params[1:3])}时")
+    return summary.format(condition, _getEffectName(params[3]), params[4])
 
 _effectTypeExHandlers:dict[int,tuple[int,EffectSummary]] = {
     101: (2, EffectSummary("羁绊>={}时", 
@@ -126,7 +137,8 @@ _effectTypeExHandlers:dict[int,tuple[int,EffectSummary]] = {
     119: (4, EffectSummary("羁绊>={}时，编成支援卡更容易出现在训练中", lambda params, summary: summary.format(params[3]))),
     120: (5, EffectSummary("羁绊>={}时，根据编成支援卡类型提升副属性(对应属性+{}，友人/团队卡PT+{}，最多+{})",
                                 lambda params, summary: summary.format(params[2], params[3], params[3], params[4]) ))  ,
-    121: (3, EffectSummary("支援卡羁绊上升量+{}，一起训练时额外+{}", lambda params, summary: summary.format(params[1], params[2])))  
+    121: (3, EffectSummary("支援卡羁绊上升量+{}，一起训练时额外+{}", lambda params, summary: summary.format(params[1], params[2]))),
+    123: (5, EffectSummary("{}，{}+{}", _effect_type_24_summary))
 }
 
 def _effectTypeHandler(params:list[int], offset)->tuple[SupportCardEffect, int, EffectSummary]:
