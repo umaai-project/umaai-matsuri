@@ -1929,6 +1929,7 @@ name = "umaai-core"
 version = "0.1.0"
 dependencies = [
  "int-enum",
+ "log",
  "rand",
  "serde",
  "serde_json",
