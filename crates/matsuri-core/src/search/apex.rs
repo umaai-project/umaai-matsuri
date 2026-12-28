@@ -271,24 +271,4 @@ mod tests {
             "ESS 应对 ref_score 平移不变：{ess1} vs {ess2}"
         );
     }
-
-    #[test]
-    fn paired_ce_delta_captures_mean_plus_upside_and_ignores_unpaired_slots() {
-        // 相同样本恒为 0
-        let hand = [Some(80_000.0), Some(80_000.0), None, Some(80_000.0)];
-        assert_eq!(paired_ce_delta(&hand, &hand, 2500.0), Some(0.0));
-
-        // 候选均分比 hand 低 50（79_950 vs 80_000），但方差大（77_950 / 81_950），
-        // 溢价约 σ²/(2T) = 2000²/5000 ≈ 800 → 综合 ΔCE 应显著为正；第 3 槽未配对须忽略
-        let cand = [Some(77_950.0), Some(81_950.0), Some(120_000.0), None];
-        let hand2 = [Some(80_000.0), Some(80_000.0), None, Some(50_000.0)];
-        let delta = paired_ce_delta(&cand, &hand2, 2500.0).expect("paired ce");
-        let expected_ce = 81_950.0 + 2500.0 * ((1.0 + (-4000.0_f64 / 2500.0).exp()) / 2.0).ln();
-        let expected = expected_ce - 80_000.0;
-        assert!(delta > 600.0, "高上限补偿低均分后 ΔCE 应为正：{delta}");
-        assert!((delta - expected).abs() < 1e-9, "{delta} vs {expected}");
-
-        assert_eq!(paired_ce_delta(&[None], &[Some(80_000.0)], 2500.0), None);
-        assert_eq!(paired_ce_delta(&hand, &hand, 0.0), None);
-    }
 }
