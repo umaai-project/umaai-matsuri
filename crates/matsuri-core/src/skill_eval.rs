@@ -233,6 +233,14 @@ impl CardSkillPool {
         self.uma_fixed_skills.contains_key(&uma_id)
     }
 
+    /// 查询单个技能的未打折基础消耗（未收录时回退 `fallback_base_cost`）
+    #[must_use]
+    pub fn base_cost_or(&self, skill_id: u32, fallback_base_cost: f64) -> f64 {
+        self.skills
+            .get(&skill_id)
+            .map_or(fallback_base_cost, |entry| f64::from(entry.base_cost))
+    }
+
     /// 按育成马娘与编成支援卡构造离线技能池先验 [`DeckPoolPrior`]
     ///
     /// - 6 位支援卡 ID（`card_id * 10 + rank`）自动归一到 5 位 ID；

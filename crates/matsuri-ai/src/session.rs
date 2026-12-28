@@ -41,6 +41,7 @@ use umasim::search::SearchConfig;
 use crate::actual_action::PendingDecision;
 use crate::final_score::parse_final_score;
 use crate::frame::ParsedFrame;
+use crate::inherit::InheritTracker;
 use crate::online::{self, Route};
 use crate::output::{FinalTurnOutput, OnlineTurnOutput, TurnKind, projected_summary};
 
@@ -214,6 +215,8 @@ pub struct OnlineSession {
     last_luck_p90_key: Option<(i32, DecisionSurface)>,
     /// 最近一次推进零漂移状态机的回合（用于 `turn < last_turn` 读档回退保护）
     last_luck_p90_turn: Option<i32>,
+    /// 在线继承事件（T30 / T54）前序末帧快照与同回合幂等评估缓存
+    inherit_tracker: InheritTracker,
 }
 
 impl OnlineSession {
@@ -265,6 +268,7 @@ impl OnlineSession {
             last_luck_p90: None,
             last_luck_p90_key: None,
             last_luck_p90_turn: None,
+            inherit_tracker: InheritTracker::default(),
         })
     }
 
@@ -359,8 +363,14 @@ impl OnlineSession {
                 candidate_scores: Vec::new(),
                 summary: None,
                 luck_p90: None,
+                inherit_eval: None,
             });
         }
+
+        // 记录 T29 / T53 末帧快照（含事件/AfterTrain 帧，不受路由分叉遗漏）
+        let is_post_action = game.stage == Stage::AfterTrain
+            || (frame.source() == "event" && frame.is_after_training());
+        self.inherit_tracker.observe_frame(&frame, is_post_action);
 
         // 过期快照（预览非零但分布全空）不验算：还原态人数恒 0，只会产出假偏差；
         // 预览全零的帧照常验算（`verify_training` 会跳过全零行，产出空表）
@@ -390,6 +400,7 @@ impl OnlineSession {
                 candidate_scores: Vec::new(),
                 summary: None,
                 luck_p90: None,
+                inherit_eval: None,
             },
             Route::Event => {
                 let event = online::pending_event(&game)
@@ -447,6 +458,7 @@ impl OnlineSession {
                     candidate_scores: Vec::new(),
                     summary,
                     luck_p90: None,
+                    inherit_eval: None,
                 }
             }
             Route::Advice(window) => {
@@ -472,6 +484,7 @@ impl OnlineSession {
                             candidate_scores: Vec::new(),
                             summary: None,
                             luck_p90: None,
+                            inherit_eval: None,
                         });
                     }
                     game.set_advice(true, [101, 201, 301, 401, 501], [0; 5]);
@@ -513,6 +526,7 @@ impl OnlineSession {
                         candidate_scores: Vec::new(),
                         summary: None,
                         luck_p90: None,
+                        inherit_eval: None,
                     });
                 }
                 let mut rng = StdRng::seed_from_u64(online::decision_seed(
@@ -594,6 +608,7 @@ impl OnlineSession {
                     candidate_scores,
                     summary,
                     luck_p90,
+                    inherit_eval: None,
                 }
             }
             Route::Train => {
@@ -670,6 +685,29 @@ impl OnlineSession {
                         ),
                     },
                 };
+                // 在 `step_luck_p90` 消费 `pending_decision` 前先完成 T30 / T54 继承实测评估
+                let inherit_eval = if let TrainerChoice::Search(trainer) = &self.trainer {
+                    let predicted_prev_five = self
+                        .pending_decision
+                        .as_ref()
+                        .filter(|p| p.turn() == turn - 1 && p.surface() == DecisionSurface::Train)
+                        .and_then(|p| {
+                            let matched = p.resolve_actual(&frame);
+                            p.predicted_five_delta(matched.index)
+                        });
+                    self.inherit_tracker.get_or_eval(
+                        trainer,
+                        &game,
+                        &frame,
+                        self.data.skill_pool(),
+                        &self.config.inherit_eval,
+                        self.config.score.skill_eval.fallback_base_cost,
+                        predicted_prev_five,
+                        self.master,
+                    )
+                } else {
+                    None
+                };
                 let luck_p90 = self.step_luck_p90(
                     &game,
                     &frame,
@@ -697,6 +735,7 @@ impl OnlineSession {
                     candidate_scores,
                     summary,
                     luck_p90,
+                    inherit_eval,
                 }
             }
         };
@@ -889,6 +928,7 @@ impl OnlineSession {
         self.last_luck_p90 = None;
         self.last_luck_p90_key = None;
         self.last_luck_p90_turn = None;
+        self.inherit_tracker.reset();
     }
 
     /// 构造本帧传给搜索档 D-ARC 的只读权威运气上下文（不修改 `self.luck_tracker`）

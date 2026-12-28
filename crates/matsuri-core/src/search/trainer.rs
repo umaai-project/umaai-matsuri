@@ -4,6 +4,17 @@
 
 use super::*;
 
+/// 单次反事实状态 CRN rollout 终局观测（官方评分口径）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CrnStateSample {
+    /// 官方终局评分（`Game::calc_score`）
+    pub(crate) official_score: f64,
+    /// 终局纯技能点（`uma.skill_pt`）
+    pub(crate) terminal_pt: f64,
+    /// 从起点到终局的新增灵感等级（`(terminal.total_hints - root.total_hints).max(0)`）
+    pub(crate) future_hints_delta: f64,
+}
+
 impl MatsuriSearchTrainer {
     /// 用剧本配置 + 引擎搜索参数构造；`[search].search_n = 0` / `max_depth > 0` 直接拒绝
     ///
@@ -523,6 +534,52 @@ impl MatsuriSearchTrainer {
             score,
             terminal: MatsuriTerminal::of(&sim),
         })
+    }
+
+    /// 单次反事实状态 rollout：从当前 `Stage::Train` 直接推进至终局并返回官方评分、终局 PT 与未来灵感增量
+    pub(crate) fn run_state_rollout(
+        &self,
+        game: &MatsuriGame,
+        seed: u64,
+    ) -> Result<CrnStateSample> {
+        let mut sim = game.fork_for_rollout(seed);
+        let root_hints = sim.uma().total_hints;
+        let mut sim_rng = StdRng::seed_from_u64(seed);
+        sim.run_stage(&self.rollout_trainer, &mut sim_rng)?;
+        while sim.next() {
+            sim.run_stage(&self.rollout_trainer, &mut sim_rng)?;
+        }
+        sim.on_simulation_end(&self.rollout_trainer, &mut sim_rng)?;
+        let official_score = f64::from(sim.calc_score()?);
+        let terminal_pt = f64::from(sim.uma().skill_pt);
+        let future_hints_delta = f64::from((sim.uma().total_hints - root_hints).max(0));
+        Ok(CrnStateSample {
+            official_score,
+            terminal_pt,
+            future_hints_delta,
+        })
+    }
+
+    /// 在固定 CRN 种子序列上并行推演 `n` 局（官方评分口径，静默 `diag!`，不消费外部决策 RNG）
+    pub(crate) fn eval_state_crn_samples(
+        &self,
+        game: &MatsuriGame,
+        seeds: &RolloutSeeds,
+        n: usize,
+    ) -> Vec<Option<CrnStateSample>> {
+        let _diag_guard = DiagGuard::suppress();
+        (0..n)
+            .into_par_iter()
+            .map(|k| {
+                self.run_state_rollout(game, seeds.seed_at(k))
+                    .ok()
+                    .filter(|s| {
+                        s.official_score.is_finite()
+                            && s.terminal_pt.is_finite()
+                            && s.future_hints_delta.is_finite()
+                    })
+            })
+            .collect()
     }
 
     /// 无事件（no-op）单次 rollout：跳过当前事件的 `apply_event`，推进剩余队列与后续舞台至终局

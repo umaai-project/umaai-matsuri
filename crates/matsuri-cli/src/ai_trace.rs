@@ -191,6 +191,7 @@ mod tests {
             candidate_scores: Vec::new(),
             summary: None,
             luck_p90: Some(snap),
+            inherit_eval: None,
         };
 
         let dir = std::env::temp_dir().join(format!(

@@ -10,7 +10,7 @@
 //! 由 `scenario_extra.score_source` 标明来源。
 
 use matsuri_core::luck::{LuckP90Snapshot, QuitStatus};
-use matsuri_core::{Action, MAX_TURN, MatsuriGame, MatsuriView, SearchSummary};
+use matsuri_core::{Action, InheritEvalReport, MAX_TURN, MatsuriGame, MatsuriView, SearchSummary};
 use serde_json::{Value, json};
 use umaai::DecisionRecord;
 use umaai::protocol::output as envelope;
@@ -66,6 +66,8 @@ pub struct OnlineTurnOutput {
     pub summary: Option<SearchSummary>,
     /// 本帧零漂移运气与 P90 早期重开快照（搜索档 `Train`/`Advice` 决策产出；手写档 / 跳过帧为 `None`）
     pub luck_p90: Option<LuckP90Snapshot>,
+    /// 本帧继承事件实测算分诊断报告（搜索档 T30 / T54 产出；其余回合与手写档为 `None`）
+    pub inherit_eval: Option<InheritEvalReport>,
 }
 
 impl OnlineTurnOutput {
@@ -163,6 +165,10 @@ impl OnlineTurnOutput {
                             json!((snap.p90_z * 1000.0).round() / 1000.0),
                         );
                         map.insert("quit_status".to_string(), json!(quit_str));
+                    }
+                    // 在线继承事件实测算分诊断报告（搜索档 T30 / T54）
+                    if let Some(report) = &self.inherit_eval {
+                        map.insert("inherit_eval".to_string(), json!(report));
                     }
                 }
                 envelope::DecisionEnvelope {

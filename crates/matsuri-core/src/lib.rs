@@ -25,8 +25,8 @@ pub mod trainer;
 mod value;
 
 pub use config::{
-    AdviceCoarseConfig, ApexConfig, MatsuriConfig, Qie, SauConfig, ScoreConfig, SearchSchemeKind,
-    SkillEvalConfig,
+    AdviceCoarseConfig, ApexConfig, InheritEvalConfig, MatsuriConfig, Qie, SauConfig, ScoreConfig,
+    SearchSchemeKind, SkillEvalConfig,
 };
 pub use data::MatsuriData;
 pub use deck_config::{AdvicePreset, DEFAULT_DECK, DeckParams, DeckTable, deck_comp};
@@ -54,6 +54,9 @@ pub use luck::{
     P90Mode, QuitReason, QuitStatus, normal_survival,
 };
 pub use risk_config::{DarcConfig, DarcTrace};
+pub use search::inherit_eval::{
+    self, InheritEvalReport, InheritObservedDelta, InheritSkillDelta, InheritSkillEvalReport,
+};
 pub use search::{
     ExternalLuck, LeafEvaluator, MatsuriSearchTrainer, RolloutHealth, ScoreLeaf, SearchCandidate,
     SearchSummary,

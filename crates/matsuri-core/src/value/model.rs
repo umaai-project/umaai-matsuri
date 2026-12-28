@@ -364,7 +364,8 @@ impl<'a> Model<'a> {
             }
             Action::Race => {
                 let (val, pt) = self.race_value_and_pt();
-                (val, -15.0, pt)
+                let vital = if self.game.plan.race { 0.0 } else { -15.0 };
+                (val, vital, pt)
             }
             Action::Rest => {
                 let (val, vital) = self.rest_value_and_vital();

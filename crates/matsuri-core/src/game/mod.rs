@@ -629,6 +629,39 @@ impl MatsuriGame {
         self.online_skill_snapshot
     }
 
+    /// 构造扣除指定继承增量（五维、属性上限与可选继承前实测技能池）后的反事实局面副本
+    ///
+    /// 保持原回合、阶段、人头分布与 `observed_turn` 对齐，供在线继承评估 CRN 基准推演使用。
+    #[must_use]
+    pub(crate) fn rollback_inherit(
+        &self,
+        five_delta: [i32; 5],
+        limit_delta: [i32; 5],
+        pre_skill: Option<(f64, f64, f64)>,
+    ) -> Self {
+        let mut noop = self.clone();
+        let post_five = self.uma().five_status;
+        let post_limit = self.uma().five_status_limit;
+        for axis in 0..5 {
+            let base_stat = (post_five[axis] - five_delta[axis].max(0)).max(0);
+            let base_limit = (post_limit[axis] - limit_delta[axis].max(0)).max(base_stat);
+            noop.uma_mut().five_status[axis] = base_stat;
+            noop.uma_mut().five_status_limit[axis] = base_limit;
+        }
+        if let (Some((pre_n, pre_cost, pre_hints)), Some(snap)) =
+            (pre_skill, self.online_skill_snapshot)
+        {
+            noop.online_skill_snapshot = Some(OnlineSkillSnapshot {
+                observed_turn: snap.observed_turn,
+                observed_n: pre_n.max(0.0),
+                observed_base_cost_sum: pre_cost.max(0.0),
+                observed_hints: pre_hints.max(0.0),
+                baseline_total_hints: noop.uma().total_hints,
+            });
+        }
+        noop
+    }
+
     /// 演目 Lv 上限（仅支持 SSR 吾妻 → 带友人档 10）
     #[must_use]
     pub fn act_level_cap(&self) -> i32 {

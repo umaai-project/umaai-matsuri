@@ -33,6 +33,7 @@
 pub mod actual_action;
 pub mod final_score;
 pub mod frame;
+mod inherit;
 pub mod online;
 pub mod output;
 pub mod session;
