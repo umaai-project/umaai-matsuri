@@ -770,7 +770,11 @@ impl<'a> Model<'a> {
         if keiko {
             success += self.endgame_keiko_bonus(action);
         }
-        let fail = if keiko {
+        // 智力训练（train == 4）失败无任何效果：失败端为 0；成功端已含本次体力消耗，
+        // 随 (1 - p) 加权。其余训练失败端保留失败事件损失。
+        let fail = if train == 4 {
+            0.0
+        } else if keiko {
             -FAIL_PENALTY_KEIKO
         } else {
             -FAIL_PENALTY_TRAIN

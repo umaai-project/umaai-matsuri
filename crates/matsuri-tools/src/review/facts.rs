@@ -166,6 +166,8 @@ pub struct FinalFact {
     pub skill_pt_spent: i32,
     /// 继承增量（逐次）
     pub inherit_gains: Vec<i32>,
+    /// 每次继承的五维与技能点原始增量 `[速, 耐, 力, 根, 智, PT]`；旧帧为空，无基线为 `None`
+    pub inherit_status_pt: Vec<Option<[i32; 6]>>,
     /// 五维
     pub five: [i32; 5],
     /// 五维上限
@@ -288,6 +290,7 @@ impl Facts {
                 out_used: view.friend.out_used.iter().filter(|used| **used).count() as i32,
                 training: previews,
                 inherit_gains: parsed.status.inherit_gains.clone(),
+                inherit_status_pt: parsed.status.inherit_status_pt.clone(),
             });
             turns.push(TurnFact {
                 turn: view.turn.turn,
@@ -344,6 +347,7 @@ impl Facts {
                         skill_pt: parsed_final.skill_pt,
                         skill_pt_spent: parsed_final.skill_pt_spent,
                         inherit_gains: parsed_final.inherit_gains.clone(),
+                        inherit_status_pt: parsed_final.inherit_status_pt.clone(),
                         five: parsed_final.five_status,
                         five_limit: parsed_final.five_status_limit,
                         actions: parsed_final.actions.as_ref().map(Vec::len),
@@ -860,6 +864,8 @@ pub struct InheritJudge {
     pub turn: i32,
     /// 实际增量
     pub gain: i32,
+    /// 该次继承的五维与技能点原始增量 `[速, 耐, 力, 根, 智, PT]`；缺基线为 `None`
+    pub status_pt: Option<[i32; 6]>,
     /// 标准（`tuning.inherit_expect`）
     pub expect: f64,
     /// `gain − expect`
@@ -1078,6 +1084,7 @@ fn inherit_judges(derive: &Derive, tuning: &super::tuning::Tuning) -> Vec<Inheri
         .map(|step| InheritJudge {
             turn: step.turn,
             gain: step.gain,
+            status_pt: step.status_pt,
             expect: tuning.inherit_expect,
             delta: f64::from(step.gain) - tuning.inherit_expect,
         })

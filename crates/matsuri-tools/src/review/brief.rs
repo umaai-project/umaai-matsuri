@@ -73,7 +73,15 @@ pub fn render(facts: &Facts) -> String {
                 let gains: Vec<String> = final_score
                     .inherit_gains
                     .iter()
-                    .map(ToString::to_string)
+                    .enumerate()
+                    .map(|(i, gain)| {
+                        format!(
+                            "{gain}{}",
+                            inherit_status_pt_text(
+                                final_score.inherit_status_pt.get(i).copied().flatten()
+                            )
+                        )
+                    })
                     .collect();
                 let _ = writeln!(out, "- 继承增量（终局帧）：{}", gains.join(" / "));
             }
@@ -314,7 +322,14 @@ pub fn render(facts: &Facts) -> String {
         let rows: Vec<String> = script
             .inherit
             .iter()
-            .map(|step| format!("T{} {}", step.turn, step.gain))
+            .map(|step| {
+                format!(
+                    "T{} {}{}",
+                    step.turn,
+                    step.gain,
+                    inherit_status_pt_text(step.status_pt)
+                )
+            })
             .collect();
         let _ = writeln!(out, "- 继承：{}", rows.join("，"));
     }
@@ -375,4 +390,29 @@ pub fn render(facts: &Facts) -> String {
         );
     }
     out
+}
+
+/// 继承分项：`[速, 耐, 力, 根, 智, PT]` 原始增量；无基线写「分项未记录」
+fn inherit_status_pt_text(status_pt: Option<[i32; 6]>) -> String {
+    match status_pt {
+        Some(v) => format!(
+            "（速{:+} 耐{:+} 力{:+} 根{:+} 智{:+} PT{:+}）",
+            v[0], v[1], v[2], v[3], v[4], v[5]
+        ),
+        None => String::from("（分项未记录）"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inherit_status_pt_text_has_six_parts_or_missing_marker() {
+        assert_eq!(
+            inherit_status_pt_text(Some([10, 2, 0, 2, 0, 5])),
+            "（速+10 耐+2 力+0 根+2 智+0 PT+5）"
+        );
+        assert_eq!(inherit_status_pt_text(None), "（分项未记录）");
+    }
 }

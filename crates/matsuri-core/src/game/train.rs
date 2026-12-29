@@ -596,6 +596,11 @@ impl MatsuriGame {
                 failure_rate,
                 before.diff(&self.key_state())
             );
+            if train == 4 {
+                // 智力训练（含智力演目排练）失败无任何效果：不掷大失败、不取失败事件，
+                // 也不扣体 / 掉干劲 / 消耗幸运体质 / 增长训练等级；成功后续全部跳过。
+                return Ok(());
+            }
             return self.apply_training_failure(fail_prob, rng);
         }
         let mut value = self.calc_training_value_fast(
@@ -1438,6 +1443,128 @@ mod tests {
             break;
         }
         assert!(ok, "20 个种子内应有成功的速度训练");
+    }
+
+    /// 智力训练（train == 4）失败为空操作：不触发失败事件、不耗幸运体质，也不改任何状态与成功后续
+    #[test]
+    fn wiz_training_failure_is_noop() {
+        let mut base = crate::testing::sample_game();
+        base.base.turn = 20;
+        base.uma_mut().vital = 0;
+        let normal_rate = base
+            .preview_training(4, false)
+            .expect("智力训练预览")
+            .failure_rate;
+        assert!(normal_rate > 0.0, "体力 0 时智力训练应有失败率");
+        let mut seen_normal = false;
+        for seed in 0..512_u64 {
+            let mut game = base.clone();
+            game.uma_mut().flags.lucky_count = 1;
+            let before = game.key_state();
+            let before_flags = game.uma().flags.clone();
+            let before_events = game.event_log.len();
+            let before_unresolved = game.unresolved_events.len();
+            let before_levels = game.base.train_level_count;
+            let before_assist = game.assist_support_left;
+            let mut rng = StdRng::seed_from_u64(seed);
+            game.do_train(4, &mut rng).expect("智力训练结算");
+            if game.key_state() == before {
+                seen_normal = true;
+                assert_eq!(
+                    game.uma().flags,
+                    before_flags,
+                    "失败不得改状态位或消耗幸运体质"
+                );
+                assert_eq!(
+                    game.event_log.len(),
+                    before_events,
+                    "失败不得记录训练失败事件"
+                );
+                assert_eq!(
+                    game.unresolved_events.len(),
+                    before_unresolved,
+                    "失败不得推入加练/点击等后续"
+                );
+                assert_eq!(
+                    game.base.train_level_count, before_levels,
+                    "失败不得增长训练等级"
+                );
+                assert_eq!(
+                    game.assist_support_left, before_assist,
+                    "失败不得消耗助力支撑"
+                );
+                break;
+            }
+        }
+        assert!(seen_normal, "512 个种子内应至少出现一次智力训练失败");
+
+        // 智力演目的演目排练（ActTrain(4) → train == 4）同口径
+        let keiko_rate = base
+            .preview_training(4, true)
+            .expect("智力演目排练预览")
+            .failure_rate;
+        assert!(keiko_rate > 0.0, "体力 0 时智力演目排练应有失败率");
+        let mut seen_keiko = false;
+        for seed in 0..512_u64 {
+            let mut game = base.clone();
+            game.uma_mut().flags.lucky_count = 1;
+            let before = game.key_state();
+            let before_flags = game.uma().flags.clone();
+            let before_events = game.event_log.len();
+            let before_unresolved = game.unresolved_events.len();
+            let mut rng = StdRng::seed_from_u64(seed);
+            game.do_act_train(4, &mut rng).expect("智力演目排练结算");
+            if game.key_state() == before {
+                seen_keiko = true;
+                assert_eq!(
+                    game.uma().flags,
+                    before_flags,
+                    "智力排练失败不得改状态位或消耗幸运体质"
+                );
+                assert_eq!(
+                    game.event_log.len(),
+                    before_events,
+                    "智力排练失败不得记录训练失败事件"
+                );
+                assert_eq!(
+                    game.unresolved_events.len(),
+                    before_unresolved,
+                    "智力排练失败不得推入后续事件"
+                );
+                break;
+            }
+        }
+        assert!(seen_keiko, "512 个种子内应至少出现一次智力演目排练失败");
+    }
+
+    /// 对照：非智力训练失败仍进入失败事件路径（记录 training_fail / training_fail_low）
+    #[test]
+    fn non_wiz_training_failure_still_triggers_event() {
+        let mut base = crate::testing::sample_game();
+        base.base.turn = 20;
+        base.uma_mut().vital = 0;
+        let rate = base
+            .preview_training(0, false)
+            .expect("速度训练预览")
+            .failure_rate;
+        assert!(rate > 0.0, "体力 0 时速度训练应有失败率");
+        let mut seen = false;
+        for seed in 0..512_u64 {
+            let mut game = base.clone();
+            let before_events = game.event_log.len();
+            let mut rng = StdRng::seed_from_u64(seed);
+            game.do_train(0, &mut rng).expect("速度训练结算");
+            if game.event_log.len() > before_events {
+                let id = game.event_log.last().map(|record| record.id).unwrap_or(0);
+                assert!(
+                    id == 4003 || id == 4004,
+                    "非智力训练失败应记录 training_fail / training_fail_low，实际事件 {id}"
+                );
+                seen = true;
+                break;
+            }
+        }
+        assert!(seen, "512 个种子内应至少出现一次速度训练失败事件");
     }
 
     /// 幸运体质（生病盾）：大失败时扣一层，挡下「生病 / 不擅长」（两标志都不置）

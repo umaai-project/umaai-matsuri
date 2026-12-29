@@ -63,6 +63,8 @@ pub struct TraceRow {
     pub training: Vec<TrainPreview>,
     /// 帧内继承增量（累计数组）
     pub inherit_gains: Vec<i32>,
+    /// 帧内每次继承的五维与技能点原始增量 `[速, 耐, 力, 根, 智, PT]`（累计数组，无基线为 `None`）
+    pub inherit_status_pt: Vec<Option<[i32; 6]>>,
 }
 
 /// 帧内一条训练预览（`baseGame.training{command_id}`）
@@ -218,6 +220,8 @@ pub struct InheritStep {
     pub turn: i32,
     /// 该次增量
     pub gain: i32,
+    /// 该次继承的五维与技能点原始增量 `[速, 耐, 力, 根, 智, PT]`；缺基线为 `None`
+    pub status_pt: Option<[i32; 6]>,
 }
 
 /// 由帧轨迹与终局动作构建反推总表
@@ -320,10 +324,11 @@ fn inherits(trace: &[TraceRow]) -> Vec<InheritStep> {
     let mut prev_len = 0usize;
     for row in trace {
         if row.inherit_gains.len() > prev_len {
-            for gain in &row.inherit_gains[prev_len..] {
+            for (index, gain) in row.inherit_gains.iter().enumerate().skip(prev_len) {
                 out.push(InheritStep {
                     turn: row.turn,
                     gain: *gain,
+                    status_pt: row.inherit_status_pt.get(index).copied().flatten(),
                 });
             }
             prev_len = row.inherit_gains.len();
@@ -565,4 +570,60 @@ fn keiko_of(cmd: i32) -> Option<usize> {
 /// 取端点私有字段的整数值
 fn field(action: &FinalAction, key: &str) -> Option<i64> {
     action.fields.get(key).and_then(serde_json::Value::as_i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(
+        turn: i32,
+        inherit_gains: Vec<i32>,
+        inherit_status_pt: Vec<Option<[i32; 6]>>,
+    ) -> TraceRow {
+        TraceRow {
+            name: String::new(),
+            turn,
+            is_after_training: false,
+            source: String::from("command"),
+            story_id: None,
+            skill_pt: 0,
+            vital: 0,
+            motivation: 0,
+            five: [0; 5],
+            act_level: [0; 5],
+            advice: [0; 5],
+            fusion: [0; 5],
+            practice: [false; 5],
+            kensan_act: None,
+            camp_extended: false,
+            check_point: None,
+            out_used: 0,
+            training: Vec::new(),
+            inherit_gains,
+            inherit_status_pt,
+        }
+    }
+
+    /// 继承切分仍按 inherit_gains 次数驱动，status_pt 按下标附加，缺位或 null → None
+    #[test]
+    fn inherits_attach_status_pt_by_index() {
+        let trace = vec![
+            row(29, vec![], vec![]),
+            row(30, vec![12], vec![Some([10, 2, 0, 0, 0, 6])]),
+            row(31, vec![12, 7], vec![Some([10, 2, 0, 0, 0, 6]), None]),
+            row(54, vec![12, 7, 9], vec![Some([1, 1, 1, 1, 1, 1])]),
+        ];
+        let steps = inherits(&trace);
+        assert_eq!(steps.len(), 3);
+        assert_eq!((steps[0].turn, steps[0].gain), (30, 12));
+        assert_eq!(steps[0].status_pt, Some([10, 2, 0, 0, 0, 6]));
+        assert_eq!((steps[1].turn, steps[1].gain), (31, 7));
+        assert_eq!(steps[1].status_pt, None, "null 元素应为 None");
+        assert_eq!((steps[2].turn, steps[2].gain), (54, 9));
+        assert_eq!(steps[2].status_pt, None, "数组偏短取不到下标应为 None");
+
+        let old = vec![row(30, vec![5], vec![])];
+        assert_eq!(inherits(&old)[0].status_pt, None, "旧帧无分项应为 None");
+    }
 }
