@@ -29,7 +29,7 @@
 | **指令 ID 非顺序映射** | 训练指令为 `101 速 / 105 耐 / 102 力 / 103 根 / 106 智`；稽古 `5101–5105`、転成 `601–605` 均为顺序 |
 | **跨端表滞后降级** | 插件卡表滞后时 `persons[i].charaId == 0`；事件表未收录时仅发 `storyId` 而不发 `story` |
 | **`baseGame.skillHints`** | 键为 **`skill_id`**（非 `group_id`），值为实测灵感等级（`i32`）；与 `SendGameStatusPlugin::BuildSkillHints` 同口径（白技展开同 `group_id` 上位白技、金技仅留自身、过滤负/零费技）。反序列化时仅保留可解析为 `u32 > 0` 的正整数键；旧插件缺该字段或为空对象时优雅退化为 `None`（回落离线卡组先验），非空时经 `RestoreInput.skill_hints` 构造 `OnlineSkillSnapshot`（见 [hint_formula.md](hint_formula.md) §1.2） |
-| **`baseGame.lastAction`** | 最近一次已执行的玩家动作摘要（`turn` / `endpoint` / `commandType` / `commandId`）；仅当 `turn == frame.turn`、`endpoint == "exec_command"`、`commandType == 1` 且 `command_to_train(commandId)` 命中训练/稽古位 `0–4` 时还原为 `RestoreInput.last_train`（供 `ExtraStatus::LastTrain` 结算），旧插件缺字段、跨回合或非训练动作安全保持 `None` |
+| **`baseGame.lastAction`** | 最近一次已执行的玩家动作摘要（`turn` / `endpoint` / `commandType` / `commandId`）；同回合 `exec_command` + `commandType == 1` 且命中训练/稽古位 `0–4` 时还原为 `RestoreInput.last_train`（供 `ExtraStatus::LastTrain` 结算），同时供 `actual_action` 优先精确回推玩家实际动作（`commandType == 1/7` 直接命中、`3` 限定休息/出行），旧插件缺字段或跨回合安全降级 |
 | **真机静态常量** | `maxActLevel` 恒 10、`needGauge` 恒 5、`lockedTrainingId` 恒 `-1`；`assistSupportLeft`（状态 47）仅表示有无，剩余次数由事件/消耗口径推算 |
 
 ---
@@ -57,7 +57,7 @@
 
 - **JSON `scenario_extra`**（`crates/matsuri-ai/src/output.rs`）：保留 `expected_score` / `expected_stdev` / `expected_rank`，并在启用零漂移追踪时追加：
   - `pure_luck_total` / `pure_luck_delta`：累计与本步零漂移运气（官方评分口径）；
-  - `skill_gain_total`：累计策略相对手写基线的操作净分（技术增益）；
+  - `skill_gain_total`：累计策略相对手写基线的 CRN 配对确定性等价操作净分（$\Delta\text{CE}_T$，合并官方均分差与右尾上限溢价；不可逆模式回落官方均分差）；
   - `regret_total`：以 AI 实际推荐项（`chosen`）为 0 偏离锚点的累计玩家偏离扣分（非负，官方评分口径）；
   - `luck_z`：已实现运气标准化 Z 值；
   - `p90_prob` / `p90_z`：P90 / 目标分可达概率与标准化差距；

@@ -215,6 +215,10 @@ pub struct OnlineSession {
     last_luck_p90_key: Option<(i32, DecisionSurface)>,
     /// 最近一次推进零漂移状态机的回合（用于 `turn < last_turn` 读档回退保护）
     last_luck_p90_turn: Option<i32>,
+    /// 累计 CRN 配对 $\Delta\text{CE}_T$ 操作分（均值 + 右尾上限溢价，用于呈现与记录）
+    ce_skill_total: f64,
+    /// 最近一次已结算动作的配对 $\Delta\text{CE}_T$ 操作分增量
+    last_ce_skill_delta: Option<f64>,
     /// 在线继承事件（T30 / T54）前序末帧快照与同回合幂等评估缓存
     inherit_tracker: InheritTracker,
 }
@@ -268,6 +272,8 @@ impl OnlineSession {
             last_luck_p90: None,
             last_luck_p90_key: None,
             last_luck_p90_turn: None,
+            ce_skill_total: 0.0,
+            last_ce_skill_delta: None,
             inherit_tracker: InheritTracker::default(),
         })
     }
@@ -371,6 +377,10 @@ impl OnlineSession {
         let is_post_action = game.stage == Stage::AfterTrain
             || (frame.source() == "event" && frame.is_after_training());
         self.inherit_tracker.observe_frame(&frame, is_post_action);
+        // 同步捕捉同回合 `exec_command` 指令，避免后续事件帧覆盖 `lastAction`
+        if let Some(pending) = self.pending_decision.as_mut() {
+            pending.observe_last_action(&frame);
+        }
 
         // 过期快照（预览非零但分布全空）不验算：还原态人数恒 0，只会产出假偏差；
         // 预览全零的帧照常验算（`verify_training` 会跳过全零行，产出空表）
@@ -928,6 +938,8 @@ impl OnlineSession {
         self.last_luck_p90 = None;
         self.last_luck_p90_key = None;
         self.last_luck_p90_turn = None;
+        self.ce_skill_total = 0.0;
+        self.last_ce_skill_delta = None;
         self.inherit_tracker.reset();
     }
 
@@ -1001,6 +1013,10 @@ impl OnlineSession {
         }
         if let Some(pending) = self.pending_decision.take() {
             let matched = pending.resolve_actual(frame);
+            if let Some(delta_ce) = pending.skill_delta(matched) {
+                self.ce_skill_total += delta_ce;
+                self.last_ce_skill_delta = Some(delta_ce);
+            }
             if let Some(actual) = pending.to_actual_choice_input(matched) {
                 let _ = self.luck_tracker.record_actual(actual);
             }
@@ -1038,7 +1054,9 @@ impl OnlineSession {
             career_failed_rate,
             hard_quit_triggered,
         };
-        let snap = self.luck_tracker.observe_decision(input).ok()?;
+        let mut snap = self.luck_tracker.observe_decision(input).ok()?;
+        snap.total_skill = self.ce_skill_total;
+        snap.delta_skill = self.last_ce_skill_delta;
         self.last_luck_p90 = Some(snap);
         self.last_luck_p90_key = Some((turn, surface));
         self.last_luck_p90_turn = Some(turn);
@@ -1266,6 +1284,7 @@ mod tests {
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
                     paired_se: None,
+                    ce_delta_vs_hand: None,
                     eliminated: false,
                 },
                 matsuri_core::SearchCandidate {
@@ -1280,6 +1299,7 @@ mod tests {
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
                     paired_se: None,
+                    ce_delta_vs_hand: None,
                     eliminated: false,
                 },
             ],
@@ -1390,6 +1410,7 @@ mod tests {
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
                     paired_se: None,
+                    ce_delta_vs_hand: None,
                     eliminated: false,
                 },
                 matsuri_core::SearchCandidate {
@@ -1404,6 +1425,7 @@ mod tests {
                     official_stdev: 1200.0,
                     career_failed_rate: 0.0,
                     paired_se: None,
+                    ce_delta_vs_hand: None,
                     eliminated: false,
                 },
             ],

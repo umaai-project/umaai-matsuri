@@ -468,14 +468,19 @@ impl MatsuriSearchTrainer {
         StdRng::seed_from_u64(seed)
     }
 
-    /// 对单个动作（Train / Advice）执行独立无偏重估，返回官方评分均值
+    /// 对单个动作（Train / Advice）执行独立无偏重估，返回官方评分均值；
+    /// 当 `chosen == hand_index`（AI 与手写一致）时直接跳过，避免无意义的跨种子噪声与开销。
     pub(crate) fn eval_action_unbiased(
         &self,
         game: &MatsuriGame,
         action: &Action,
         chosen: usize,
+        hand_index: usize,
         rng_snapshot: &StdRng,
     ) -> Result<Option<f64>> {
+        if chosen == hand_index {
+            return Ok(None);
+        }
         let Some(eval) = &self.unbiased_eval else {
             return Ok(None);
         };
@@ -658,14 +663,18 @@ impl MatsuriSearchTrainer {
         baseline.is_finite().then_some(baseline)
     }
 
-    /// 对单个事件选项执行独立无偏重估，返回官方评分均值
+    /// 对单个事件选项执行独立无偏重估，返回官方评分均值；`chosen == hand_index` 时跳过
     pub(crate) fn eval_event_unbiased(
         &self,
         game: &MatsuriGame,
         event: &EventData,
         chosen: usize,
+        hand_index: usize,
         rng_snapshot: &StdRng,
     ) -> Result<Option<f64>> {
+        if chosen == hand_index {
+            return Ok(None);
+        }
         let Some(eval) = &self.unbiased_eval else {
             return Ok(None);
         };
@@ -817,6 +826,7 @@ impl MatsuriSearchTrainer {
         index: usize,
         description: String,
         paired_se: Option<f64>,
+        ce_delta_vs_hand: Option<f64>,
         eliminated: bool,
     ) -> Option<SearchCandidate> {
         let result = out.action_results.get(position)?;
@@ -858,6 +868,7 @@ impl MatsuriSearchTrainer {
                 0.0
             },
             paired_se,
+            ce_delta_vs_hand,
             eliminated,
         })
     }
@@ -876,50 +887,70 @@ impl MatsuriSearchTrainer {
     ) -> SearchSummary {
         let num_cands = out.action_results.len();
         let chosen_pos = (0..num_cands).find(|&pos| index_map(pos) == meta.chosen);
+        let hand_pos = (0..num_cands).find(|&pos| index_map(pos) == meta.hand_index);
         let per_candidate = out
             .ordered_rollouts
             .as_ref()
             .map(|ordered| ordered.per_candidate.as_slice());
         let chosen_row = chosen_pos.and_then(|pos| per_candidate.and_then(|rows| rows.get(pos)));
+        let hand_row = hand_pos.and_then(|pos| per_candidate.and_then(|rows| rows.get(pos)));
         let utility_mode = self.is_utility_mode();
         let invert_for_paired = self.can_invert_ordered_to_official();
+        let official_ordered = self.has_official_ordered_scale();
+        let ce_temp = self.scope.apex.temperature;
         let chosen_inverted = invert_for_paired
             .then(|| chosen_row.map(|row| self.map_ordered_row_for_display(row)))
             .flatten();
+        let hand_inverted = invert_for_paired
+            .then(|| hand_row.map(|row| self.map_ordered_row_for_display(row)))
+            .flatten();
+        let hand_official_scores: Option<&[Option<f64>]> = if !official_ordered {
+            None
+        } else if invert_for_paired {
+            hand_inverted.as_deref()
+        } else {
+            hand_row.map(Vec::as_slice)
+        };
+        let paired_ctx = apex::PairedMetricContext {
+            utility_mode,
+            invert_for_paired,
+            ce_temp,
+            chosen_raw: chosen_row.map(Vec::as_slice),
+            chosen_inverted: chosen_inverted.as_deref(),
+            hand_official: hand_official_scores,
+        };
         let alive_set = alive.filter(|set| !set.is_empty() && num_cands > 1);
         let mut candidates: Vec<SearchCandidate> = (0..num_cands)
             .filter_map(|position| {
                 let index = index_map(position);
                 let is_chosen = Some(position) == chosen_pos;
+                let is_hand = index == meta.hand_index;
                 let eliminated = if let Some(survivors) = alive_set {
                     !is_chosen && !survivors.contains(&position)
                 } else {
                     false
                 };
-                let paired_se = if is_chosen || (utility_mode && !invert_for_paired) {
-                    None
-                } else if invert_for_paired {
-                    if let (Some(chosen_scores), Some(cand_raw)) = (
-                        chosen_inverted.as_deref(),
-                        per_candidate.and_then(|rows| rows.get(position)),
-                    ) {
-                        let cand_scores = self.map_ordered_row_for_display(cand_raw);
-                        let (pair_count, _mean_d, se) =
-                            race_paired_diff(chosen_scores, &cand_scores);
-                        (pair_count >= 2 && se.is_finite()).then_some(se)
-                    } else {
-                        None
-                    }
-                } else if let (Some(chosen_scores), Some(cand_scores)) = (
-                    chosen_row,
-                    per_candidate.and_then(|rows| rows.get(position)),
-                ) {
-                    let (pair_count, _mean_d, se) = race_paired_diff(chosen_scores, cand_scores);
-                    (pair_count >= 2 && se.is_finite()).then_some(se)
+                let cand_raw = per_candidate.and_then(|rows| rows.get(position));
+                let cand_inverted = if invert_for_paired && (!is_chosen || !is_hand) {
+                    cand_raw.map(|row| self.map_ordered_row_for_display(row))
                 } else {
                     None
                 };
-                Self::candidate_of(out, position, index, describe(index), paired_se, eliminated)
+                let (paired_se, ce_delta_vs_hand) = paired_ctx.compute(
+                    is_chosen,
+                    is_hand,
+                    cand_raw.map(Vec::as_slice),
+                    cand_inverted.as_deref(),
+                );
+                Self::candidate_of(
+                    out,
+                    position,
+                    index,
+                    describe(index),
+                    paired_se,
+                    ce_delta_vs_hand,
+                    eliminated,
+                )
             })
             .collect();
         let baseline = umaai::decision::weighted_baseline(
@@ -1252,7 +1283,8 @@ impl MatsuriSearchTrainer {
         )?;
         let picked = darc_decision.picked;
         let chosen = keep[picked];
-        let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
+        let unbiased =
+            self.eval_action_unbiased(game, &actions[chosen], chosen, hand_index, rng)?;
         self.commit_offline_darc_luck(game, DecisionSurface::Train, &out, &darc_decision, unbiased);
         let mean = out.action_results[picked].weighted_mean(out.radical_factor);
         let diag_suffix = format!(
@@ -1386,7 +1418,8 @@ impl MatsuriSearchTrainer {
         };
         let picked = darc_decision.picked;
         let chosen = map[picked];
-        let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
+        let unbiased =
+            self.eval_action_unbiased(game, &actions[chosen], chosen, hand_index, rng)?;
         self.commit_offline_darc_luck(
             game,
             DecisionSurface::Auxiliary,
@@ -1488,7 +1521,8 @@ impl MatsuriSearchTrainer {
         )?;
         let picked = darc_decision.picked;
         let chosen = map[picked];
-        let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
+        let unbiased =
+            self.eval_action_unbiased(game, &actions[chosen], chosen, hand_index, rng)?;
         self.commit_offline_darc_luck(
             game,
             DecisionSurface::Auxiliary,
@@ -1667,6 +1701,7 @@ impl MatsuriSearchTrainer {
                         hand_index,
                         Self::describe_advice_action(game, &actions[hand_index]),
                         None,
+                        Some(0.0),
                         true,
                     )
                 })
@@ -1689,7 +1724,8 @@ impl MatsuriSearchTrainer {
         );
         let picked = darc_decision.picked;
         let chosen = fine_map[picked];
-        let unbiased = self.eval_action_unbiased(game, &actions[chosen], chosen, rng)?;
+        let unbiased =
+            self.eval_action_unbiased(game, &actions[chosen], chosen, hand_index, rng)?;
         self.commit_offline_darc_luck(
             game,
             DecisionSurface::Auxiliary,
@@ -1752,7 +1788,7 @@ impl MatsuriSearchTrainer {
             },
         )?;
         let picked = out.best_action_idx;
-        let unbiased = self.eval_event_unbiased(game, event, picked, rng)?;
+        let unbiased = self.eval_event_unbiased(game, event, picked, hand_index, rng)?;
         if self.scope.darc.is_enabled() && self.peek_external_luck().is_none() {
             let index_map: Vec<usize> = (0..choices.len()).collect();
             let (hand_official, best_official, _, _) =

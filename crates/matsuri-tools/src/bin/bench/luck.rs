@@ -56,6 +56,7 @@ pub(crate) fn quit_status_label(status: QuitStatus) -> &'static str {
 pub(crate) struct LuckTrainer {
     inner: MatsuriSearchTrainer,
     tracker: Mutex<LuckTracker>,
+    ce_skill_total: Mutex<f64>,
     rows: Mutex<Vec<LuckRow>>,
     /// 教诲决策（回合, 搜索选中的排列标签）
     advice: Mutex<Vec<(i32, String)>>,
@@ -68,6 +69,7 @@ impl LuckTrainer {
         Ok(Self {
             inner,
             tracker: Mutex::new(tracker),
+            ce_skill_total: Mutex::new(0.0),
             rows: Mutex::new(Vec::new()),
             advice: Mutex::new(Vec::new()),
         })
@@ -142,6 +144,18 @@ impl LuckTrainer {
                 .step_selfplay(input, actual_official)
                 .map_err(|msg| anyhow::anyhow!("LuckTracker 步进失败: {msg}"))?
         };
+        let delta_ce = chosen_cand
+            .and_then(|candidate| candidate.ce_delta_vs_hand)
+            .filter(|v| v.is_finite())
+            .unwrap_or(actual_official - hand_official);
+        let skill_total = {
+            let mut total = self
+                .ce_skill_total
+                .lock()
+                .map_err(|_| anyhow::anyhow!("ce_skill_total 锁异常"))?;
+            *total += delta_ce;
+            *total
+        };
         let surface_label = match surface {
             DecisionSurface::Train => "train",
             DecisionSurface::Auxiliary => "advice",
@@ -169,7 +183,7 @@ impl LuckTrainer {
                 candidates: summary.candidates.len(),
                 pure_luck_total: snap.total_luck,
                 pure_luck_delta: snap.delta_luck.unwrap_or(0.0),
-                skill_total: snap.total_skill,
+                skill_total,
                 luck_z: snap.luck_z,
                 p90_prob: snap.p90_prob,
                 sigma_rem: snap.sigma_rem,

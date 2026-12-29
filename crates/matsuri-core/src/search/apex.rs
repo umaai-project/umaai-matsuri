@@ -59,6 +59,107 @@ impl ApexConfig {
     }
 }
 
+/// `summary_of` 计算单候选 CRN 配对指标的只读上下文
+pub(crate) struct PairedMetricContext<'a> {
+    pub(crate) utility_mode: bool,
+    pub(crate) invert_for_paired: bool,
+    pub(crate) ce_temp: f64,
+    pub(crate) chosen_raw: Option<&'a [Option<f64>]>,
+    pub(crate) chosen_inverted: Option<&'a [Option<f64>]>,
+    pub(crate) hand_official: Option<&'a [Option<f64>]>,
+}
+
+impl PairedMetricContext<'_> {
+    /// 在共同有限的 CRN 槽位上计算单候选的 `(paired_se, ce_delta_vs_hand)`
+    pub(crate) fn compute(
+        &self,
+        is_chosen: bool,
+        is_hand: bool,
+        cand_raw: Option<&[Option<f64>]>,
+        cand_inverted: Option<&[Option<f64>]>,
+    ) -> (Option<f64>, Option<f64>) {
+        let paired_se = if is_chosen || (self.utility_mode && !self.invert_for_paired) {
+            None
+        } else {
+            let pair = if self.invert_for_paired {
+                self.chosen_inverted.zip(cand_inverted)
+            } else {
+                self.chosen_raw.zip(cand_raw)
+            };
+            pair.and_then(|(chosen_scores, cand_scores)| {
+                let (pair_count, _mean_d, se) =
+                    umasim::search::race_paired_diff(chosen_scores, cand_scores);
+                (pair_count >= 2 && se.is_finite()).then_some(se)
+            })
+        };
+        let ce_delta_vs_hand = if is_hand {
+            Some(0.0)
+        } else if let Some(hand_scores) = self.hand_official {
+            let cand_scores = if self.invert_for_paired {
+                cand_inverted
+            } else {
+                cand_raw
+            };
+            cand_scores.and_then(|scores| paired_ce_delta(scores, hand_scores, self.ce_temp))
+        } else {
+            None
+        };
+        (paired_se, ce_delta_vs_hand)
+    }
+}
+
+/// 在共同有限的 CRN 槽位上计算候选相对手写基策的确定性等价差
+/// $\Delta\text{CE}_T = \text{CE}_T(\text{cand}) - \text{CE}_T(\text{hand})$。
+///
+/// 双方样本均须为官方评分尺度；使用按组最大值平移的 log-sum-exp 防止指数溢出。
+/// 温度非正/非有限或无共同有限样本时返回 `None`。
+pub(crate) fn paired_ce_delta(
+    cand: &[Option<f64>],
+    hand: &[Option<f64>],
+    temperature: f64,
+) -> Option<f64> {
+    if !temperature.is_finite() || temperature <= 0.0 {
+        return None;
+    }
+    let mut count = 0usize;
+    let mut max_c = f64::NEG_INFINITY;
+    let mut max_h = f64::NEG_INFINITY;
+    for (vc, vh) in cand.iter().zip(hand.iter()) {
+        if let (Some(c), Some(h)) = (*vc, *vh)
+            && c.is_finite()
+            && h.is_finite()
+        {
+            if c > max_c {
+                max_c = c;
+            }
+            if h > max_h {
+                max_h = h;
+            }
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let inv_t = 1.0 / temperature;
+    let mut sum_exp_c = 0.0;
+    let mut sum_exp_h = 0.0;
+    for (vc, vh) in cand.iter().zip(hand.iter()) {
+        if let (Some(c), Some(h)) = (*vc, *vh)
+            && c.is_finite()
+            && h.is_finite()
+        {
+            sum_exp_c += ((c - max_c) * inv_t).exp();
+            sum_exp_h += ((h - max_h) * inv_t).exp();
+        }
+    }
+    let n = count as f64;
+    let ce_c = max_c + temperature * (sum_exp_c / n).ln();
+    let ce_h = max_h + temperature * (sum_exp_h / n).ln();
+    let delta = ce_c - ce_h;
+    delta.is_finite().then_some(delta)
+}
+
 /// 计算效用权重样本的 Kish 有效样本比例 `ESS / n = (Σ y_i)² / (n · Σ y_i²) ∈ (0, 1]`
 ///
 /// 忽略 `None`、非有限及非正样本；先按最大样本归一化，避免极端权重平方溢出或下溢。
