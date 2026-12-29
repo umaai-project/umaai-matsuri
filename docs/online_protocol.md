@@ -57,7 +57,7 @@
 
 - **JSON `scenario_extra`**（`crates/matsuri-ai/src/output.rs`）：保留 `expected_score` / `expected_stdev` / `expected_rank`，并在启用零漂移追踪时追加：
   - `pure_luck_total` / `pure_luck_delta`：累计与本步零漂移运气（官方评分口径）；
-  - `skill_gain_total`：累计策略相对手写基线的 CRN 配对确定性等价操作净分（$\Delta\text{CE}_T$，合并官方均分差与右尾上限溢价；不可逆模式回落官方均分差）；
+  - `skill_gain_total`：累计策略相对手写基线的 CRN 配对确定性等价操作净分（$\Delta\text{CE}_T$，合并官方均分差与右尾上限溢价；不可逆模式回落官方均分差）；当实际执行的训练/演目排练检测到失败时，按 $\min(-p L,\; \Delta_{\text{ex}} - \min(p, 1-p)L)$ 先撤回事前正增益再按失败率 $p$ 扣减 CRN 成败官方分差 $L$（`pure_luck` 与 P90 保持零漂移不变）；
   - `regret_total`：以 AI 实际推荐项（`chosen`）为 0 偏离锚点的累计玩家偏离扣分（非负，官方评分口径）；
   - `luck_z`：已实现运气标准化 Z 值；
   - `p90_prob` / `p90_z`：P90 / 目标分可达概率与标准化差距；

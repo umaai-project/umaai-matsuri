@@ -38,7 +38,7 @@ use umaai_core::{Array5, Array6, Data};
 use umasim::game::{Game, SupportCard, Trainer};
 use umasim::search::SearchConfig;
 
-use crate::actual_action::PendingDecision;
+use crate::actual_action::{PendingDecision, apply_training_failure_penalty};
 use crate::final_score::parse_final_score;
 use crate::frame::ParsedFrame;
 use crate::inherit::InheritTracker;
@@ -47,6 +47,10 @@ use crate::output::{FinalTurnOutput, OnlineTurnOutput, TurnKind, projected_summa
 
 /// 剧本友人（吾妻）首次点击事件 id（`BaseParams.friend_first_event`；0 = 未知则跳过判定）
 pub const FRIEND_FIRST_EVENT: i32 = 809052001;
+/// 训练失败扣分 CRN 评估样本数
+const FAIL_LOSS_EVAL_N: usize = 256;
+/// 训练失败扣分 CRN 独立决策面判别号（避开 1=Train / 2=Event / 3=Advice / 4=InheritEval）
+const FAIL_LOSS_SEED_SURFACE: u64 = 5;
 
 /// 搜索摘要投到显示分口径：E 与档次都按投影值（终端 / JSON 共用同一份）
 fn display_summary(summary: Option<SearchSummary>, turn: i32, bonus: i32) -> Option<SearchSummary> {
@@ -1013,7 +1017,33 @@ impl OnlineSession {
         }
         if let Some(pending) = self.pending_decision.take() {
             let matched = pending.resolve_actual(frame);
-            if let Some(delta_ce) = pending.skill_delta(matched) {
+            if let Some(mut delta_ce) = pending.skill_delta(matched) {
+                if let Some((pre_game, action, fail_prob)) =
+                    pending.detect_training_failure(matched, frame)
+                {
+                    let loss = match &self.trainer {
+                        TrainerChoice::Search(trainer) => {
+                            let root_seed = umaai_core::rng::decision_seed(
+                                self.master,
+                                pending.turn() as u64,
+                                FAIL_LOSS_SEED_SURFACE,
+                                matched.index as u64,
+                            );
+                            trainer
+                                .eval_training_fail_loss(
+                                    pre_game,
+                                    action,
+                                    root_seed,
+                                    FAIL_LOSS_EVAL_N,
+                                )
+                                .ok()
+                                .flatten()
+                                .unwrap_or(0.0)
+                        }
+                        TrainerChoice::Hand(_) => 0.0,
+                    };
+                    delta_ce = apply_training_failure_penalty(delta_ce, fail_prob, loss);
+                }
                 self.ce_skill_total += delta_ce;
                 self.last_ce_skill_delta = Some(delta_ce);
             }

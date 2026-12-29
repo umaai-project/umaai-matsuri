@@ -556,14 +556,64 @@ impl MatsuriGame {
 
     /// 普通训练结算
     pub(crate) fn do_train(&mut self, train: usize, rng: &mut impl Rng) -> Result<()> {
-        if train >= 5 {
-            return Err(anyhow::anyhow!("普通训练下标越界: {train}（训练位 0–4）"));
-        }
-        self.settle_training(train, false, rng)
+        self.do_train_with_outcome(train, None, rng)
     }
 
     /// 演目稽古结算（成功才升 Lv / 清槽；合宿中不升不清，Lv 由合宿结束统一 +1）
     pub(crate) fn do_act_train(&mut self, act: usize, rng: &mut impl Rng) -> Result<()> {
+        self.do_act_train_with_outcome(act, None, rng)
+    }
+
+    /// 执行指定训练 / 演目排练动作并强制成败结果（走本局面自持的策略流）
+    ///
+    /// 仅接受 [`Action::Train`] / [`Action::ActTrain`]，其余动作返回错误；
+    /// `force_success == true` 跳过失败掷骰直接走成功分支，`false` 直接进入失败分支
+    /// （智力训练 / 排练空过，非智力按真实失败率二次判定普通失败与大失败）。
+    pub(crate) fn apply_training_outcome(
+        &mut self,
+        action: &Action,
+        force_success: bool,
+    ) -> Result<()> {
+        let Some(mut strategy) = self.strategy else {
+            return Err(anyhow::anyhow!(
+                "策略流缺失：主种子已注入但策略流未派生，应先调用 set_rule_master"
+            ));
+        };
+        let res = match action {
+            Action::Train(train) => {
+                self.do_train_with_outcome(usize::from(*train), Some(force_success), &mut strategy)
+            }
+            Action::ActTrain(act) => self.do_act_train_with_outcome(
+                usize::from(*act),
+                Some(force_success),
+                &mut strategy,
+            ),
+            other => Err(anyhow::anyhow!("非训练动作不可强制成败结算: {other}")),
+        };
+        self.strategy = Some(strategy);
+        res
+    }
+
+    /// 普通训练结算（可选强制成败）
+    fn do_train_with_outcome(
+        &mut self,
+        train: usize,
+        forced_success: Option<bool>,
+        rng: &mut impl Rng,
+    ) -> Result<()> {
+        if train >= 5 {
+            return Err(anyhow::anyhow!("普通训练下标越界: {train}（训练位 0–4）"));
+        }
+        self.settle_training(train, false, forced_success, rng)
+    }
+
+    /// 演目稽古结算（可选强制成败；无论成败均恢复 `keiko_settling` 标记）
+    fn do_act_train_with_outcome(
+        &mut self,
+        act: usize,
+        forced_success: Option<bool>,
+        rng: &mut impl Rng,
+    ) -> Result<()> {
         let train = self
             .data
             .acts
@@ -572,13 +622,19 @@ impl MatsuriGame {
             .train;
         // 稽古结算期间让 `training_basic_table` 返回稽古表；无论成败都恢复
         self.keiko_settling.set(true);
-        let result = self.settle_training(train, true, rng);
+        let result = self.settle_training(train, true, forced_success, rng);
         self.keiko_settling.set(false);
         result
     }
 
     /// 一次训练结算（普通 / 稽古共用）：失败判定 → 数值入账 → 设施计数 → 剧本后处理
-    fn settle_training(&mut self, train: usize, keiko: bool, rng: &mut impl Rng) -> Result<()> {
+    fn settle_training(
+        &mut self,
+        train: usize,
+        keiko: bool,
+        forced_success: Option<bool>,
+        rng: &mut impl Rng,
+    ) -> Result<()> {
         // 诊断：结算前快照（成功 / 失败都打一行「动作 + 变化」）
         let before = self.key_state();
         let label = TrainingLabel {
@@ -589,7 +645,12 @@ impl MatsuriGame {
         let (advice, buffs, shining, person_count) = self.scan_train_slot(train);
         let failure_rate = self.calc_training_failure_rate_inner(&buffs, train, &advice)?;
         let fail_prob = f64::from(failure_rate) / 100.0;
-        if rng.random_bool(fail_prob) {
+        let failed = match forced_success {
+            Some(true) => false,
+            Some(false) => true,
+            None => rng.random_bool(fail_prob),
+        };
+        if failed {
             diag!(
                 "【动作】T{} {label} 失败（失败率 {:.1}%）｜变化 {}",
                 self.turn(),

@@ -127,6 +127,7 @@ struct SimGainPreview {
     vital_delta: i32,
     motivation_delta: i32,
     gauge_delta: [i32; ACT_COUNT],
+    failure_rate: f32,
 }
 
 impl SimGainPreview {
@@ -139,6 +140,7 @@ impl SimGainPreview {
                     pre,
                     &preview.value,
                     res.gauge_delta,
+                    preview.failure_rate,
                 ))
             }
             Action::ActTrain(idx) => {
@@ -147,6 +149,7 @@ impl SimGainPreview {
                     pre,
                     &preview.value,
                     res.gauge_delta,
+                    preview.failure_rate,
                 ))
             }
             Action::Rest => {
@@ -157,6 +160,7 @@ impl SimGainPreview {
                     vital_delta,
                     motivation_delta: 0,
                     gauge_delta: res.gauge_delta,
+                    failure_rate: 0.0,
                 })
             }
             Action::NormalOuting => {
@@ -168,6 +172,7 @@ impl SimGainPreview {
                     vital_delta,
                     motivation_delta,
                     gauge_delta: res.gauge_delta,
+                    failure_rate: 0.0,
                 })
             }
             Action::Clinic => {
@@ -178,6 +183,7 @@ impl SimGainPreview {
                     vital_delta,
                     motivation_delta: 0,
                     gauge_delta: res.gauge_delta,
+                    failure_rate: 0.0,
                 })
             }
             Action::Race
@@ -191,6 +197,7 @@ impl SimGainPreview {
         pre: &FrameLedgerSnapshot,
         value: &umaai_core::gamedata::ActionValue,
         gauge_delta: [i32; ACT_COUNT],
+        failure_rate: f32,
     ) -> Self {
         let mut five_delta = [0; 5];
         for (i, slot) in five_delta.iter_mut().enumerate() {
@@ -205,8 +212,35 @@ impl SimGainPreview {
             vital_delta,
             motivation_delta,
             gauge_delta,
+            failure_rate,
         }
     }
+}
+
+/// 按失败率加权计算训练失败后的操作分增量
+///
+/// 先撤销该动作原假设（事前）带来的正向增益，再按失败率 $p$ 直接承担整回合失败全损
+/// $p \cdot L_{\text{succ-fail}}$；当原本事前操作分已为负且高失败率时，额外叠加上限
+/// 钳制为事后剩余损失 $(1 - p) L_{\text{succ-fail}}$，避免与事前分重复双扣：
+///
+/// $$\Delta\text{Skill}_t = \min\!\big(-p L,\; \Delta_{\text{ex}} - \min(p, 1 - p)\,L\big)$$
+///
+/// 在 $p \in [0, 1]$ 与 $\Delta_{\text{ex}} \in \mathbb{R}$ 上处处连续、单调、无倒挂。
+#[must_use]
+pub fn apply_training_failure_penalty(
+    ex_ante_delta: f64,
+    fail_prob: f64,
+    succ_fail_loss: f64,
+) -> f64 {
+    let p = fail_prob.clamp(0.0, 1.0);
+    let loss = if succ_fail_loss.is_finite() {
+        succ_fail_loss.max(0.0)
+    } else {
+        0.0
+    };
+    let floor_penalty = -p * loss;
+    let ex_ante_with_post = ex_ante_delta - p.min(1.0 - p) * loss;
+    floor_penalty.min(ex_ante_with_post)
 }
 
 /// 挂起的在线决策点：持有动作列表、官方估值向量、前置账本快照与模拟器预览
@@ -227,6 +261,8 @@ pub struct PendingDecision {
     actions: Vec<Action>,
     pre: FrameLedgerSnapshot,
     previews: Vec<Option<SimGainPreview>>,
+    /// 决策前局面快照（仅当 `Train` 面存在 `failure_rate > 0` 的训练候选时保存，供训练失败后 CRN 评估扣分）
+    pre_game: Option<MatsuriGame>,
 }
 
 impl PendingDecision {
@@ -269,7 +305,7 @@ impl PendingDecision {
         if let Some(slot) = ce_delta_vs_hand.get_mut(summary.hand_index) {
             *slot = Some(0.0);
         }
-        let previews = if surface == DecisionSurface::Train {
+        let previews: Vec<Option<SimGainPreview>> = if surface == DecisionSurface::Train {
             actions
                 .iter()
                 .map(|action| SimGainPreview::of(game, &pre, action))
@@ -277,6 +313,15 @@ impl PendingDecision {
         } else {
             vec![None; actions.len()]
         };
+        let has_risky_train = surface == DecisionSurface::Train
+            && actions
+                .iter()
+                .zip(previews.iter())
+                .any(|(action, preview)| {
+                    matches!(action, Action::Train(_) | Action::ActTrain(_))
+                        && preview.is_some_and(|p| p.failure_rate > 0.0)
+                });
+        let pre_game = has_risky_train.then(|| game.clone());
         Self {
             turn: frame.status.turn,
             surface,
@@ -290,6 +335,7 @@ impl PendingDecision {
             actions: actions.to_vec(),
             pre,
             previews,
+            pre_game,
         }
     }
 
@@ -363,6 +409,78 @@ impl PendingDecision {
             .get(index)
             .and_then(|slot| slot.as_ref())
             .map(|preview| preview.five_delta)
+    }
+
+    /// 检测本步实际执行的训练 / 演目排练是否失败；命中时返回 `(决策前局面, 动作, 失败率 p ∈ (0, 1])`
+    ///
+    /// 严格遵守 G13（不读 `baseGame.training`），仅依据账本差分与模拟器预览失败率判定：
+    /// - 普通训练：下一帧 `train_level_count[slot]` 未增长；
+    /// - 非合宿日常 / 空窗期演目排练（`turn < 72`）：下一帧 `acts_level[slot]` 未升且 `acts_gauge[slot]` 未清零；
+    /// - 合宿期或 URA 演目排练：未发生升级 / 清槽，且出现负向五维 / 干劲 / 新增生病，
+    ///   或相邻回合五维与 PT 均无正增长（预览增量非零时）。
+    #[must_use]
+    pub fn detect_training_failure(
+        &self,
+        matched: ActionMatch,
+        next_frame: &ParsedFrame,
+    ) -> Option<(&MatsuriGame, &Action, f64)> {
+        if self.surface != DecisionSurface::Train {
+            return None;
+        }
+        let effective_index = if self.evaluated.get(matched.index).copied().unwrap_or(false) {
+            matched.index
+        } else {
+            self.chosen_index
+        };
+        let action = self.actions.get(effective_index)?;
+        let preview = self
+            .previews
+            .get(effective_index)
+            .and_then(|p| p.as_ref())?;
+        if preview.failure_rate <= 0.0 {
+            return None;
+        }
+        let pre_game = self.pre_game.as_ref()?;
+        let next = FrameLedgerSnapshot::from_frame(next_frame);
+        let failed = match *action {
+            Action::Train(slot) => {
+                let idx = usize::from(slot);
+                idx < 5 && next.train_level_count[idx] <= self.pre.train_level_count[idx]
+            }
+            Action::ActTrain(slot) => {
+                let idx = usize::from(slot);
+                if idx >= ACT_COUNT {
+                    false
+                } else {
+                    let act_advanced = next.acts_level[idx] > self.pre.acts_level[idx]
+                        || (self.pre.acts_gauge[idx] >= 5
+                            && next.acts_gauge[idx] < self.pre.acts_gauge[idx]);
+                    if act_advanced {
+                        false
+                    } else if !self.pre.is_camp && self.turn < 72 {
+                        true
+                    } else {
+                        let obs_five_neg =
+                            (0..5).any(|i| next.five_status[i] < self.pre.five_status[i]);
+                        let obs_motiv_neg = next.motivation < self.pre.motivation;
+                        let new_ill = !self.pre.is_ill && next.is_ill;
+                        let preview_positive =
+                            preview.five_delta.iter().any(|&d| d > 0) || preview.pt_delta > 0;
+                        let adjacent_zero_gain = next_frame.status.turn == self.turn + 1
+                            && preview_positive
+                            && (0..5).all(|i| next.five_status[i] <= self.pre.five_status[i])
+                            && next.skill_pt <= self.pre.skill_pt;
+                        obs_five_neg || obs_motiv_neg || new_ill || adjacent_zero_gain
+                    }
+                }
+            }
+            _ => false,
+        };
+        if !failed {
+            return None;
+        }
+        let fail_prob = (f64::from(preview.failure_rate) / 100.0).clamp(0.0, 1.0);
+        (fail_prob > 0.0).then_some((pre_game, action, fail_prob))
     }
 
     /// 根据下一帧账本回推玩家实际执行的动作
@@ -574,15 +692,73 @@ impl PendingDecision {
         let polluted_boundary = next_frame.source() == "special"
             || next_frame.status.turn > self.turn + 1
             || matches!(next_frame.status.turn, 2 | 11 | 23 | 35 | 47 | 59);
-        if !polluted_boundary && let Some(index) = self.infer_by_preview(&next, rest_or_outing_only)
-        {
-            return ActionMatch {
-                index,
-                kind: ActionMatchKind::InferredPreview,
-            };
+        if !polluted_boundary {
+            if let Some(index) = self.infer_by_preview(&next, rest_or_outing_only) {
+                return ActionMatch {
+                    index,
+                    kind: ActionMatchKind::InferredPreview,
+                };
+            }
+            if !rest_or_outing_only && let Some(index) = self.infer_failed_non_wit_train(&next) {
+                return ActionMatch {
+                    index,
+                    kind: ActionMatchKind::InferredPreview,
+                };
+            }
         }
 
         self.fallback()
+    }
+
+    /// 无 `lastAction` 时的非智力训练失败护栏：观测到明确负面信号（掉五维 / 掉干劲 / 新增生病）
+    /// 时，若场上仅有唯一高风险非智力训练（或唯一负轴恰命中某一高风险训练位），直接匹配该动作，
+    /// 避免回落到 `failure_rate == 0` 的安全动作而漏判训练失败。
+    fn infer_failed_non_wit_train(&self, next: &FrameLedgerSnapshot) -> Option<usize> {
+        let mut neg_axes = Vec::new();
+        for i in 0..5 {
+            if next.five_status[i] < self.pre.five_status[i] {
+                neg_axes.push(i);
+            }
+        }
+        let has_failure_signal = !neg_axes.is_empty()
+            || next.motivation < self.pre.motivation
+            || (!self.pre.is_ill && next.is_ill);
+        if !has_failure_signal {
+            return None;
+        }
+        let risky_non_wit: Vec<(usize, usize)> = self
+            .actions
+            .iter()
+            .zip(self.previews.iter())
+            .enumerate()
+            .filter_map(|(idx, (action, preview))| {
+                let slot = match *action {
+                    Action::Train(s) | Action::ActTrain(s) => usize::from(s),
+                    _ => return None,
+                };
+                if slot >= 4 {
+                    return None;
+                }
+                preview
+                    .as_ref()
+                    .filter(|p| p.failure_rate > 0.0)
+                    .map(|_| (idx, slot))
+            })
+            .collect();
+        if risky_non_wit.len() == 1 {
+            return Some(risky_non_wit[0].0);
+        }
+        if neg_axes.len() == 1 {
+            let axis = neg_axes[0];
+            let axis_hits: Vec<usize> = risky_non_wit
+                .iter()
+                .filter_map(|&(idx, slot)| (slot == axis).then_some(idx))
+                .collect();
+            if axis_hits.len() == 1 {
+                return Some(axis_hits[0]);
+            }
+        }
+        None
     }
 
     fn infer_by_preview(

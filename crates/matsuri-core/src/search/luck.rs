@@ -213,3 +213,73 @@ pub(crate) fn pooled_official_stdev(candidates: &[SearchCandidate]) -> f64 {
         .sum();
     (variance / total_n).sqrt()
 }
+
+impl MatsuriSearchTrainer {
+    /// 单次强制成败训练 rollout：从当前 `Stage::Train` 强制执行指定训练的成功或失败分支并推演至终局官方评分
+    fn run_training_outcome_rollout(
+        &self,
+        game: &MatsuriGame,
+        action: &Action,
+        force_success: bool,
+        seed: u64,
+    ) -> Result<f64> {
+        let mut sim = game.fork_for_rollout(seed);
+        sim.apply_training_outcome(action, force_success)?;
+        let mut sim_rng = StdRng::seed_from_u64(seed);
+        sim.finish_root_stage(action, &self.rollout_trainer, &mut sim_rng)?;
+        while sim.next() {
+            sim.run_stage(&self.rollout_trainer, &mut sim_rng)?;
+        }
+        sim.on_simulation_end(&self.rollout_trainer, &mut sim_rng)?;
+        Ok(f64::from(sim.calc_score()?))
+    }
+
+    /// 计算指定训练动作「成功 vs 失败」的 CRN 配对官方终局分差 $L_{\text{succ-fail}} \ge 0$
+    ///
+    /// 使用由 `root_seed` 派生的同一批 `n` 颗 CRN 种子分别推演强制成功与强制失败分支，
+    /// 静默 `diag!` 且不消费外部决策 RNG。仅接受 [`Action::Train`] / [`Action::ActTrain`]；
+    /// `n == 0` 或无有效配对样本时返回 `Ok(None)`。
+    pub fn eval_training_fail_loss(
+        &self,
+        game: &MatsuriGame,
+        action: &Action,
+        root_seed: u64,
+        n: usize,
+    ) -> Result<Option<f64>> {
+        if !matches!(action, Action::Train(_) | Action::ActTrain(_)) {
+            bail!("仅训练或演目排练支持失败损失评估: {action}");
+        }
+        if n == 0 {
+            return Ok(None);
+        }
+        let seeds = RolloutSeeds::from_root(root_seed);
+        let _diag_guard = DiagGuard::suppress();
+        let (sum_diff, count) = (0..n)
+            .into_par_iter()
+            .filter_map(|k| {
+                let seed = seeds.seed_at(k);
+                let succ = self
+                    .run_training_outcome_rollout(game, action, true, seed)
+                    .ok()
+                    .filter(|v| v.is_finite())?;
+                let fail = self
+                    .run_training_outcome_rollout(game, action, false, seed)
+                    .ok()
+                    .filter(|v| v.is_finite())?;
+                Some(succ - fail)
+            })
+            .fold(
+                || (0.0_f64, 0usize),
+                |(acc, cnt), diff| (acc + diff, cnt + 1),
+            )
+            .reduce(
+                || (0.0_f64, 0usize),
+                |(a1, c1), (a2, c2)| (a1 + a2, c1 + c2),
+            );
+        if count == 0 {
+            return Ok(None);
+        }
+        let loss = (sum_diff / count as f64).max(0.0);
+        Ok(loss.is_finite().then_some(loss))
+    }
+}
