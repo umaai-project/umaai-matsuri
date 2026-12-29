@@ -48,7 +48,7 @@ use crate::output::{FinalTurnOutput, OnlineTurnOutput, TurnKind, projected_summa
 /// 剧本友人（吾妻）首次点击事件 id（`BaseParams.friend_first_event`；0 = 未知则跳过判定）
 pub const FRIEND_FIRST_EVENT: i32 = 809052001;
 /// 训练失败扣分 CRN 评估样本数
-const FAIL_LOSS_EVAL_N: usize = 256;
+const FAIL_LOSS_EVAL_N: usize = 1024;
 /// 训练失败扣分 CRN 独立决策面判别号（避开 1=Train / 2=Event / 3=Advice / 4=InheritEval）
 const FAIL_LOSS_SEED_SURFACE: u64 = 5;
 
