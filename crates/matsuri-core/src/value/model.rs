@@ -404,9 +404,16 @@ impl<'a> Model<'a> {
         }
         // 剧本额外效果（引擎 ActionValue 表达不了的部分）
         if event_id == KENSAN_EVENT_ID && choice_index == 0 {
-            // 上档：最低演目槽 +1（三则、满槽跳过）+ 解一个 debuff
+            // 上档：最低演目槽 +1（三则、满槽跳过）+ 按概率解一个 debuff
             total += self.weights.gauge;
-            total += self.debuff_clear_value();
+            let clear_prob = self
+                .game
+                .data
+                .event_extras
+                .iter()
+                .find(|extra| extra.event_id == KENSAN_EVENT_ID && extra.choice == 0)
+                .map_or(0.0, |extra| extra.clear_debuff_prob);
+            total += clear_prob * self.debuff_clear_value();
         }
         // 「追加訓練」上档（体力 −5）：附带定点治疗变胖（`event.rs::apply_event_extra` 同口径）
         if event_id == EXTRA_TRAIN_EVENT_ID && choice_index == 0 && self.is_fat() {
@@ -1067,14 +1074,15 @@ impl<'a> Model<'a> {
         (value, expected_pt)
     }
 
-    /// 治病估值（生病 / 不擅长时才有价值；纯变胖按回体 + 解胖价值 − 满体闲置折算）
+    /// 治病估值（强负面病位给保底高分；纯变胖 / 纯不擅长练习按回体 − 闲置惩罚 + 对应解病价值折算）
     fn clinic_value(&self) -> f64 {
+        const HARD_ILL_MASK: u8 = !(Ill::FAT.bits() | Ill::BAD_TRAINER.bits());
         let flags = &self.game.uma().flags;
         if flags.ill.is_empty() && !flags.bad_trainer {
             return 0.0;
         }
-        let non_fat = flags.bad_trainer || flags.ill.bits() & !Ill::FAT.bits() != 0;
-        let mut value = if non_fat {
+        let hard_ill = flags.ill.bits() & HARD_ILL_MASK != 0;
+        let mut value = if hard_ill {
             CLINIC_VALUE
         } else {
             let vital = self.game.uma().vital;
@@ -1082,6 +1090,11 @@ impl<'a> Model<'a> {
         };
         if flags.ill.contains(Ill::FAT) {
             value += self.weights.fat;
+        }
+        if !hard_ill && (flags.bad_trainer || flags.ill.contains(Ill::BAD_TRAINER)) {
+            // URA 期（turn >= 72）午式骏大祭演出免失败率，不擅长练习影响趋近 0；按剩余非 URA 回合线性衰减
+            let remaining = (72 - self.game.turn()).clamp(0, 72) as f64;
+            value += BAD_TRAINER_CLINIC_MAX * (remaining / 72.0);
         }
         value
     }

@@ -34,7 +34,7 @@
 | 演目稽古「全基础 +10」 | 上层乘区之后全五维 flat 加 | user 2026-11-01 | `game/train.rs` `training_upper` | 若真机为下段附加项则改口径 | 会位移 | STUB |
 | 发布会影响率叠加 | `7.5% × (1 + (卡面+发布会+教え)/100)` | `memo` / 推导 | `game/distribute.rs` `distribute_hints` | 乘算 vs 加算待真机复核 | 会位移 | STUB |
 | 技能灵感 / 粉丝 | 不建模（只计 `hint_level` 总账） | 本仓边界 | — | 接技能 / 粉丝系统后补 | 无（少算收益） | TBD（不建模） |
-| 追加稽古「随机解 debuff」 | 简化为清「不擅长」/ 生病位 | `memo` | `game/train.rs` `try_kensan` | 真机 debuff 系统明确后替换 | 会位移 | STUB |
+| 追加稽古「概率解 debuff」 | 概率暂定 `0.3`（按不擅长 → 变胖 → 其余具名生病位顺序解 1 个） | `memo` / 实机 `6369` + 日站 | `data/scenario_matsuri.json` `event_extras[].clear_debuff_prob` / `game/event.rs` | 真机统计出准确解除概率后替换 | 会位移 | STUB |
 | 变胖状态解除率 | 每回合 15% 解除（暂定） | user / 上游 | `scenario_matsuri.json` `rules.fat_recovery_prob` | 15% 档待真机复核（25% 档配对噪声内） | 近零 | STUB |
 | 友人卡事件槽位与数值口径 | `001/032/004/021/011–015/023`；基础值叠卡面加成 | user / `memo` | `data/events.json` `friend_events` | 真机帧复核槽位语义与是否为终值 | 会位移 | STUB / TBD |
 | 事件⑤（SSR 技能事件） | 不接（`022/031` 均非事件⑤） | user 2026-11-01 | — | 真机给出事件 ID 后入资产 | 会位移（少算） | TBD |

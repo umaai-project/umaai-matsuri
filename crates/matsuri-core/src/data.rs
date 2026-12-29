@@ -564,9 +564,9 @@ pub struct EventExtra {
     /// 最低演目 gauge +N（满槽跳过、三则落点）
     #[serde(default)]
     pub act_gauge_lowest: i32,
-    /// 解除一个 debuff（优先不擅长训练，其次生病位）
+    /// 解除一个 debuff 的概率（0.0–1.0；优先不擅长训练，其次生病位）
     #[serde(default)]
-    pub clear_debuff: bool,
+    pub clear_debuff_prob: f64,
 }
 
 /// gauge 入账规则
@@ -1288,7 +1288,13 @@ impl MatsuriData {
                 extra.choice
             );
             ensure!(
-                extra.act_gauge_lowest > 0 || extra.clear_debuff,
+                extra.clear_debuff_prob.is_finite()
+                    && (0.0..=1.0).contains(&extra.clear_debuff_prob),
+                "event_extras[{i}].clear_debuff_prob 须落在 [0, 1]: {}",
+                extra.clear_debuff_prob
+            );
+            ensure!(
+                extra.act_gauge_lowest > 0 || extra.clear_debuff_prob > 0.0,
                 "event_extras[{i}] 没有配置任何效果"
             );
             ensure!(
