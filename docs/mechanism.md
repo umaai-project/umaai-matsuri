@@ -169,7 +169,7 @@
   3. 通用随机分布（支援卡 31% / 马娘 25% / 掉心情 10% / 无事 34%；`no_event_turns` 已按 49 局标定补 0-based 1/2/12）、友人解锁抽取（`809052004`：选项 1/2 均 → `AfterUnlock` + 疲劳回复 flag，flag 在后续体力 ≤49 时一次性 `+15`）与正月/抽签/结局事件。
 - **结算补充（`traits.rs::apply_event` / `event.rs::apply_event_extra`）**：补齐 `add_flags/remove_flags`、事件牵绊归属、`event_extras`（最低演目槽 / 解 debuff）、追加训练 `102` 定点治变胖，以及第二/三年继承事件（`4012 / 4013`：按 `blue_count` / `[pre.inherit].extra_count` 与每场随机 `scale ∈ [0, 2)` 结算五维、PT 与上限；**折扣等级** = `extra_count[6]` × `scale`，其中 `cover` 比例按每卡剩余容量轮转吸收进已有技能桶、其余与溢出部分视作新技能直进总等级，`mode = bucket|flat`；缩放固定 `1.0`（`[pre.inherit].scale` 参数已移除，事件流仍消费一次以保持随机轴）。
 - **友人链（吾妻 `809052xxx`）**：首次点击 `001`、训练后 `032`（40%）、出行解锁 `004`、出行 1–5 段 `011–015`、正月 `021`（T24）、结局 `023`（T77，取 5 次档）。
-- **变胖（`Ill::FAT`）**：使训练/排练速度分量归零；回合开始按 `rules.fat_recovery_prob`（暂定 15%，见 [`stubs.md`](stubs.md)）自解，也可通过治病、合宿版休息、追加训练 `102` 选项 1、追加排练 `400015106` 上档（按 `不擅长 → 变胖 → 其余` 顺序）解除。
+- **变胖（`Ill::FAT`）**：使训练/排练速度分量归零；回合开始按 `rules.fat_recovery_prob`（暂定 15%，见 [`stubs.md`](stubs.md)）自解，也可通过治病、合宿版休息、追加训练 `102` 选项 1、追加排练 `400015106` 上档（概率解除，暂定 `0.3`，按 `不擅长 → 变胖 → 其余` 顺序，见 [`stubs.md`](stubs.md)）解除。
 - **线上协议细节**：帧 `charaEffects` 病种映射、`storyId` 事件路由覆盖与在线卡组选档，见 [`online_protocol.md`](online_protocol.md)。
 
 ### 5.4 状态：切者 / 小切 / 心情盾
@@ -201,7 +201,7 @@
   - **终局官方口径（`Game::score_parts` / `Game::calc_score`）**：`官方评分 = Σ status_point(夹取后) + uma.skill_score + eval_skill_score(skill_pt, 技能池, total_hints, q)`；技能分采用两段凹函数 + 溢出低斜率模型（参数见 `data/matsuri_config.toml` `[score.skill_eval]`，静态技能池见 `data/cardSkillPool.json`；在线帧提供 `skillHints` 时以实测已得技能池锚定，离线按马娘 / 卡组 / 剧本固定技能先验 + 继承估计，详见 [`hint_formula.md`](hint_formula.md)）。
   - **手写估值**：训练员对单步 PT 增量仍施加 `[decks.*.trainer].pt_favor_rate`（各卡组档参数见 `data/matsuri_config.toml`），将所有动作、事件与教诲分配折算到同一量纲。
 - **动作打分（`Trainer::select_action`）**：
-  1. 候选数为 1 直接选；全为教诲排列时交价值矩阵择优；生病/不擅长（不含仅变胖）且可治病时优先治病；
+  1. 候选数为 1 直接选；全为教诲排列时交价值矩阵择优；生病（熬夜 / 懒惰 / 皮肤 / 偏头痛等持续强负面病位，不含纯变胖与纯不擅长练习）且可治病时优先治病；纯变胖与纯不擅长练习放行进打分表权衡；
   2. 其余候选按 `成功收益 × (1 − 失败率) + 失败惩罚 × 失败率` 与资源期望打分，内部常数集中于 `value/model.rs`，策略旋钮由 `config.deck.trainer` 注入；智力训练（`train == 4`）的失败惩罚为 `0`，其余训练使用原失败惩罚。
 - **溢出与末段排练**（旋钮数值见 `data/matsuri_config.toml`）：
   - `[trainer.overflow]`：按生效上限 `five_status_limit` 与 `margin` 判定近顶轴，对非近顶轴放大 `1 + tilt × 近顶轴数 / 5`，主属性近顶时副属性与 PT 保留 `keep` 加权（仅作用于训练估值）；

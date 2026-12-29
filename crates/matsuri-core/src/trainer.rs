@@ -553,10 +553,11 @@ impl MatsuriTrainer {
         (remaining_uses >= usable_turns).then_some((remaining_uses, usable_turns))
     }
 
-    /// 是否需要优先治病（变胖只影响训练速度、每回合 15% 自解，不占动作；不擅长 / 具名病才治）
+    /// 是否需要优先治病（熬夜 / 懒惰 / 皮肤 / 偏头痛等持续强负面病位强制治病；
+    /// 纯变胖与纯不擅长练习放行进打分表权衡，避免后期空窗与大彩圈被硬锁治病）
     fn needs_clinic(game: &MatsuriGame) -> bool {
-        let flags = &game.uma().flags;
-        flags.bad_trainer || flags.ill.bits() & !Ill::FAT.bits() != 0
+        const NON_HARD_ILL: u8 = Ill::FAT.bits() | Ill::BAD_TRAINER.bits();
+        game.uma().flags.ill.bits() & !NON_HARD_ILL != 0
     }
 
     /// 是否存在失败率为 0 的合法训练或演目排练（901 不屈 / 剧本失败率下降 ≥100）

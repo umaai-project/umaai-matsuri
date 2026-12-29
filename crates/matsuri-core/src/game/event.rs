@@ -290,7 +290,7 @@ impl MatsuriGame {
     /// 两类来源：① 「追加訓練」（引擎系统事件 `102`）选项 1 定点治疗变胖 —— 真机口径，
     /// 不走数据表（`event_extras` 只登记剧本事件）；② `event_extras` 按 `(event_id, choice)`
     /// 定位的剧本效果（最低演目槽 / 解一个 debuff）。
-    pub(crate) fn apply_event_extra(&mut self, event_id: u32, choice: usize) {
+    pub(crate) fn apply_event_extra(&mut self, event_id: u32, choice: usize, rng: &mut impl Rng) {
         let diag_on = umaai_core::diag::enabled();
         let mut parts: Vec<String> = Vec::new();
         // ① 追加訓練上档（体力 −5、训练轴 +5）：附带治疗变胖
@@ -321,11 +321,16 @@ impl MatsuriGame {
                     }
                 }
             }
-            if extra.clear_debuff
-                && let Some(name) = self.clear_one_debuff()
-                && diag_on
-            {
-                parts.push(format!("解除{name}"));
+            // STUB: 追加排练上档解 debuff 概率由 data/scenario_matsuri.json 暂定 0.3，见 docs/stubs.md
+            if extra.clear_debuff_prob > 0.0 && self.has_clearable_debuff() {
+                let cleared =
+                    extra.clear_debuff_prob >= 1.0 || rng.random_bool(extra.clear_debuff_prob);
+                if cleared
+                    && let Some(name) = self.clear_one_debuff()
+                    && diag_on
+                {
+                    parts.push(format!("解除{name}"));
+                }
             }
         }
         if diag_on && !parts.is_empty() {
@@ -337,6 +342,20 @@ impl MatsuriGame {
                 parts.join(" ")
             );
         }
+    }
+
+    /// 是否存在可由追加排练上档解除的具名不良状态或「不擅长练习」
+    fn has_clearable_debuff(&self) -> bool {
+        const CLEARABLE: Ill = Ill::from_bits(
+            Ill::BAD_TRAINER.bits()
+                | Ill::FAT.bits()
+                | Ill::SKIN.bits()
+                | Ill::HEADACHE.bits()
+                | Ill::LAZY.bits()
+                | Ill::NIGHT.bits(),
+        );
+        let flags = &self.uma().flags;
+        flags.bad_trainer || flags.ill.bits() & CLEARABLE.bits() != 0
     }
 
     /// 解除一个 debuff（优先不擅长训练，其次具名生病位）；返回被解除的状态名
@@ -477,13 +496,14 @@ mod tests {
     fn extra_train_upper_clears_fat() {
         let mut game = sample_game();
         game.uma_mut().flags.ill.insert(Ill::FAT);
-        game.apply_event_extra(EXTRA_TRAIN_EVENT_ID, 1);
+        let mut rng = StdRng::seed_from_u64(1);
+        game.apply_event_extra(EXTRA_TRAIN_EVENT_ID, 1, &mut rng);
         assert!(game.is_fat(), "下档不治变胖");
-        game.apply_event_extra(EXTRA_TRAIN_EVENT_ID, 0);
+        game.apply_event_extra(EXTRA_TRAIN_EVENT_ID, 0, &mut rng);
         assert!(!game.is_fat(), "上档应治变胖");
     }
 
-    /// 追加稽古上档事件完整结算：SP+20 / 直前训练 +20 / 体力-5 / 理事长羁绊 +5 / gauge+1 / 解 debuff
+    /// 追加稽古上档事件完整结算：SP+20 / 直前训练 +20 / 体力-5 / 理事长羁绊 +5 / gauge+1 / 概率解 debuff
     #[test]
     fn kensan_upper_event_applies_all_effects() {
         let mut game = sample_game();
@@ -515,20 +535,32 @@ mod tests {
         let speed = game.uma().five_status[0];
 
         let trainer = crate::MatsuriTrainer::new(crate::MatsuriConfig::default());
-        let mut decision = StdRng::seed_from_u64(4);
-        let mut event_rng = EventRng::new(7);
-        game.run_event(&event, &trainer, &mut decision, &mut event_rng)
-            .expect("结算追加稽古事件");
-        assert_eq!(game.uma().skill_pt, sp + 20, "上档 SP+20");
-        assert_eq!(game.uma().vital, vital - 5, "上档体力 -5");
-        assert_eq!(game.uma().five_status[0], speed + 20, "直前训练属性 +20");
-        assert_eq!(
-            game.persons[yayoi].friendship(),
-            yayoi_friendship + 5,
-            "理事长羁绊 +5"
-        );
-        assert_eq!(game.acts.gauge.iter().sum::<i32>(), 1, "最低演目 gauge +1");
-        assert!(!game.uma().flags.bad_trainer, "解一个 debuff");
+        let mut cleared_cnt = 0usize;
+        let mut kept_cnt = 0usize;
+        for seed in 0..64u64 {
+            let mut probe = game.clone();
+            let mut decision = StdRng::seed_from_u64(4);
+            let mut event_rng = EventRng::new(seed);
+            probe
+                .run_event(&event, &trainer, &mut decision, &mut event_rng)
+                .expect("结算追加稽古事件");
+            assert_eq!(probe.uma().skill_pt, sp + 20, "上档 SP+20");
+            assert_eq!(probe.uma().vital, vital - 5, "上档体力 -5");
+            assert_eq!(probe.uma().five_status[0], speed + 20, "直前训练属性 +20");
+            assert_eq!(
+                probe.persons[yayoi].friendship(),
+                yayoi_friendship + 5,
+                "理事长羁绊 +5"
+            );
+            assert_eq!(probe.acts.gauge.iter().sum::<i32>(), 1, "最低演目 gauge +1");
+            if probe.uma().flags.bad_trainer {
+                kept_cnt += 1;
+            } else {
+                cleared_cnt += 1;
+            }
+        }
+        assert!(cleared_cnt > 0, "64 个种子内应出现解 debuff 命中");
+        assert!(kept_cnt > 0, "概率解 debuff 不应 100% 必解");
     }
 
     /// 幸运体质（生病盾）：事件 `add_flags` 的生病位（含变胖）被挡下且盾扣一层；非生病状态照常生效

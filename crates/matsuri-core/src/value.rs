@@ -39,8 +39,10 @@ const KENSAN_TRIGGER_BONUS: f64 = 200.0;
 const LIT_HOARD_PENALTY: f64 = 60.0;
 /// 友人外出「尽早用完」策略的加分
 const FRIEND_OUTING_EARLY_BONUS: f64 = 120.0;
-/// 治病的保底价值（生病 / 不擅长时）
+/// 治病的保底价值（熬夜 / 懒惰 / 皮肤 / 偏头痛等强负面病位时）
 const CLINIC_VALUE: f64 = 400.0;
+/// 纯「不擅长练习」解病的满程折算上限（随剩余非 URA 回合线性衰减）
+const BAD_TRAINER_CLINIC_MAX: f64 = 120.0;
 /// 非变胖病位的惩罚
 const OTHER_ILL_PENALTY: f64 = 40.0;
 /// 「解一个 debuff」在非变胖目标上的价值（追加稽古上档）
