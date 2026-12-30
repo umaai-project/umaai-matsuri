@@ -73,6 +73,15 @@ pub struct MatsuriConfig {
     pub deck: Arc<DeckParams>,
 }
 
+/// 搜索决策目标方案（CLI / 启动器切换用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchObjective {
+    /// 凸分模式（APEX 指数效用排序，追上限）
+    Apex,
+    /// 常规模式（D-ARC 分布风险控制，偏稳健）
+    Darc,
+}
+
 /// 剧本搜索分配方案（`matsuri_config.toml [search].scheme`）
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -642,6 +651,43 @@ impl MatsuriConfig {
         Ok(config)
     }
 
+    /// 切换搜索决策目标方案：将 `scheme` 归一为 `Race`、关闭 `sau` 并互斥置位 `apex` / `darc`
+    ///
+    /// 切换后须调用 [`Self::reload_weights`] 按新方案重新载入对应双头权重并执行全量校验。
+    pub fn set_search_objective(&mut self, objective: SearchObjective) {
+        self.search.scheme = SearchSchemeKind::Race;
+        self.search.sau = self.search.sau.clone().with_enabled(false);
+        match objective {
+            SearchObjective::Apex => {
+                self.search.apex = self.search.apex.clone().with_enabled(true);
+                self.search.darc = self.search.darc.clone().with_override(Some(false));
+            }
+            SearchObjective::Darc => {
+                self.search.apex = self.search.apex.clone().with_enabled(false);
+                self.search.darc = self.search.darc.clone().with_override(Some(true));
+            }
+        }
+    }
+
+    /// 清空已载入双头权重并按当前生效搜索方案从 `base_dir` → `overlay_dir` 单次载入与校验
+    ///
+    /// 防止先按默认方案载入旧权重后切换方案造成残留，并在载入后执行完整 [`Self::validate`]。
+    pub fn reload_weights(
+        &mut self,
+        base_dir: impl AsRef<Path>,
+        overlay_dir: impl AsRef<Path>,
+    ) -> Result<()> {
+        self.distilled = None;
+        self.advice_head = None;
+        let base_dir = base_dir.as_ref();
+        let overlay_dir = overlay_dir.as_ref();
+        self.load_weights_from_dir_opts(base_dir, false, false)?;
+        if overlay_dir != base_dir {
+            self.load_weights_from_dir_opts(overlay_dir, false, false)?;
+        }
+        self.validate()
+    }
+
     /// 按当前搜索方案返回应加载的蒸馏权重文件名（APEX 用 `distilled_apex.toml`，其余用 `distilled_darc.toml`）
     #[must_use]
     pub fn distilled_file_name(&self) -> &'static str {
@@ -1030,5 +1076,52 @@ mod tests {
             MatsuriConfig::parse(&repo_text(), Some(bad_scheme)).is_err(),
             "未知 scheme 必须被拒绝"
         );
+    }
+
+    /// `set_search_objective` + `reload_weights`：自动归一化不兼容覆盖层并载入匹配双头权重
+    #[test]
+    fn set_search_objective_reloads_matching_weights_and_normalizes_overlay() {
+        let data_dir = crate::testing::data_dir();
+        let empty_overlay =
+            std::env::temp_dir().join(format!("matsuri_core_empty_overlay_{}", std::process::id()));
+        std::fs::create_dir_all(&empty_overlay).expect("empty overlay");
+        let mut cfg =
+            MatsuriConfig::load_with_overlay_file_opts(&data_dir, &empty_overlay, true, true)
+                .expect("跳过初载权重应成功");
+        // 模拟覆盖层设了不兼容的 scheme=ucb 与 sau=true
+        cfg.search.scheme = SearchSchemeKind::Ucb;
+        cfg.search.sau = SauConfig {
+            enabled: true,
+            target_score: 88_000.0,
+            ..SauConfig::default()
+        };
+
+        cfg.set_search_objective(SearchObjective::Darc);
+        cfg.reload_weights(&data_dir, &empty_overlay)
+            .expect("切 D-ARC 并载入权重应成功");
+        assert_eq!(cfg.search.scheme, SearchSchemeKind::Race);
+        assert!(!cfg.search.sau.is_enabled());
+        assert!(!cfg.search.apex.is_enabled());
+        assert!(cfg.search.darc.is_enabled());
+        let expected_darc_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_DARC_FILE))
+            .expect("distilled_darc");
+        let expected_darc_head =
+            AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_DARC_FILE)).expect("advice_head_darc");
+        assert_eq!(cfg.distilled.as_deref(), Some(&expected_darc_policy));
+        assert_eq!(cfg.advice_head.as_deref(), Some(&expected_darc_head));
+
+        // 切回 APEX 后必须替换掉 D-ARC 权重
+        cfg.set_search_objective(SearchObjective::Apex);
+        cfg.reload_weights(&data_dir, &empty_overlay)
+            .expect("切 APEX 并载入权重应成功");
+        assert!(cfg.search.apex.is_enabled());
+        assert!(!cfg.search.darc.is_enabled());
+        let expected_apex_policy = DistilledPolicy::load_file(&data_dir.join(DISTILLED_APEX_FILE))
+            .expect("distilled_apex");
+        let expected_apex_head =
+            AdviceHead::load_file(&data_dir.join(ADVICE_HEAD_APEX_FILE)).expect("advice_head_apex");
+        assert_eq!(cfg.distilled.as_deref(), Some(&expected_apex_policy));
+        assert_eq!(cfg.advice_head.as_deref(), Some(&expected_apex_head));
+        let _ = std::fs::remove_dir_all(&empty_overlay);
     }
 }

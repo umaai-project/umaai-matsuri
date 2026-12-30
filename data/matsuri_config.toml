@@ -108,18 +108,17 @@ coarse_n = 40
 keep_topk = 24
 ucb_z = 1.0
 
-# 零漂移运气追踪与 P90 早期重开策略（置于本文件以保留引擎 ai_config.toml 的严格未知键校验）
+# 零漂移运气追踪与排位早退策略（置于本文件以保留引擎 ai_config.toml 的严格未知键校验）
+# 相对模式（target_score = 0.0）按含遗憾净排位从 guard_turn 线性衰减至终局：
+#   conservative = 25%→0%（默认，保借卡）/ balanced = 50%→25% / aggressive = 50%→50%
 [p90]
 enabled = true
-# 阶段 A 档位：SAU 目标改为稳产 P90 + 追高 + 低重开，P90 风险用 conservative
 mode = "conservative"
 target_score = 0.0
 guard_turn = 12
 confirm_turns = 2
 prior_variance_shrink = 0.70
 quit_on_hard_event = true
-restart_overhead_turns = 12.0
-optimal_yield_lambda = 0.12
 
 # 终局 PT 与技能池两段凹函数估值参数
 [score.skill_eval]
