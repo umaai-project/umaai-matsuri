@@ -16,24 +16,24 @@
       "search_n": 0,
       "seed0": 73200,
       "games": 100,
-      "score_mean": 87967.1,
-      "score_sd": 1348.8,
-      "pt_mean": 10417.1,
-      "pt_sd": 289.2,
-      "skill_pt_mean": 10417.1,
-      "skill_pt_sd": 289.2
+      "score_mean": 87757.4,
+      "score_sd": 1460.4,
+      "pt_mean": 10382.2,
+      "pt_sd": 274.6,
+      "skill_pt_mean": 10382.2,
+      "skill_pt_sd": 274.6
     },
     {
       "trainer": "search",
       "search_n": 8192,
       "seed0": 73200,
       "games": 10,
-      "score_mean": 89044.8,
-      "score_sd": 1271.2,
-      "pt_mean": 10776.8,
-      "pt_sd": 337.6,
-      "skill_pt_mean": 10776.8,
-      "skill_pt_sd": 337.6
+      "score_mean": 89151.8,
+      "score_sd": 1194.6,
+      "pt_mean": 10804.6,
+      "pt_sd": 372.9,
+      "skill_pt_mean": 10804.6,
+      "skill_pt_sd": 372.9
     }
   ]
 }

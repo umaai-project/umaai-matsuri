@@ -47,7 +47,7 @@
 - **APEX / 默认方案**（`[search.apex] enabled = true`）：自动载入 `data/distilled_apex.toml`（1,985 参 v4 冲顶动作残差头）与 `data/advice_head_apex.toml`（1,217 参 v2 冲顶教诲宏观排序头）。
 - **D-ARC 备选方案**（`[search.apex] enabled = false`、`[search.darc] enabled = true`）：自动载入 `data/distilled_darc.toml`（1,985 参 v4 均值动作残差头）与 `data/advice_head_darc.toml`（1,217 参 v2 均值教诲宏观排序头）。
 
-普通动作残差头在守门链之后对普通动作打分叠加经 `±1500` 安全限幅的 MLP 残差（教诲、事件与守门分支不叠加；合宿已放行至打分+残差层）；配置带权重时，离线（`bench` / `cardtest` / `sweep`）与在线（`matsuri-cli`）全链路（含搜索 `fallback` 与 rollout 教师）自动启用对应方案权重。
+普通动作残差头在守门链之后对普通动作打分叠加经 `±1500` 安全限幅的 MLP 残差（教诲、事件与守门分支不叠加；合宿、低体力与低干劲均已放行至打分+残差层）；配置带权重时，离线（`bench` / `cardtest` / `sweep`）与在线（`matsuri-cli`）全链路（含搜索 `fallback` 与 rollout 教师）自动启用对应方案权重。
 
 ```shell
 cargo build --locked --release -p matsuri-tools --bin bench
@@ -65,5 +65,5 @@ cargo build --locked --release -p matsuri-tools --bin bench
 - 教诲结构（`crates/matsuri-core/src/heads/advice_head.rs`）：`Global (7) + Act (14) + Effect (15) → ReLU(32) → 1`（1,217 个 `f32` 参数，三级预计算 `G → A → E` 零跳过、0 堆分配，覆盖五维缺口/上限余量、友人/合宿进度、阶段内进度与待融合窗口标记）。
 - 与 `[decks.*.trainer.weights]` **不是同一层参数**：weights 是手写 base 的内部换算，本段是叠加在 base 之上的动作级残差，两者联合校准、不可互相折算。
 - 覆盖目录放同方案名文件（如 `distilled_apex.toml` / `distilled_darc.toml` / `advice_head_{apex,darc}.toml`）可整段替换权重（不必改默认层）；未放则沿用默认层。
-- 训练来源：3 套主卡组经两轮 APEX ExIt（`45M` Gen-1 → `46M` Gen-2，`N=1024`）生成轨迹；`*_darc.toml` 由同批 Gen-2 轨迹按低方差官方均分（`mean_score` / `q_mean`）ListNet 拟合；`*_apex.toml` 由 Gen-2 均值头热启，经 `scripts/train_peak_rollout.py`（纯高 $K$ PKPO `K=16, beta_kl=0.005, temp=50, 20 iters`）与 `scripts/train_peak_advice.py`（纯高 $K$ PKPO `K=32, beta_kl=0.02, temp=40, 16 iters`）冲顶重训；`wisdom_shadow` / `stamina_shadow` 全程零泄漏盲测。
+- 训练来源：3 套主卡组经两轮 APEX ExIt（`45.5M` Gen-1 → `46.5M` Gen-2，每卡组 100 局，`N=2048`）生成轨迹；`*_darc.toml` 由同批 Gen-2 轨迹按低方差官方均分（`mean_score` / `q_mean`）ListNet 拟合；`*_apex.toml` 由 Gen-2 均值头热启，经 `scripts/train_peak_rollout.py`（纯 PKPO `K=6, beta_kl=0.005, temp=50, 30 iters`）与 `scripts/train_peak_advice.py`（纯 PKPO `K=8, beta_kl=0.04, temp=40, 12 iters`）冲顶重训；`wisdom_shadow` / `stamina_shadow` 全程零泄漏盲测。
 - 验收种子块：`500,000–541,999`（14 组 × 2048）与 `3,100,000–3,141,999`（独立复核），不得与定卡 / 扫参 / 基线块复用。
