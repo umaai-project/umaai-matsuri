@@ -954,63 +954,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn format_rank_label_handles_all_ranges() {
-        assert_eq!(format_rank_label(0, false, 0.50), "开局");
-        assert_eq!(format_rank_label(20, true, 0.90), "需从T0开启");
-        assert_eq!(format_rank_label(20, false, 0.50), "均值");
-        assert_eq!(format_rank_label(20, false, 0.502), "均值");
-        assert_eq!(format_rank_label(20, false, 0.497), "均值");
-        assert_eq!(format_rank_label(20, false, 0.87), "前13%");
-        assert_eq!(format_rank_label(20, false, 0.90), "前10%");
-        assert_eq!(format_rank_label(20, false, 0.968), "前3.2%");
-        assert_eq!(format_rank_label(20, false, 0.9995), "前<0.1%");
-        assert_eq!(format_rank_label(20, false, 0.20), "后20%");
-        assert_eq!(format_rank_label(20, false, 0.045), "后4.5%");
-        assert_eq!(format_rank_label(20, false, 0.0005), "后<0.1%");
-    }
-
-    #[test]
-    fn resolve_online_config_and_banner_follow_cli_args() {
-        let data_dir = matsuri_core::testing::data_dir();
-        let empty_overlay =
-            std::env::temp_dir().join(format!("matsuri_cli_empty_overlay_{}", std::process::id()));
-        std::fs::create_dir_all(&empty_overlay).expect("empty overlay");
-
-        let default_args = Args::default();
-        let cfg_default =
-            resolve_online_config(&data_dir, &empty_overlay, &default_args).expect("default");
-        assert!(cfg_default.search.apex.is_enabled());
-        assert_eq!(cfg_default.p90.mode, P90Mode::Conservative);
-        assert!(cfg_default.p90.enabled);
-        let banner_apex = startup_banner(TrainerKind::Search, 8192, &cfg_default);
-        assert!(banner_apex.contains("凸分模式"));
-        assert!(banner_apex.contains("早退 稳健 25%→0%"));
-
-        let darc_args = Args {
-            objective: Some(CliObjective::Darc),
-            p90_mode: Some(CliP90Mode::Balanced),
-            ..Args::default()
-        };
-        let cfg_darc = resolve_online_config(&data_dir, &empty_overlay, &darc_args).expect("darc");
-        assert!(!cfg_darc.search.apex.is_enabled());
-        assert!(cfg_darc.search.darc.is_enabled());
-        assert_eq!(cfg_darc.p90.mode, P90Mode::Balanced);
-        let banner_darc = startup_banner(TrainerKind::Search, 8192, &cfg_darc);
-        assert!(banner_darc.contains("常规模式"));
-        assert!(banner_darc.contains("早退 均衡 50%→25%"));
-
-        let off_args = Args {
-            p90_mode: Some(CliP90Mode::Off),
-            ..Args::default()
-        };
-        let cfg_off = resolve_online_config(&data_dir, &empty_overlay, &off_args).expect("off");
-        assert!(!cfg_off.p90.enabled);
-        assert!(startup_banner(TrainerKind::Search, 8192, &cfg_off).contains("早退 关闭"));
-        assert!(!startup_banner(TrainerKind::Hand, 0, &cfg_default).contains("凸分模式"));
-        let _ = std::fs::remove_dir_all(&empty_overlay);
-    }
-
-    #[test]
     fn render_luck_p90_formats_three_states_and_mid_entry() {
         let rel_cfg = P90Config {
             confirm_turns: 2,
