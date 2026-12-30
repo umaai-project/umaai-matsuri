@@ -67,7 +67,9 @@ enum Command {
     /// 真机帧 / 回放逐帧决策
     #[command(
         after_help = "配置与环境：默认层 data/ai_config.toml + data/matsuri_config.toml，\
-                            工作目录同名覆盖层；MATSURI_SEARCH_N / MATSURI_SEARCH_RADICAL 可临时覆盖搜索预算与激进度。"
+                            工作目录同名覆盖层；--objective（apex 凸分模式 / darc 常规模式）与 \
+                            --p90-mode（conservative / balanced / aggressive / off）优先于配置文件；\
+                            MATSURI_SEARCH_N / MATSURI_SEARCH_RADICAL 可临时覆盖搜索预算与激进度。"
     )]
     Online(online::Args),
 }

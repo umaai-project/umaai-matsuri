@@ -13,7 +13,7 @@ use anyhow::Result;
 use matsuri_ai::{OnlineTurnOutput, TurnKind};
 use umasim::search::FlatSearchGame;
 
-/// 逐回合运气条目（schema 3：保留 `total`/`delta` 兼容别名并写入零漂移新字段）
+/// 逐回合运气条目（schema 3：保留 `total`/`delta`/`p90_prob` 审计兼容字段并写入 `luck_rank_pct`）
 #[derive(Debug, Clone)]
 struct LuckTraceEntry {
     turn: i32,
@@ -22,6 +22,7 @@ struct LuckTraceEntry {
     skill_gain_total: Option<f64>,
     regret_total: Option<f64>,
     p90_prob: Option<f64>,
+    luck_rank_pct: Option<f64>,
 }
 
 /// 一局的 AI 侧状态（跨帧累积，换局重置）
@@ -63,6 +64,7 @@ impl AiTrace {
             skill_gain_total: Some(snap.total_skill),
             regret_total: Some(snap.total_regret),
             p90_prob: Some(snap.p90_prob),
+            luck_rank_pct: Some(snap.luck_rank_pct),
         });
         if let Some(entry) = luck_entry {
             // 同回合重复决策复用同一运气快照，只保留一条，避免数组里出现重复回合
@@ -119,6 +121,7 @@ impl AiTrace {
                         "skill_gain_total": e.skill_gain_total,
                         "regret_total": e.regret_total,
                         "p90_prob": e.p90_prob,
+                        "luck_rank_pct": e.luck_rank_pct,
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -166,8 +169,10 @@ mod tests {
             total_skill: 260.0,
             total_regret: 120.0,
             luck_z: -0.25,
+            luck_rank_pct: 0.35,
             p90_prob: 0.15,
             p90_z: 1.04,
+            quit_threshold: Some(0.20),
             sigma_rem: 1100.0,
             mid_entry: false,
             quit_status: QuitStatus::Ok,
@@ -209,6 +214,8 @@ mod tests {
         assert_eq!(parsed["schema"], 3);
         assert_eq!(parsed["luck"][0]["skill_gain_total"], 260.0);
         assert_eq!(parsed["luck"][0]["regret_total"], 120.0);
+        assert_eq!(parsed["luck"][0]["p90_prob"], 0.15);
+        assert_eq!(parsed["luck"][0]["luck_rank_pct"], 0.35);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
