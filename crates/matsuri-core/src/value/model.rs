@@ -184,6 +184,7 @@ impl<'a> Model<'a> {
         } else {
             None
         };
+        let mot_step_values = Self::compute_mot_step_values(game, cfg);
 
         Ok(Self {
             game,
@@ -214,6 +215,7 @@ impl<'a> Model<'a> {
                 lit_count,
                 gauge_max,
                 level_values,
+                mot_step_values,
                 kensan_act,
             },
         })
@@ -252,6 +254,7 @@ impl<'a> Model<'a> {
         let max_vital = uma.max_vital.max(1);
         let clamped_vital = uma.vital.clamp(0, max_vital);
         let vital_base = vital_curve_raw(clamped_vital) * cfg.weights.vital * vital_scale;
+        let mot_step_values = Self::compute_mot_step_values(game, cfg);
         Ok(Self {
             game,
             consts,
@@ -281,8 +284,76 @@ impl<'a> Model<'a> {
                 lit_count: 0,
                 gauge_max: 0,
                 level_values: [0.0; 5],
+                mot_step_values,
                 kensan_act: None,
             },
+        })
+    }
+
+    /// 预计算当前局面下干劲逐级跃迁 `[1→2, 2→3, 3→4, 4→5]` 的动态边际价值（评分点）
+    ///
+    /// 按「剩余非 URA 有效训练回合（受固定 +1 节点 T11/T35/T59/T72、剩余友人段数与自然事件折减）
+    /// × 阶段单训干劲边际（前期羁绊未满低、彩圈成型后高）」折算；URA 期（`turn >= 72`）训练自带
+    /// 干劲 +1，退化回基础权重 `weights.motivation`。
+    fn compute_mot_step_values(game: &MatsuriGame, cfg: &TrainerConfig) -> [f64; 4] {
+        let base_w = cfg.weights.motivation.max(0.0);
+        if base_w <= 0.0 {
+            return [0.0; 4];
+        }
+        let turn = game.turn();
+        if turn >= 72 {
+            return [base_w; 4];
+        }
+        let rem_pre_ura = f64::from((72 - turn).max(0));
+        let rem_train = rem_pre_ura * 0.72;
+        let (mut card_total, mut card_bonded) = (0u32, 0u32);
+        for person in &game.persons {
+            if person.origin == PersonOrigin::Card {
+                card_total += 1;
+                if person.friendship() >= 80 {
+                    card_bonded += 1;
+                }
+            }
+        }
+        let bonded_ratio = if card_total > 0 {
+            f64::from(card_bonded) / f64::from(card_total)
+        } else {
+            0.0
+        };
+        let phase = (f64::from(turn.max(0)) / 72.0).clamp(0.0, 1.0);
+        // 羁绊与演目槽不吃干劲乘区：前期无彩圈时 +1 级干劲每训仅增 ~6-10 分，
+        // 中后期彩圈与稽古成型后增至 ~40-65 分。
+        let mot_scale = base_w / DEFAULT_MOTIVATION_WEIGHT;
+        let per_turn_gain = (6.0 + 36.0 * bonded_ratio * bonded_ratio + 22.0 * phase) * mot_scale;
+
+        let friend_rem = game.friend.out_used.iter().filter(|used| !**used).count() as f64;
+        // 随机事件期望净回心情 (~0.06/回合) + 剩余友人出行摊薄
+        let natural_rate = 0.06 + 0.65 * (friend_rem / rem_pre_ura.max(8.0));
+
+        let mut future_fixed = [72i32; 4];
+        let mut fixed_len = 0usize;
+        for &node in &FREE_MOTIVATION_TURNS {
+            if node > turn && fixed_len < future_fixed.len() {
+                future_fixed[fixed_len] = node;
+                fixed_len += 1;
+            }
+        }
+
+        std::array::from_fn(|step| {
+            // 距绝好调(5)的级差：4→5 为 1（碰到任意一次免费 +1 即追平），1→2 为 4
+            let gap = 4 - step;
+            let fixed_target = if gap <= fixed_len {
+                future_fixed[gap - 1]
+            } else {
+                72
+            };
+            let fixed_train = f64::from((fixed_target - turn).max(0)) * 0.72;
+            let natural_train = (gap as f64 / natural_rate) * 0.72;
+            let horizon = fixed_train
+                .min(natural_train)
+                .min(rem_train)
+                .min(MOTIVATION_HORIZON_CAP);
+            (per_turn_gain * horizon).max(base_w)
         })
     }
 
@@ -778,13 +849,11 @@ impl<'a> Model<'a> {
             success += self.endgame_keiko_bonus(action);
         }
         // 智力训练（train == 4）失败无任何效果：失败端为 0；成功端已含本次体力消耗，
-        // 随 (1 - p) 加权。其余训练失败端保留失败事件损失。
+        // 随 (1 - p) 加权。其余训练失败端按真实失败事件结构算动态期望损失。
         let fail = if train == 4 {
             0.0
-        } else if keiko {
-            -FAIL_PENALTY_KEIKO
         } else {
-            -FAIL_PENALTY_TRAIN
+            -self.train_fail_penalty(fail_prob)
         };
         let mut expected = success * (1.0 - fail_prob) + fail * fail_prob;
         // 末段普通回合：满槽 > 可兑现回合时，普通训练让位（只扣 Train，不扣休息 / 治病）。
@@ -836,6 +905,51 @@ impl<'a> Model<'a> {
         bonus
     }
 
+    /// 非智训练失败的动态期望损失（正值，评分点）
+    ///
+    /// 与 `game/train.rs::apply_training_failure` 及 `events.json` (`training_fail` / `training_fail_low`)
+    /// 同口径：以 `fail_prob` 二次触发大失败，综合五维扣分、动态干劲损失（联动心情盾）与
+    /// `bad_trainer` 染病损失（联动幸运盾与剩余非 URA 回合）。
+    fn train_fail_penalty(&self, fail_prob: f64) -> f64 {
+        let big_p = fail_prob.clamp(0.0, 1.0);
+        let small_p = 1.0 - big_p;
+        let uma = self.game.uma();
+        let cur_mot = uma.motivation;
+
+        // 1. 五维扣分（普通：-10 速；大失败：-10 速/耐/力）
+        let small_stat = -self.status_gain(&[-10, 0, 0, 0, 0]);
+        let big_stat = -self.status_gain(&[-10, -10, -10, 0, 0]);
+
+        // 2. 干劲损失（心情盾挡掉整次下降，仅计 1 层盾折算成本）
+        let (small_mot, big_mot) = if uma.flags.positive_thinking_count > 0 {
+            let step_idx = (cur_mot - 2).clamp(0, 3) as usize;
+            let shield_cost = self.ctx.mot_step_values[step_idx];
+            (shield_cost, shield_cost)
+        } else {
+            (
+                -self.motivation_gain(cur_mot, -1),
+                -self.motivation_gain(cur_mot, -3),
+            )
+        };
+
+        // 3. 不擅长练习染病损失（普通 33% / 大失败 100%；已染病为 0；有幸运盾按消耗 1 层盾折算）
+        let already_bad = uma.flags.bad_trainer || uma.flags.ill.contains(Ill::BAD_TRAINER);
+        let (small_ill, big_ill) = if already_bad {
+            (0.0, 0.0)
+        } else {
+            let rem_frac = (72 - self.game.turn()).clamp(0, 72) as f64 / 72.0;
+            let base_harm = BAD_TRAINER_CLINIC_MAX * rem_frac;
+            let unit_harm = if uma.flags.lucky_count > 0 {
+                base_harm.max(OTHER_ILL_PENALTY) * 0.6
+            } else {
+                base_harm
+            };
+            (0.33 * unit_harm, unit_harm)
+        };
+
+        small_p * (small_stat + small_mot + small_ill) + big_p * (big_stat + big_mot + big_ill)
+    }
+
     /// 休息估值（普通 / 合宿版；含演目槽 +1）
     fn rest_value(&self) -> f64 {
         self.rest_value_and_vital().0
@@ -846,7 +960,7 @@ impl<'a> Model<'a> {
         let vital = self.game.uma().vital;
         let (mut value, expected_vital) = if self.game.plan.camp_rest {
             let cur_mot = self.game.uma().motivation;
-            let mot_gain = f64::from((cur_mot + 1).clamp(1, 5) - cur_mot) * self.weights.motivation;
+            let mot_gain = self.motivation_gain(cur_mot, 1);
             let fat_gain = if self.is_fat() { self.weights.fat } else { 0.0 };
             (self.vital_gain(vital, 40) + mot_gain + fat_gain, 40.0)
         } else {
@@ -1239,6 +1353,29 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// 干劲增量价值（按 `[1..=5]` 边界夹取并累加逐级动态边际；负增量返回负值）
+    #[inline]
+    pub(super) fn motivation_gain(&self, current: i32, delta: i32) -> f64 {
+        if delta == 0 {
+            return 0.0;
+        }
+        let from = current.clamp(1, 5);
+        let to = (from + delta).clamp(1, 5);
+        if to == from {
+            return 0.0;
+        }
+        let (lo, hi, sign) = if to > from {
+            (from, to, 1.0)
+        } else {
+            (to, from, -1.0)
+        };
+        let mut sum = 0.0;
+        for level in lo..hi {
+            sum += self.ctx.mot_step_values[(level - 1) as usize];
+        }
+        sum * sign
+    }
+
     /// 一次 `ActionValue` 的评分折算（属性 + PT + 体力 + 干劲 + 羁绊 + 灵感）
     pub(super) fn value_of(&self, value: &ActionValue) -> f64 {
         self.value_of_with(value, false)
@@ -1248,11 +1385,10 @@ impl<'a> Model<'a> {
     fn value_of_with(&self, value: &ActionValue, training: bool) -> f64 {
         let gains: [i32; 5] = std::array::from_fn(|axis| value.status_pt[axis]);
         let cur_mot = self.game.uma().motivation;
-        let mot_delta = (cur_mot + value.motivation).clamp(1, 5) - cur_mot;
         self.status_gain_with(&gains, training)
             + self.pt_gain(value.status_pt[5])
             + self.vital_gain(self.game.uma().vital, value.vital)
-            + f64::from(mot_delta) * self.weights.motivation
+            + self.motivation_gain(cur_mot, value.motivation)
             + f64::from(value.friendship) * self.weights.friendship
             + f64::from(value.hint_level) * self.weights.hint
     }

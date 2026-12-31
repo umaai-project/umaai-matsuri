@@ -498,21 +498,6 @@ impl MatsuriTrainer {
         if actions.contains(&Action::FriendOuting) && Self::friend_outing_deadline(game).is_some() {
             return false;
         }
-        if game.uma().vital < 32
-            && !game.plan.camp_train(game.forced_rest)
-            && actions.contains(&Action::Rest)
-            && !actions.contains(&Action::FriendOuting)
-            && !Self::has_zero_failure_train(game, actions).unwrap_or(false)
-        {
-            return false;
-        }
-        if ((game.uma().motivation <= 2 && game.uma().vital > 50)
-            || (game.uma().motivation == 3 && game.uma().vital >= 70 && game.turn() < 66))
-            && !game.plan.camp_train(game.forced_rest)
-            && (actions.contains(&Action::FriendOuting) || actions.contains(&Action::NormalOuting))
-        {
-            return false;
-        }
         true
     }
 
@@ -558,26 +543,6 @@ impl MatsuriTrainer {
     fn needs_clinic(game: &MatsuriGame) -> bool {
         const NON_HARD_ILL: u8 = Ill::FAT.bits() | Ill::BAD_TRAINER.bits();
         game.uma().flags.ill.bits() & !NON_HARD_ILL != 0
-    }
-
-    /// 是否存在失败率为 0 的合法训练或演目排练（901 不屈 / 剧本失败率下降 ≥100）
-    ///
-    /// 只用于守门 ④：有 0% 失败率训练 / 排练时不再无条件强制休息。失败率计算失败时保守按
-    /// 「不存在」处理，维持原来的强制休息行为。
-    fn has_zero_failure_train(game: &MatsuriGame, actions: &[Action]) -> Result<bool> {
-        for action in actions {
-            let train = match action {
-                Action::Train(idx) | Action::ActTrain(idx) => usize::from(*idx),
-                _ => continue,
-            };
-            let advice = game.participant_advice(train);
-            let buffs = game.calc_training_buff(train)?;
-            let rate = game.calc_training_failure_rate_inner(&buffs, train, &advice)?;
-            if rate <= 0.0 {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 }
 
@@ -739,65 +704,8 @@ impl MatsuriTrainer {
             ));
         }
 
-        // 守门 ④：体力危险线（vital < 32 且非合宿且无友人出行 → 强制休息）
-        // 例外：友人出行可用时或存在 0% 失败率的合法训练/排练时放行打分，
-        // 避免压死「低体友人回体 + 演目 Lv+1」与「压体力 + 不屈保底连训」策略。
-        if game.uma().vital < 32
-            && !game.plan.camp_train(game.forced_rest)
-            && !actions.contains(&Action::FriendOuting)
-            && let Some(index) = actions.iter().position(|action| *action == Action::Rest)
-        {
-            if !Self::has_zero_failure_train(game, actions).unwrap_or(false) {
-                diag!(
-                    "【决策】T{} 守门·体力危险（{}<32）强制休息",
-                    game.turn(),
-                    game.uma().vital
-                );
-                return Ok((
-                    index,
-                    reason(
-                        explain,
-                        format_args!("守门·体力危险（{}<32）强制休息", game.uma().vital),
-                    ),
-                ));
-            }
-            diag!(
-                "【决策】T{} 守门·体力危险（{}<32）但存在 0% 失败率训练，放行打分",
-                game.turn(),
-                game.uma().vital
-            );
-        }
-
-        // 守门 ⑤：心情崩坏（干劲≤2 且体力>50，或 T66 前普通干劲=3 且体力≥70 → 强制出行修心情）
-        // GA 战报「摆烂病」根因 + 作者确认：祭典杯友人不给心情盾，掉心情影响大
-        if ((game.uma().motivation <= 2 && game.uma().vital > 50)
-            || (game.uma().motivation == 3 && game.uma().vital >= 70 && game.turn() < 66))
-            && !game.plan.camp_train(game.forced_rest)
-        {
-            // 优先友人出行（同时修心情 + 演目 Lv）
-            if let Some(index) = actions
-                .iter()
-                .position(|action| *action == Action::FriendOuting)
-            {
-                diag!("【决策】T{} 守门·心情崩坏→友人出行", game.turn());
-                return Ok((
-                    index,
-                    reason(explain, format_args!("守门·心情崩坏→友人出行")),
-                ));
-            }
-            if let Some(index) = actions
-                .iter()
-                .position(|action| *action == Action::NormalOuting)
-            {
-                diag!("【决策】T{} 守门·心情崩坏→普通出行", game.turn());
-                return Ok((
-                    index,
-                    reason(explain, format_args!("守门·心情崩坏→普通出行")),
-                ));
-            }
-        }
-
-        // 其余全部进入打分表（训练 / 稽古 / 休息 / 出行 / 比赛同权比较）
+        // 其余全部进入打分表（训练 / 稽古 / 休息 / 出行 / 比赛同权比较；
+        // 低体力风险与低干劲修心情均由估值层的动态失败惩罚与动态干劲折算统一权衡）
         let model = Model::new(game, &self.config.deck.trainer)?;
         let (best, best_value) = self.pick_best_ordinary(game, &model, actions);
         diag!(
@@ -1053,74 +961,47 @@ impl Trainer<MatsuriGame> for MatsuriTrainer {
 mod tests {
     use super::*;
 
-    /// 守门 ④ 例外：901 不屈把失败率压到 0 时，低体力不再强制休息
+    /// 低体力与低干劲均已放行普通打分表（由动态失败期望损失与动态干劲折算同权竞争）
     #[test]
-    fn low_vital_rest_waived_by_zero_failure_advice() {
+    fn low_vital_and_low_motivation_enter_ordinary_scoring() {
         let mut game = crate::testing::sample_game();
         game.base.turn = 10;
         game.plan = game.derive_plan();
         game.uma_mut().vital = 20;
-        game.acts.level[0] = 10;
-        game.set_advice(true, [901, 0, 0, 0, 0], [0; 5]);
-        let person = game
-            .persons
-            .iter()
-            .position(|person| person.act == Some(0))
-            .expect("演目 0 的担当");
         game.base.distribution = vec![Vec::new(); 5];
-        game.base.distribution[0] = vec![person as i32];
 
-        let actions = vec![Action::Train(0), Action::Rest];
-        assert!(
-            MatsuriTrainer::has_zero_failure_train(&game, &actions).expect("失败率计算"),
-            "901 Lv10 应把参与训练的失败率压到 0"
-        );
-        let act_actions = vec![Action::ActTrain(0), Action::Rest];
-        assert!(
-            MatsuriTrainer::has_zero_failure_train(&game, &act_actions).expect("排练失败率计算"),
-            "合法 ActTrain 的 0% 失败率同样应被识别"
-        );
-        let no_match_actions = vec![Action::Train(1), Action::Rest];
-        assert!(
-            !MatsuriTrainer::has_zero_failure_train(&game, &no_match_actions)
-                .expect("不合法槽应跳过"),
-            "不在合法动作切片里的 0% 槽不应误放行"
-        );
         let trainer = MatsuriTrainer::new(MatsuriConfig::default());
-        let explanation = trainer.explain_action(&game, &actions).expect("解释决策");
+        let low_vital_actions = vec![Action::Train(0), Action::Rest];
         assert!(
-            !explanation.reason.contains("守门·体力危险"),
-            "存在 0% 失败率训练时应放行打分表，而不是强制休息：{}",
-            explanation.reason
+            trainer.is_ordinary_decision(&game, &low_vital_actions),
+            "低体力应放行普通打分表"
+        );
+        let low_exp = trainer
+            .explain_action(&game, &low_vital_actions)
+            .expect("解释低体决策");
+        assert!(
+            !low_exp.reason.contains("守门"),
+            "低体力不应命中硬守门：{}",
+            low_exp.reason
         );
 
-        // 守门 ④：友人出行可用时放行打分表，不再硬锁休息
-        let with_friend = vec![Action::Train(1), Action::Rest, Action::FriendOuting];
-        assert!(
-            trainer.is_ordinary_decision(&game, &with_friend),
-            "低体力且友人出行可用时应放行普通打分"
-        );
-
-        // 守门 ⑤：T66 前 M=3 且 V>=70 触发出行修心情；T66 起放行
         let mut mood_game = crate::testing::sample_game();
         mood_game.base.turn = 20;
         mood_game.plan = mood_game.derive_plan();
         mood_game.uma_mut().vital = 80;
-        mood_game.uma_mut().motivation = 3;
+        mood_game.uma_mut().motivation = 2;
         let mood_actions = vec![Action::Train(0), Action::NormalOuting, Action::Rest];
         assert!(
-            !trainer.is_ordinary_decision(&mood_game, &mood_actions),
-            "T20 M=3 V=80 应命中守门 ⑤"
+            trainer.is_ordinary_decision(&mood_game, &mood_actions),
+            "低干劲应放行普通打分表"
         );
         let mood_exp = trainer
             .explain_action(&mood_game, &mood_actions)
-            .expect("解释心情守门");
-        assert_eq!(mood_actions[mood_exp.chosen], Action::NormalOuting);
-        mood_game.base.turn = 66;
-        mood_game.plan = mood_game.derive_plan();
+            .expect("解释低干劲决策");
         assert!(
-            trainer.is_ordinary_decision(&mood_game, &mood_actions),
-            "T66 起 M=3 不再硬锁出行"
+            !mood_exp.reason.contains("守门"),
+            "低干劲不应命中硬守门：{}",
+            mood_exp.reason
         );
     }
 

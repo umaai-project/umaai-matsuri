@@ -27,12 +27,14 @@ use crate::game::advice::AdviceAssignment;
 use crate::game::event::{EXTRA_TRAIN_EVENT_ID, KENSAN_EVENT_ID};
 use crate::game::{Action, MatsuriGame, PersonOrigin, Stage};
 
-/// 训练失败的机会成本（评分点；含失败后事件损失）
-const FAIL_PENALTY_TRAIN: f64 = 120.0;
-/// 演目稽古失败的机会成本（排练失败完全无效，损失更大）
-const FAIL_PENALTY_KEIKO: f64 = 150.0;
 /// 一次闪彩（友情训练）的额外价值
 const SHINING_BONUS: f64 = 15.0;
+/// 干劲动态估值的默认配置基准权重（用于保留各卡组 `weights.motivation` 的相对缩放）
+const DEFAULT_MOTIVATION_WEIGHT: f64 = 10.93116;
+/// 非 URA 期间固定白嫖 +1 干劲的剧本节点（合宿申し出 T11/T35/T59 与 URA 起点 T72）
+const FREE_MOTIVATION_TURNS: [i32; 4] = [11, 35, 59, 72];
+/// 干劲单级有效持续训练回合上限（折现/波动软上限）
+const MOTIVATION_HORIZON_CAP: f64 = 8.0;
 /// 兑现「追加稽古」掷中的额外价值
 const KENSAN_TRIGGER_BONUS: f64 = 200.0;
 /// 多亮起囤积的惩罚（亮起会锁人、降低其他位置期望人头）
@@ -209,6 +211,8 @@ struct Context {
     gauge_max: i32,
     /// 各演目 +1 Lv 的预计算价值
     level_values: [f64; 5],
+    /// 干劲逐级跃迁的动态边际价值：`[1→2, 2→3, 3→4, 4→5]`（评分点）
+    mot_step_values: [f64; 4],
     /// 本回合研鑽（701）所在演目（仅 `kensan_pending` 时非 None）
     kensan_act: Option<usize>,
 }
