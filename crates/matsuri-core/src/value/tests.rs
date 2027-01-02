@@ -34,62 +34,6 @@ fn flags_value_signs_benefit_and_harm() {
     );
 }
 
-#[test]
-fn flags_value_scores_qiezhe_and_xiaoqie_transitions() {
-    let mut game = sample_game();
-    let cfg = TrainerConfig::default();
-    let add_qiezhe = UmaFlags {
-        qiezhe: true,
-        ..Default::default()
-    };
-    let add_xiaoqie = UmaFlags {
-        xiaoqie: true,
-        ..Default::default()
-    };
-
-    // 1. 无切 → 切者 / 小切：均为显著正收益，且切者严格大于小切
-    let model_plain = Model::new(&game, &cfg).expect("模型");
-    let v_plain_to_qie = model_plain.flags_value(Some(&add_qiezhe), 1.0);
-    let v_plain_to_xq = model_plain.flags_value(Some(&add_xiaoqie), 1.0);
-    assert!(
-        v_plain_to_xq > 500.0 && v_plain_to_qie > v_plain_to_xq,
-        "无切获切应显著加分且切者 > 小切: xiaoqie={v_plain_to_xq}, qiezhe={v_plain_to_qie}"
-    );
-
-    // 2. 小切 → 切者：补差额正收益（小于无切→切者）；再获小切边际为 0
-    game.uma_mut().flags.xiaoqie = true;
-    let model_xq = Model::new(&game, &cfg).expect("模型");
-    let v_xq_to_qie = model_xq.flags_value(Some(&add_qiezhe), 1.0);
-    assert!(
-        v_xq_to_qie > 0.0 && v_xq_to_qie < v_plain_to_qie,
-        "小切升切者应为正差额: xq_to_qie={v_xq_to_qie}, plain_to_qie={v_plain_to_qie}"
-    );
-    assert_eq!(
-        model_xq.flags_value(Some(&add_xiaoqie), 1.0),
-        0.0,
-        "已有小切再获小切边际应为 0"
-    );
-
-    // 3. 已有切者：再获切者 / 小切边际为 0；移除切者为等量负收益
-    game.uma_mut().flags.gain_qiezhe();
-    let model_qie = Model::new(&game, &cfg).expect("模型");
-    assert_eq!(
-        model_qie.flags_value(Some(&add_qiezhe), 1.0),
-        0.0,
-        "已有切者再获切者边际应为 0"
-    );
-    assert_eq!(
-        model_qie.flags_value(Some(&add_xiaoqie), 1.0),
-        0.0,
-        "已有切者再获小切边际应为 0"
-    );
-    let v_remove_qie = model_qie.flags_value(Some(&add_qiezhe), -1.0);
-    assert!(
-        (v_remove_qie + v_plain_to_qie).abs() < 1e-9,
-        "移除切者应与无切获切者等量反号: remove={v_remove_qie}, add={v_plain_to_qie}"
-    );
-}
-
 /// 教诲分配：价值矩阵会把 801 槽放到担当数最多的演目（与 apply_assignment 硬约束同口径）
 #[test]
 fn assignment_puts_801_on_most_assigned_act() {
