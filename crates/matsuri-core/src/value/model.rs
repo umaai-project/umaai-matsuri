@@ -1544,7 +1544,7 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// 状态增删的估值（`sign`：+1 = 移除（收益），-1 = 添加（惩罚））
+    /// 状态增删的估值（`sign`：+1 = 添加，-1 = 移除）
     pub(super) fn flags_value(&self, flags: Option<&UmaFlags>, sign: f64) -> f64 {
         let Some(flags) = flags else {
             return 0.0;
@@ -1569,7 +1569,49 @@ impl<'a> Model<'a> {
         if flags.refresh_mind > 0 || flags.lucky_count > 0 {
             benefit += 20.0;
         }
-        (benefit - harm) * sign
+        (benefit - harm) * sign + self.qie_transition_value(flags, sign >= 0.0)
+    }
+
+    /// 切者 / 小切状态转移带来的终局技能估值差（同源两段凹函数，单位 = 官方评分点）
+    ///
+    /// 按剩余回合比例线性投影终局 PT 与累计灵感，再比较当前折扣 `q_before` 与转移后折扣
+    /// `q_after` 的技能评分差；已持切者再得切者 / 小切时边际为 `0`。
+    fn qie_transition_value(&self, flags: &UmaFlags, is_add: bool) -> f64 {
+        if !flags.qiezhe && !flags.xiaoqie {
+            return 0.0;
+        }
+        let cur = &self.game.uma().flags;
+        let q_before = crate::skill_eval::qie_discount_of(cur);
+        let mut next = cur.clone();
+        if is_add {
+            if flags.qiezhe {
+                next.gain_qiezhe();
+            } else if flags.xiaoqie && !next.qiezhe {
+                next.xiaoqie = true;
+            }
+        } else {
+            if flags.qiezhe {
+                next.qiezhe = false;
+            }
+            if flags.xiaoqie {
+                next.xiaoqie = false;
+            }
+        }
+        let q_after = crate::skill_eval::qie_discount_of(&next);
+        if (q_after - q_before).abs() < 1e-12 {
+            return 0.0;
+        }
+        let uma = self.game.uma();
+        let max_turn = f64::from(self.game.max_turn().max(1));
+        let rem = (f64::from((self.game.max_turn() - self.game.turn()).max(0)) / max_turn)
+            .clamp(0.0, 1.0);
+        let proj_pt = f64::from(uma.skill_pt.max(0)) + QIE_PROJ_FULL_GAME_PT * rem;
+        let proj_hints = uma.total_hints.max(0) + (QIE_PROJ_FULL_GAME_HINTS * rem).round() as i32;
+        self.game
+            .eval_skill_score_with(proj_pt, proj_hints, q_after)
+            - self
+                .game
+                .eval_skill_score_with(proj_pt, proj_hints, q_before)
     }
 
     /// 追加稽古上档「解一个 debuff」的估值

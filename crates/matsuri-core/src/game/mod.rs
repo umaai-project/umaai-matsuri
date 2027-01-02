@@ -565,6 +565,31 @@ impl MatsuriGame {
         );
     }
 
+    /// 评估指定 `(纯 PT, 累计灵感, 切折扣)` 在本局技能池下的两段凹函数总评分
+    pub(crate) fn eval_skill_score_with(
+        &self,
+        pure_pt: f64,
+        total_hints: i32,
+        qie_discount: f64,
+    ) -> f64 {
+        let params = &self.config.score.skill_eval;
+        let (n_end, total_base_cost, resolved_hints) = crate::skill_eval::resolve_terminal_pool(
+            self.skill_pool_prior,
+            self.online_skill_snapshot,
+            total_hints,
+            params,
+        );
+        let (eff, overflow) = crate::skill_eval::eval_skill_score_parts(
+            pure_pt,
+            n_end,
+            total_base_cost,
+            resolved_hints,
+            qie_discount,
+            params,
+        );
+        eff + overflow
+    }
+
     /// 计算当前局面的 PT 技能估值两分量 `(有效区评分, 溢出区评分)`
     pub(crate) fn eval_skill_score_parts(&self) -> (f64, f64) {
         let params = &self.config.score.skill_eval;

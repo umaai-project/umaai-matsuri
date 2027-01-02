@@ -30,9 +30,8 @@ use anyhow::{Context, Result, bail, ensure};
 use umaai::BasePersonStatus;
 use umaai_core::gamedata::EventData;
 use umaai_core::{Array5, Data, Ill};
-use umasim::game::Game;
-use umasim::game::Person;
 use umasim::game::base::BaseGame;
+use umasim::game::{Game, Person, UmaFlagsExt};
 
 use super::festa::{ACT_COUNT, FestaAct, FestaCheckPoint, FestaPerson, FestaState};
 use super::person::{MatsuriPerson, PersonOrigin};
@@ -56,6 +55,10 @@ const PROTOCOL_ID_REPORTER_DIST: i32 = 7;
 const PROTOCOL_GUEST_ID_MIN: i32 = 1000;
 /// 每个训练位最多站 5 人（协议定长）
 const MAX_PERSONS_PER_TRAIN: usize = 5;
+/// 142 表状态 id：能人（切者，切れ者）
+const CHARA_EFFECT_QIEZHE: i32 = 7;
+/// 142 表状态 id：勤勉好学（小切，勉強家）
+const CHARA_EFFECT_XIAOQIE: i32 = 40;
 
 /// 还原输入：帧已解析出的全部材料（局面底座 + 剧本段 + 入口阶段 + 跨帧基准）
 ///
@@ -79,8 +82,9 @@ pub struct RestoreInput<'a> {
     pub noncard_friendship: Option<(i32, i32)>,
     /// 帧 `baseGame.charaEffects`：全量状态 ID（含非病状态，插件已去 0 / 去重 / 保序）
     ///
-    /// 空 = 帧未给（旧插件）或马娘无任何状态 → 沿用引擎粗粒度 `isIll`；非空时
-    /// 由 [`ill_from_effects`] 只挑 142 表 1–6 病种精确还原，其余状态一律忽略。
+    /// 空 = 帧未给（旧插件）或马娘无任何状态 → 沿用引擎粗粒度 `isIll` / `isQieZhe` / `isXiaoQie`；
+    /// 非空时由 [`ill_from_effects`] 精确还原 142 表 1–6 病种，并按 `7`（能人/切者）/ `40`（勤勉好学/小切）
+    /// 正向补齐切状态，其余状态一律忽略。
     pub chara_effects: &'a [i32],
     /// 帧 `baseGame.storyId`（待选事件 id；插件只透传 id，选项数据由接收端自持）
     ///
@@ -179,15 +183,24 @@ impl MatsuriGame {
             .filter(|id| *id > 0)
             .and_then(|id| lookup_event(id as u32, &data.scenario_events));
         let mut game = Self::assemble(base, data)?;
-        // 病种：协议通用段只有 `isIll` 布尔（引擎落 `Ill::UNKNOWN`），帧带非空 `charaEffects`
-        // 时按 142 表挑病种覆盖——变胖（`FAT`）只有这条路才认得出来。
-        // 数组里只有 buff / 其它状态时 `ill_from_effects` 返回 `NONE`，同样覆盖粗粒度标记。
+        // 病种与切状态：协议通用段只有 `isIll` 布尔（引擎落 `Ill::UNKNOWN`），帧带非空 `charaEffects`
+        // 时按 142 表挑 1–6 病种覆盖（变胖只有这条路才认得出来），并按 `7`（能人/切者）/ `40`（勤勉好学/小切）
+        // 正向补齐切状态，避免插件仅透传 `charaEffects` 而未置 `isQieZhe` / `isXiaoQie` 时漏切估分。
         if !chara_effects.is_empty() {
             let ill = ill_from_effects(chara_effects);
             let flags = &mut game.uma_mut().flags;
             flags.ill = ill;
             // 引擎不变量：`bad_trainer` 与 `Ill::BAD_TRAINER` 同置同清
             flags.bad_trainer |= ill.contains(Ill::BAD_TRAINER);
+            if chara_effects.contains(&CHARA_EFFECT_QIEZHE) {
+                flags.gain_qiezhe();
+            } else if !flags.qiezhe && chara_effects.contains(&CHARA_EFFECT_XIAOQIE) {
+                flags.xiaoqie = true;
+            }
+        }
+        // 守住互斥不变量：切者与小切不得同时为真（无论来自 `isQieZhe` 还是 `charaEffects`）
+        if game.uma().flags.qiezhe {
+            game.uma_mut().flags.xiaoqie = false;
         }
         // 局外状态（小切 / 正向思考）以帧为准（`to_base_game` 已写进 flags），
         // 这里**不再**套 `with_config` 的 `[pre]` 段，否则会重复施加。
