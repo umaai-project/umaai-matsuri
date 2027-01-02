@@ -657,6 +657,8 @@ impl MatsuriGame {
                 observed_base_cost_sum: pre_cost.max(0.0),
                 observed_hints: pre_hints.max(0.0),
                 baseline_total_hints: noop.uma().total_hints,
+                missing_deck_n: snap.missing_deck_n,
+                missing_deck_base_cost_sum: snap.missing_deck_base_cost_sum,
             });
         }
         noop
