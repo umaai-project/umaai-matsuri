@@ -157,12 +157,20 @@ impl OnlineTurnOutput {
                             json!((snap.luck_z * 1000.0).round() / 1000.0),
                         );
                         map.insert(
+                            "luck_rank_pct".to_string(),
+                            json!((snap.luck_rank_pct * 10000.0).round() / 10000.0),
+                        );
+                        map.insert(
                             "p90_prob".to_string(),
                             json!((snap.p90_prob * 10000.0).round() / 10000.0),
                         );
                         map.insert(
                             "p90_z".to_string(),
                             json!((snap.p90_z * 1000.0).round() / 1000.0),
+                        );
+                        map.insert(
+                            "quit_threshold".to_string(),
+                            json!(snap.quit_threshold.map(|t| (t * 10000.0).round() / 10000.0)),
                         );
                         map.insert("quit_status".to_string(), json!(quit_str));
                     }

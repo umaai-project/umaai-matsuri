@@ -73,6 +73,15 @@ pub struct MatsuriConfig {
     pub deck: Arc<DeckParams>,
 }
 
+/// 搜索决策目标方案（CLI / 启动器切换用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchObjective {
+    /// 凸分模式（APEX 指数效用排序，追上限）
+    Apex,
+    /// 常规模式（D-ARC 分布风险控制，偏稳健）
+    Darc,
+}
+
 /// 剧本搜索分配方案（`matsuri_config.toml [search].scheme`）
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -640,6 +649,43 @@ impl MatsuriConfig {
         let mut config: Self = parse_with_overlay(base_toml, overlay_toml)?;
         config.deck = Arc::new(config.decks.default_params().clone());
         Ok(config)
+    }
+
+    /// 切换搜索决策目标方案：将 `scheme` 归一为 `Race`、关闭 `sau` 并互斥置位 `apex` / `darc`
+    ///
+    /// 切换后须调用 [`Self::reload_weights`] 按新方案重新载入对应双头权重并执行全量校验。
+    pub fn set_search_objective(&mut self, objective: SearchObjective) {
+        self.search.scheme = SearchSchemeKind::Race;
+        self.search.sau = self.search.sau.clone().with_enabled(false);
+        match objective {
+            SearchObjective::Apex => {
+                self.search.apex = self.search.apex.clone().with_enabled(true);
+                self.search.darc = self.search.darc.clone().with_override(Some(false));
+            }
+            SearchObjective::Darc => {
+                self.search.apex = self.search.apex.clone().with_enabled(false);
+                self.search.darc = self.search.darc.clone().with_override(Some(true));
+            }
+        }
+    }
+
+    /// 清空已载入双头权重并按当前生效搜索方案从 `base_dir` → `overlay_dir` 单次载入与校验
+    ///
+    /// 防止先按默认方案载入旧权重后切换方案造成残留，并在载入后执行完整 [`Self::validate`]。
+    pub fn reload_weights(
+        &mut self,
+        base_dir: impl AsRef<Path>,
+        overlay_dir: impl AsRef<Path>,
+    ) -> Result<()> {
+        self.distilled = None;
+        self.advice_head = None;
+        let base_dir = base_dir.as_ref();
+        let overlay_dir = overlay_dir.as_ref();
+        self.load_weights_from_dir_opts(base_dir, false, false)?;
+        if overlay_dir != base_dir {
+            self.load_weights_from_dir_opts(overlay_dir, false, false)?;
+        }
+        self.validate()
     }
 
     /// 按当前搜索方案返回应加载的蒸馏权重文件名（APEX 用 `distilled_apex.toml`，其余用 `distilled_darc.toml`）

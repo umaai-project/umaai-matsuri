@@ -15,7 +15,7 @@
 
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,8 +25,10 @@ use matsuri_ai::{
     DeckProfile, FrameSource, OnlineSession, TrainerKind, TurnKind, connected_payload,
     error_payload, resolve_live_root,
 };
-use matsuri_core::luck::{LuckP90Snapshot, P90Config, QuitReason, QuitStatus};
-use matsuri_core::{InheritEvalReport, MatsuriConfig, MatsuriData, SearchCandidate};
+use matsuri_core::luck::{LuckP90Snapshot, P90Config, P90Mode, QuitReason, QuitStatus};
+use matsuri_core::{
+    InheritEvalReport, MatsuriConfig, MatsuriData, SearchCandidate, SearchObjective,
+};
 use umaai::{Config, FrameKind};
 use umaai_cli::render::term;
 use umaai_core::Data;
@@ -34,6 +36,28 @@ use umaai_core::Data;
 use crate::ai_trace::AiTrace;
 use crate::logging;
 use crate::panel::{BoardPanel, choice_effect_label, paint};
+
+/// CLI 决策模式（终端面向玩家展示为「凸分模式 / 常规模式」）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CliObjective {
+    /// 凸分模式（APEX 指数效用排序，追上限）
+    Apex,
+    /// 常规模式（D-ARC 分布风险控制，偏稳健）
+    Darc,
+}
+
+/// CLI 早退档位（相对模式按含遗憾净排位从保护回合线性衰减至终局）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CliP90Mode {
+    /// 稳健（25%→0%，默认）
+    Conservative,
+    /// 均衡（50%→25%）
+    Balanced,
+    /// 激进（全程 50%）
+    Aggressive,
+    /// 关闭排位早退（仍保留硬重开）
+    Off,
+}
 
 /// 在线档参数
 #[derive(Debug, Default, clap::Args)]
@@ -47,12 +71,83 @@ pub struct Args {
     /// 训练员：`matsuri` 手写 / `search` 搜索；缺省按 `[search].search_n` 决定
     #[arg(long, value_name = "TRAINER")]
     pub trainer: Option<String>,
+    /// 决策模式：`apex`（凸分模式） / `darc`（常规模式）
+    #[arg(long, value_enum)]
+    pub objective: Option<CliObjective>,
+    /// 早退档位：`conservative`（稳健 25%→0%）/ `balanced`（均衡 50%→25%）/ `aggressive`（激进 50%→50%）/ `off`（关闭）
+    #[arg(long = "p90-mode", value_enum)]
+    pub p90_mode: Option<CliP90Mode>,
     /// stdout 每行一条 JSON（日志与面板走 stderr）
     #[arg(long)]
     pub json: bool,
     /// 附训练验算表（帧真值 vs 还原态预览）
     #[arg(long = "verify-training")]
     pub verify: bool,
+}
+
+/// 装配在线配置：先合并默认层/覆盖层（跳过初载权重），应用 CLI 覆盖后单次载入匹配双头权重并校验
+fn resolve_online_config(
+    base_dir: &Path,
+    overlay_dir: &Path,
+    args: &Args,
+) -> Result<MatsuriConfig> {
+    let mut matsuri_cfg =
+        MatsuriConfig::load_with_overlay_file_opts(base_dir, overlay_dir, true, true)
+            .context("载入剧本配置失败")?;
+    if let Some(objective) = args.objective {
+        let target = match objective {
+            CliObjective::Apex => SearchObjective::Apex,
+            CliObjective::Darc => SearchObjective::Darc,
+        };
+        matsuri_cfg.set_search_objective(target);
+    }
+    if let Some(mode) = args.p90_mode {
+        match mode {
+            CliP90Mode::Off => matsuri_cfg.p90.enabled = false,
+            CliP90Mode::Conservative => {
+                matsuri_cfg.p90.enabled = true;
+                matsuri_cfg.p90.mode = P90Mode::Conservative;
+            }
+            CliP90Mode::Balanced => {
+                matsuri_cfg.p90.enabled = true;
+                matsuri_cfg.p90.mode = P90Mode::Balanced;
+            }
+            CliP90Mode::Aggressive => {
+                matsuri_cfg.p90.enabled = true;
+                matsuri_cfg.p90.mode = P90Mode::Aggressive;
+            }
+        }
+    }
+    matsuri_cfg
+        .reload_weights(base_dir, overlay_dir)
+        .context("载入搜索权重与校验配置失败")?;
+    Ok(matsuri_cfg)
+}
+
+/// 在线启动横幅（终端面向玩家统一展示「凸分模式 / 常规模式」与早退档位）
+fn startup_banner(trainer: TrainerKind, search_n: usize, cfg: &MatsuriConfig) -> String {
+    if !trainer.is_search() {
+        return format!("在线档：训练员 matsuri（[search].search_n = {search_n}；0 = 手写）");
+    }
+    let objective_label = if cfg.search.apex.is_enabled() {
+        "凸分模式"
+    } else if cfg.search.darc.is_enabled() {
+        "常规模式"
+    } else {
+        "自定义模式"
+    };
+    let quit_label = if !cfg.p90.enabled {
+        "关闭"
+    } else {
+        match cfg.p90.mode {
+            P90Mode::Conservative => "稳健 25%→0%",
+            P90Mode::Balanced => "均衡 50%→25%",
+            P90Mode::Aggressive => "激进 50%→50%",
+        }
+    };
+    format!(
+        "在线档：训练员 search（[search].search_n = {search_n} · {objective_label} · 早退 {quit_label}）"
+    )
 }
 
 /// 跑在线档
@@ -67,7 +162,7 @@ pub fn run(args: Args) -> Result<()> {
             .with_card_skills(static_data),
     );
     let mut matsuri_cfg =
-        MatsuriConfig::load_with_overlay_file(crate::DATA_ROOT, ".").context("载入剧本配置失败")?;
+        resolve_online_config(Path::new(crate::DATA_ROOT), Path::new("."), &args)?;
     crate::apply_search_threads(matsuri_cfg.search.threads);
     // 卡组档不在这里选：会话按帧内实际卡组选档（ai_config 的卡组只用于离线跑局）
     // 在线档与离线档读同一套配置：预算取 `matsuri_config [search].search_n`，
@@ -91,14 +186,7 @@ pub fn run(args: Args) -> Result<()> {
         "hand"
     };
     if !args.json {
-        eprintln!(
-            "在线档：训练员 {}（[search].search_n = {search_n}；0 = 手写）",
-            if trainer.is_search() {
-                "search"
-            } else {
-                "matsuri"
-            }
-        );
+        eprintln!("{}", startup_banner(trainer, search_n, &matsuri_cfg));
     }
     let mut session = OnlineSession::new(&cfg, data, matsuri_cfg, trainer, args.verify)?;
 
@@ -552,7 +640,84 @@ fn render_inherit_eval(
     Ok(())
 }
 
-/// 零漂移运气 + P90 早期重开三态提示行
+/// 将净局势排位 `rank_pct ∈ [0, 1]` 格式化为小白直觉文案：
+/// 大于均值显示 `前 X%`，小于均值显示 `后 X%`，均值附近显示 `均值`。
+fn format_rank_label(turn: i32, mid_entry: bool, rank_pct: f64) -> String {
+    if mid_entry {
+        return "需从T0开启".to_string();
+    }
+    if turn == 0 {
+        return "开局".to_string();
+    }
+    let p = rank_pct.clamp(0.0, 1.0);
+    if p > 0.5 {
+        let top = (1.0 - p) * 100.0;
+        if top >= 49.5 {
+            "均值".to_string()
+        } else if top < 0.1 {
+            "前<0.1%".to_string()
+        } else if top < 9.95 {
+            format!("前{top:.1}%")
+        } else {
+            format!("前{top:.0}%")
+        }
+    } else if p < 0.5 {
+        let bot = p * 100.0;
+        if bot >= 49.5 {
+            "均值".to_string()
+        } else if bot < 0.1 {
+            "后<0.1%".to_string()
+        } else if bot < 9.95 {
+            format!("后{bot:.1}%")
+        } else {
+            format!("后{bot:.0}%")
+        }
+    } else {
+        "均值".to_string()
+    }
+}
+
+/// 排位文案对应的直觉配色：前 10% 亮绿、>50% 绿、均值默认、后 25%~50% 黄、后 25% 红
+fn rank_color(turn: i32, mid_entry: bool, rank_pct: f64) -> Option<&'static str> {
+    if mid_entry || turn == 0 {
+        return None;
+    }
+    let p = rank_pct.clamp(0.0, 1.0);
+    if p >= 0.90 {
+        Some("92")
+    } else if p > 0.505 {
+        Some("32")
+    } else if p >= 0.495 {
+        None
+    } else if p >= 0.25 {
+        Some("33")
+    } else {
+        Some("31")
+    }
+}
+
+/// 相对模式排位早退红线文案（用于预警提示）
+fn format_threshold_label(threshold: f64) -> String {
+    let pct = (threshold * 100.0).clamp(0.0, 100.0);
+    if pct >= 49.5 {
+        "均值".to_string()
+    } else if pct < 10.0 {
+        format!("后{pct:.1}%")
+    } else {
+        format!("后{pct:.0}%")
+    }
+}
+
+/// 早退档位中文短名
+fn p90_mode_cn(mode: P90Mode) -> &'static str {
+    match mode {
+        P90Mode::Conservative => "稳健",
+        P90Mode::Balanced => "均衡",
+        P90Mode::Aggressive => "激进",
+    }
+}
+
+/// 零漂移运气 + 小白排位 + 早退三态提示行
 fn render_luck_p90(
     stdout: &mut impl Write,
     turn: i32,
@@ -577,27 +742,41 @@ fn render_luck_p90(
         .delta_luck
         .map_or_else(|| "--".to_string(), |d| format!("{d:+.0}"));
     let skill = snap.total_skill.round() as i64;
-    let p90_part = if is_absolute {
+    let rank_mid_entry = snap.mid_entry && !is_absolute;
+    let rank_label = format_rank_label(turn, rank_mid_entry, snap.luck_rank_pct);
+    let rank_painted = paint(
+        &rank_label,
+        rank_color(turn, rank_mid_entry, snap.luck_rank_pct),
+        color,
+    );
+    let abs_part = if is_absolute {
         format!(
-            "达标(>={:.1}k) {:.1}%",
+            ", 达标(>={:.1}k) {:.1}%",
             p90.target_score / 1000.0,
             snap.p90_prob * 100.0
         )
-    } else if snap.mid_entry {
-        "P90需从T0开启".to_string()
     } else {
-        format!("P90 {:.1}%", snap.p90_prob * 100.0)
+        String::new()
     };
     let status_part = match snap.quit_status {
         QuitStatus::Ok => String::new(),
-        QuitStatus::Warn { streak } => format!(
-            " {}",
-            paint(
-                &format!("[预警 {streak}/{confirm_turns}]"),
-                Some("33"),
-                color
-            )
-        ),
+        QuitStatus::Warn { streak } => {
+            let warn_text = match snap.quit_threshold {
+                Some(th) if is_absolute => {
+                    format!(
+                        "[预警 {streak}/{confirm_turns}：达标率低于 {:.0}%]",
+                        th * 100.0
+                    )
+                }
+                Some(th) => format!(
+                    "[预警 {streak}/{confirm_turns}：低于{}线 {}]",
+                    p90_mode_cn(p90.mode),
+                    format_threshold_label(th)
+                ),
+                None => format!("[预警 {streak}/{confirm_turns}]"),
+            };
+            format!(" {}", paint(&warn_text, Some("33"), color))
+        }
         QuitStatus::Quit { reason } => {
             let detail = match reason {
                 QuitReason::HardCareerFailed => "自选赛必败".to_string(),
@@ -606,7 +785,7 @@ fn render_luck_p90(
                     if is_absolute {
                         format!("达标率过低({streak}/{confirm_turns})")
                     } else {
-                        format!("P90过低({streak}/{confirm_turns})")
+                        format!("排位过低({streak}/{confirm_turns})")
                     }
                 }
             };
@@ -625,18 +804,18 @@ fn render_luck_p90(
             } else {
                 format!("（±{stdev:.0}，{}）", paint(rank, Some("96"), color))
             };
-            format!(", 期望 {score} {tail}")
+            format!(", 期望 {score}{tail}")
         })
         .unwrap_or_default();
     writeln!(
         stdout,
-        "[回合 {} 运气]纯运气：{} (Z={:+.2}), 本轮: {}, 操作: {:+}, {}{}{}",
+        "[回合 {} 运气]手气：{} ({}, 本轮 {}), 操作: {:+}{}{}{}",
         turn,
+        rank_painted,
         paint(&format!("{total:+}"), Some(total_code), color),
-        snap.luck_z,
         paint(&delta, Some("96"), color),
         skill,
-        p90_part,
+        abs_part,
         expected,
         status_part,
     )?;
@@ -772,12 +951,14 @@ fn render_verify(report: &matsuri_ai::TrainingReport) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn render_luck_p90_formats_three_states_and_mid_entry() {
-        use super::{LuckP90Snapshot, P90Config, QuitReason, QuitStatus, render_luck_p90};
         let rel_cfg = P90Config {
             confirm_turns: 2,
             target_score: 0.0,
+            mode: P90Mode::Conservative,
             ..P90Config::default()
         };
         let base = LuckP90Snapshot {
@@ -787,8 +968,10 @@ mod tests {
             total_skill: 480.0,
             total_regret: 120.0,
             luck_z: 0.65,
+            luck_rank_pct: 0.87,
             p90_prob: 0.234,
             p90_z: 0.73,
+            quit_threshold: Some(0.20),
             sigma_rem: 1200.0,
             mid_entry: false,
             quit_status: QuitStatus::Ok,
@@ -804,27 +987,30 @@ mod tests {
         )
         .expect("ok");
         let text = String::from_utf8(out).expect("utf8");
-        assert!(text.contains("纯运气：+350 (Z=+0.65)"));
+        assert!(text.contains("手气：前13% (+350, 本轮 +120)"));
         assert!(
             text.contains("操作: +480"),
             "操作行直接展示 total_skill，不得二次减 regret: {text}"
         );
-        assert!(!text.contains("技巧:"));
-        assert!(text.contains("P90 23.4%"));
+        assert!(!text.contains("Z=") && !text.contains("P90 "));
+        assert!(text.contains("期望 85000（±1800，LG9）"));
         assert!(!text.contains("[预警") && !text.contains("[建议退出"));
 
-        // Warn
+        // Warn (with threshold hint)
         let warn = LuckP90Snapshot {
+            luck_rank_pct: 0.18,
             quit_status: QuitStatus::Warn { streak: 1 },
             ..base
         };
         let mut out = Vec::new();
         render_luck_p90(&mut out, 21, &warn, &rel_cfg, None, true).expect("warn");
         let text = String::from_utf8(out).expect("utf8");
-        assert!(text.contains("\u{1b}[33m[预警 1/2]\u{1b}[0m"));
+        assert!(text.contains("后18%"));
+        assert!(text.contains("\u{1b}[33m[预警 1/2：低于稳健线 后20%]\u{1b}[0m"));
 
         // Quit
         let quit = LuckP90Snapshot {
+            luck_rank_pct: 0.15,
             quit_status: QuitStatus::Quit {
                 reason: QuitReason::LowP90Probability { streak: 2 },
             },
@@ -833,19 +1019,20 @@ mod tests {
         let mut out = Vec::new();
         render_luck_p90(&mut out, 22, &quit, &rel_cfg, None, true).expect("quit");
         let text = String::from_utf8(out).expect("utf8");
-        assert!(text.contains("\u{1b}[93;41m[建议退出：P90过低(2/2)]\u{1b}[0m"));
+        assert!(text.contains("\u{1b}[93;41m[建议退出：排位过低(2/2)]\u{1b}[0m"));
 
         // Mid-entry degradation in relative mode
         let mid = LuckP90Snapshot {
             mid_entry: true,
+            quit_threshold: None,
             ..base
         };
         let mut out = Vec::new();
         render_luck_p90(&mut out, 25, &mid, &rel_cfg, None, false).expect("mid");
         let text = String::from_utf8(out).expect("utf8");
-        assert!(text.contains("P90需从T0开启"));
+        assert!(text.contains("手气：需从T0开启"));
 
-        // Absolute target_score > 0: mid_entry 不应遮蔽目标达成率，文案显式带目标分
+        // Absolute target_score > 0: mid_entry 不遮蔽目标达成率，文案显式带目标分
         let abs_cfg = P90Config {
             confirm_turns: 2,
             target_score: 86_500.0,
@@ -853,6 +1040,7 @@ mod tests {
         };
         let abs_quit = LuckP90Snapshot {
             mid_entry: true,
+            quit_threshold: Some(0.01),
             quit_status: QuitStatus::Quit {
                 reason: QuitReason::LowP90Probability { streak: 2 },
             },
@@ -865,7 +1053,7 @@ mod tests {
             text.contains("达标(>=86.5k) 23.4%"),
             "绝对目标分文案: {text}"
         );
-        assert!(!text.contains("P90需从T0开启"));
+        assert!(!text.contains("需从T0开启"));
         assert!(text.contains("[建议退出：达标率过低(2/2)]"));
     }
 }

@@ -59,7 +59,9 @@
   - `pure_luck_total` / `pure_luck_delta`：累计与本步零漂移运气（官方评分口径）；
   - `skill_gain_total`：累计策略相对手写基线的 CRN 配对确定性等价操作净分（$\Delta\text{CE}_T$，合并官方均分差与右尾上限溢价；不可逆模式回落官方均分差）；
   - `regret_total`：以 AI 实际推荐项（`chosen`）为 0 偏离锚点的累计玩家偏离扣分（非负，官方评分口径）；
-  - `luck_z`：已实现运气标准化 Z 值；
-  - `p90_prob` / `p90_z`：P90 / 目标分可达概率与标准化差距；
+  - `luck_z`：已实现运气标准化 Z 值（审计保留）；
+  - `luck_rank_pct`：含遗憾扣减的当前净局势排位百分位 $\Phi((L_{\text{pure}} - R_{\text{regret}}) / \sqrt{V_{\text{elapsed}}}) \in [0, 1]$（终端大于均值展示为 `前 X%`、小于均值展示为 `后 X%`）；
+  - `p90_prob` / `p90_z`：P90 / 目标分可达概率与标准化差距（审计保留，绝对目标分模式仍据此判定）；
+  - `quit_threshold`：本回合生效的早退红线（相对模式为排位红线 `0.0..=0.5`，绝对模式为达标率红线；保护期 / 关闭 / 相对中途介入为 `null`）；
   - `quit_status`：三态字符串（`"ok"` / `"warn"` / `"quit"`）。
-- **`game{id}_ai-decision.json`（`schema: 3`）**（`crates/matsuri-cli/src/ai_trace.rs`）：`luck[]` 每项记录 `turn`、`total` / `delta`（与旧 schema 2 兼容）及 `pure_luck_total`、`pure_luck_delta`、`skill_gain_total`、`regret_total`（回落旧路径时为 `null`）、`p90_prob`；`review report`（`crates/matsuri-tools/src/review/report.rs`）向下兼容读取 schema 2 与 schema 3。
+- **`game{id}_ai-decision.json`（`schema: 3`）**（`crates/matsuri-cli/src/ai_trace.rs`）：`luck[]` 每项记录 `turn`、`total` / `delta`（与旧 schema 2 兼容）及 `pure_luck_total`、`pure_luck_delta`、`skill_gain_total`、`regret_total`（回落旧路径时为 `null`）、`p90_prob`、`luck_rank_pct`；`review report`（`crates/matsuri-tools/src/review/report.rs`）向下兼容读取 schema 2 与 schema 3。

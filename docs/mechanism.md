@@ -225,7 +225,7 @@
 - **零漂移 TD 残差运气与 P90 早期重开**（`crates/matsuri-core/src/luck.rs`，配置段 `data/matsuri_config.toml` `[p90]`）：
   - 以手写基线官方口径期望分 $V_{\text{hand}}(s_t)$ 与独立无偏重估（`unbiased_eval_n = 256`，消除 Winner's Curse）构造正交 TD 残差：$\Delta L_t = V_{\text{hand}}(s_t) - Q_{\text{actual}}^{\text{unbiased}}(s_{t-1}, a_{t-1})$，$\Delta G_t = Q_{\text{actual}}^{\text{unbiased}}(s_t, a_t) - V_{\text{hand}}(s_t)$；对所有卡组天然满足 $\mathbb{E}[\Delta L_t] = 0$，彻底取代旧的 `[decks.*.luck].segments` 分段拟合。
   - 在线通过 `matsuri-ai::actual_action`（严格遵守 G13，仅用 `MatsuriGame` 账本/教诲槽差分，绝不读 `baseGame.training`）回推玩家实际动作。
-  - 相对 P90 可达性采用 MMSE 条件正态投影：$\sigma_{\text{final}} = \gamma_0 \sigma_0$，$\Delta = Z_{90}\sigma_{\text{final}} - (\gamma_0^2 L_{\text{pure}} - R_{\text{regret}})$，$\sigma_{\text{eff}} = \sqrt{(\gamma_t \sigma_t)^2 + (1-\gamma_0^2)\sigma_{\text{final}}^2 \cdot t/77}$，确保 $t=0$ 时 $p_{90}(0)=10.0\%$ 精确成立，且在终局阶段防止因 MCTS 技术补救（$L_{\text{pure}}$ 与 $G_{\text{skill}}$ 负相关）导致的高分局误退；结合保护期 `guard_turn`、连续确认 `confirm_turns` 与硬重开（自由赛失败 / 错失大成功检查点）输出 `Ok / Warn / Quit` 三态。
+  - 相对早退判定采用**含遗憾净局势排位百分位** $P_{\text{rank}} = \Phi\!\bigl((L_{\text{pure}} - R_{\text{regret}}) / \sqrt{V_{\text{elapsed}}}\bigr)$，三档动态红线均从保护期结束（`guard_turn = 12`）线性衰减至 `T78`：`conservative`（稳健，默认）`25%→0%`、`balanced`（均衡）`50%→25%`、`aggressive`（激进）`50%→50%`；同时保留 MMSE 条件正态投影的 `p90_prob` / `p90_z` 供 JSON 对局回顾审计，绝对目标分模式（`target_score > 0`）仍按达标概率熔断（`5% / 2% / 1%`）。终端按小白直觉展示 `前 X% / 后 X% / 均值`（预警附当前红线），并结合保护期 `guard_turn`、连续确认 `confirm_turns` 与硬重开（自由赛失败 / 错失大成功检查点）输出 `Ok / Warn / Quit` 三态。
 - **属性显示压缩**：`matsuri-cli` 呈现层对五维值与上限在 `>1200` 部分减半向下取整；所有计分与结算一律使用原始值。
 
 ### 6.4 幸运体质（生病盾）

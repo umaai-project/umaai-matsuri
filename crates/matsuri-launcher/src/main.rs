@@ -7,8 +7,60 @@ use std::process::ExitCode;
 
 use umaai_launcher::{
     AppConfig, BrandConfig, ChannelDest, ChannelGuard, ChannelSpec, ChecksConfig, FramesConfig,
-    LauncherConfig, LayoutConfig, ProgramConfig, SourceConfig,
+    LauncherConfig, LayoutConfig, OnlineChoiceSpec, OnlineOptionSpec, ProgramConfig, SourceConfig,
 };
+
+/// 决策模式可选档位（终端统一展示「凸分模式 / 常规模式」）
+const OBJECTIVE_CHOICES: [OnlineChoiceSpec; 2] = [
+    OnlineChoiceSpec {
+        label: "凸分模式（默认，追上限）",
+        short_label: "凸分模式",
+        args: &["--objective", "apex"],
+    },
+    OnlineChoiceSpec {
+        label: "常规模式（偏稳健）",
+        short_label: "常规模式",
+        args: &["--objective", "darc"],
+    },
+];
+
+/// 早退档位可选档位（默认稳健 25%→0%）
+const QUIT_MODE_CHOICES: [OnlineChoiceSpec; 4] = [
+    OnlineChoiceSpec {
+        label: "稳健（25%→0%，默认）",
+        short_label: "早退 稳健",
+        args: &["--p90-mode", "conservative"],
+    },
+    OnlineChoiceSpec {
+        label: "均衡（50%→25%）",
+        short_label: "早退 均衡",
+        args: &["--p90-mode", "balanced"],
+    },
+    OnlineChoiceSpec {
+        label: "激进（全程 50%）",
+        short_label: "早退 激进",
+        args: &["--p90-mode", "aggressive"],
+    },
+    OnlineChoiceSpec {
+        label: "关闭（不触发排位早退）",
+        short_label: "早退 关闭",
+        args: &["--p90-mode", "off"],
+    },
+];
+
+/// 在线模式可切换运行选项表
+const ONLINE_OPTIONS: [OnlineOptionSpec; 2] = [
+    OnlineOptionSpec {
+        label: "决策模式",
+        choices: &OBJECTIVE_CHOICES,
+        default: 0,
+    },
+    OnlineOptionSpec {
+        label: "早退档位",
+        choices: &QUIT_MODE_CHOICES,
+        default: 0,
+    },
+];
 
 /// 数据侧频道表（顺序即菜单与自检顺序）
 const CHANNELS: [ChannelSpec; 3] = [
@@ -107,6 +159,7 @@ const CONFIG: LauncherConfig = LauncherConfig {
         work_root: ".umaai-update",
         temp_dir: "program",
     },
+    online_options: &ONLINE_OPTIONS,
 };
 
 fn main() -> ExitCode {
