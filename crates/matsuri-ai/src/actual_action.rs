@@ -127,6 +127,7 @@ struct SimGainPreview {
     vital_delta: i32,
     motivation_delta: i32,
     gauge_delta: [i32; ACT_COUNT],
+    failure_rate: f32,
 }
 
 impl SimGainPreview {
@@ -139,6 +140,7 @@ impl SimGainPreview {
                     pre,
                     &preview.value,
                     res.gauge_delta,
+                    preview.failure_rate,
                 ))
             }
             Action::ActTrain(idx) => {
@@ -147,6 +149,7 @@ impl SimGainPreview {
                     pre,
                     &preview.value,
                     res.gauge_delta,
+                    preview.failure_rate,
                 ))
             }
             Action::Rest => {
@@ -157,6 +160,7 @@ impl SimGainPreview {
                     vital_delta,
                     motivation_delta: 0,
                     gauge_delta: res.gauge_delta,
+                    failure_rate: 0.0,
                 })
             }
             Action::NormalOuting => {
@@ -168,6 +172,7 @@ impl SimGainPreview {
                     vital_delta,
                     motivation_delta,
                     gauge_delta: res.gauge_delta,
+                    failure_rate: 0.0,
                 })
             }
             Action::Clinic => {
@@ -178,6 +183,7 @@ impl SimGainPreview {
                     vital_delta,
                     motivation_delta: 0,
                     gauge_delta: res.gauge_delta,
+                    failure_rate: 0.0,
                 })
             }
             Action::Race
@@ -191,6 +197,7 @@ impl SimGainPreview {
         pre: &FrameLedgerSnapshot,
         value: &umaai_core::gamedata::ActionValue,
         gauge_delta: [i32; ACT_COUNT],
+        failure_rate: f32,
     ) -> Self {
         let mut five_delta = [0; 5];
         for (i, slot) in five_delta.iter_mut().enumerate() {
@@ -205,6 +212,7 @@ impl SimGainPreview {
             vital_delta,
             motivation_delta,
             gauge_delta,
+            failure_rate,
         }
     }
 }
@@ -574,15 +582,73 @@ impl PendingDecision {
         let polluted_boundary = next_frame.source() == "special"
             || next_frame.status.turn > self.turn + 1
             || matches!(next_frame.status.turn, 2 | 11 | 23 | 35 | 47 | 59);
-        if !polluted_boundary && let Some(index) = self.infer_by_preview(&next, rest_or_outing_only)
-        {
-            return ActionMatch {
-                index,
-                kind: ActionMatchKind::InferredPreview,
-            };
+        if !polluted_boundary {
+            if let Some(index) = self.infer_by_preview(&next, rest_or_outing_only) {
+                return ActionMatch {
+                    index,
+                    kind: ActionMatchKind::InferredPreview,
+                };
+            }
+            if !rest_or_outing_only && let Some(index) = self.infer_failed_non_wit_train(&next) {
+                return ActionMatch {
+                    index,
+                    kind: ActionMatchKind::InferredPreview,
+                };
+            }
         }
 
         self.fallback()
+    }
+
+    /// 无 `lastAction` 时的非智力训练失败护栏：观测到明确负面信号（掉五维 / 掉干劲 / 新增生病）
+    /// 时，若场上仅有唯一高风险非智力训练（或唯一负轴恰命中某一高风险训练位），直接匹配该动作，
+    /// 避免回落到 `failure_rate == 0` 的安全动作而漏扣事前偏离分。
+    fn infer_failed_non_wit_train(&self, next: &FrameLedgerSnapshot) -> Option<usize> {
+        let mut neg_axes = Vec::new();
+        for i in 0..5 {
+            if next.five_status[i] < self.pre.five_status[i] {
+                neg_axes.push(i);
+            }
+        }
+        let has_failure_signal = !neg_axes.is_empty()
+            || next.motivation < self.pre.motivation
+            || (!self.pre.is_ill && next.is_ill);
+        if !has_failure_signal {
+            return None;
+        }
+        let risky_non_wit: Vec<(usize, usize)> = self
+            .actions
+            .iter()
+            .zip(self.previews.iter())
+            .enumerate()
+            .filter_map(|(idx, (action, preview))| {
+                let slot = match *action {
+                    Action::Train(s) | Action::ActTrain(s) => usize::from(s),
+                    _ => return None,
+                };
+                if slot >= 4 {
+                    return None;
+                }
+                preview
+                    .as_ref()
+                    .filter(|p| p.failure_rate > 0.0)
+                    .map(|_| (idx, slot))
+            })
+            .collect();
+        if risky_non_wit.len() == 1 {
+            return Some(risky_non_wit[0].0);
+        }
+        if neg_axes.len() == 1 {
+            let axis = neg_axes[0];
+            let axis_hits: Vec<usize> = risky_non_wit
+                .iter()
+                .filter_map(|&(idx, slot)| (slot == axis).then_some(idx))
+                .collect();
+            if axis_hits.len() == 1 {
+                return Some(axis_hits[0]);
+            }
+        }
+        None
     }
 
     fn infer_by_preview(

@@ -510,12 +510,12 @@ fn scenario_events_asset() -> Result<()> {
         lower.extra_status,
         Some(umaai_core::gamedata::ExtraStatus::LastTrain { value: 5 })
     ));
-    // 事件额外效果：上档最低演目 gauge+1 + 解一个 debuff
+    // 事件额外效果：上档最低演目 gauge+1 + 概率解一个 debuff
     assert_eq!(data.event_extras.len(), 1);
     let extra = &data.event_extras[0];
     assert_eq!((extra.event_id, extra.choice), (400015106, 0));
     assert_eq!(extra.act_gauge_lowest, 1);
-    assert!(extra.clear_debuff);
+    assert!((extra.clear_debuff_prob - 0.3).abs() < 1e-9);
     Ok(())
 }
 

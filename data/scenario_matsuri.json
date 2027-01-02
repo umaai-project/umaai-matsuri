@@ -1030,7 +1030,7 @@
       "event_id": 400015106,
       "choice": 0,
       "act_gauge_lowest": 1,
-      "clear_debuff": true
+      "clear_debuff_prob": 0.3
     }
   ],
   "camp": {

@@ -305,8 +305,8 @@ impl Game for MatsuriGame {
                 choice + 1
             );
         }
-        // ⑥ 事件额外效果（演目 gauge / 解 debuff）
-        self.apply_event_extra(event.id, choice);
+        // ⑥ 事件额外效果（演目 gauge / 概率解 debuff）
+        self.apply_event_extra(event.id, choice, rng);
         diag!(
             "【事件结算】T{} #{} {} 选项{}｜变化 {}",
             self.turn(),
