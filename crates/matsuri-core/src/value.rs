@@ -64,6 +64,10 @@ const FRIEND_OUTING_CHECKPOINT_HORIZON: i32 = 6;
 const ACT_LEVEL_CAP: i32 = 10;
 /// 第三年合宿结束后的稽古兑现窗口末回合（本番后空窗期结束、URA 前）
 const ENDGAME_LAST_TURN: i32 = 71;
+/// 全程参考纯技能点（用于事件获得/失去切者时按剩余回合投影终局技能池收益）
+const QIE_PROJ_FULL_GAME_PT: f64 = 9_500.0;
+/// 全程参考累计灵感等级（与 `QIE_PROJ_FULL_GAME_PT` 配对投影终局折扣水位）
+const QIE_PROJ_FULL_GAME_HINTS: f64 = 360.0;
 
 /// 五维评分公式查表上限（覆盖全部常规属性 0..=4095；超出回退原公式）
 const STATUS_LUT_LEN: usize = 4096;
