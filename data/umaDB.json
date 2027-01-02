@@ -9792,7 +9792,7 @@
       }
     ],
     "gameId": 109002,
-    "name": "[青藍なるアネモネ]极峰",
+    "name": "[青蓝银莲花]极峰",
     "preferRaces": [],
     "preferReds": [],
     "properGround": [
@@ -11909,7 +11909,7 @@
       }
     ],
     "gameId": 111702,
-    "name": "[レゾルート・スワン]凯旋芭蕾",
+    "name": "[Resolute Swan]凯旋芭蕾",
     "preferRaces": [],
     "preferReds": [],
     "properGround": [
@@ -13112,6 +13112,60 @@
       56,
       63,
       68
+    ],
+    "star": 5
+  },
+  "115201": {
+    "bonusData": [],
+    "fiveStatusBonus": [
+      0,
+      0,
+      10,
+      0,
+      20
+    ],
+    "fiveStatusInitial": [
+      113,
+      95,
+      111,
+      117,
+      114
+    ],
+    "freeRaces": [
+      {
+        "startTurn": 25,
+        "endTurn": 33,
+        "count": 1,
+        "grade": 3
+      },
+      {
+        "startTurn": 34,
+        "endTurn": 49,
+        "count": 1,
+        "grade": 3
+      }
+    ],
+    "gameId": 115201,
+    "name": "[Radiant Hero]满乐时",
+    "preferRaces": [],
+    "preferReds": [],
+    "properGround": [
+      7,
+      1
+    ],
+    "properDistance": [
+      4,
+      7,
+      7,
+      2
+    ],
+    "races": [
+      11,
+      24,
+      54,
+      58,
+      67,
+      69
     ],
     "star": 5
   }

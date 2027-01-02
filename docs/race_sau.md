@@ -96,7 +96,7 @@ U_τ(R_T) = ε · (R_T − R0) + g(x) · [ B + h(x) + c_q · h(x)² ]
 
 `SauConfig` 用 `#[serde(default, deny_unknown_fields)]`，并加入 `MatsuriConfig::validate`：`enabled` 时检查 `target_score > 0`、`pass_bonus >= 0`、`upside_c >= 0`、`eps >= 0`、`smooth_temperature > 0`、`scheme == Race`、`darc.enabled == false`、`pt_favor_rate` 未超过 1。默认层 `data/matsuri_config.toml` 增加 `[search.sau]` 且 `enabled = false`；D-ARC 默认仍开启。`[p90]` 默认层同步切到 `mode = "conservative"`（`enabled = true`、`target_score = 0.0` 不变）；该项与 SAU 开关独立，不随 `sau.enabled` 联动。
 
-覆盖层按既有整段替换语义生效：[search] 段一旦在覆盖层出现，未写字段回到 `SearchScopeConfig::default()`，所以 SAU 的覆盖层需要写完整 `[search]` 相关配置或在默认层预置好全部字段，避免切档时把 `advice_full_race`、`search_n` 等重置成非预期值。
+覆盖层按字段级合并语义生效（2027-01-02 起，不再整段替换）：`[search]` 只写要改的键，未写字段（`advice_full_race`、`search_n` 等）继承默认层；SAU 覆盖层写 `[search.sau]` 的 `enabled = true`、`target_score` 等需要改的字段即可。
 
 ### 5.2 效用函数
 

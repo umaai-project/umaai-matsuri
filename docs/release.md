@@ -4,11 +4,12 @@
 
 ## 1. 发布包布局与定位
 
-便携分发，全量置于安装根目录（仅 Windows，无 GUI，不写配置文件与 `launcher.log`）：
+便携分发，全量置于安装根目录（仅 Windows，无 GUI，不写 `launcher.log`；运行设置写安装根 `matsuri_config.toml` 覆盖层，见 §2）：
 
 ```text
 matsuri-ai/
   matsuri-ai.exe          # 启动器入口（crates/matsuri-launcher）
+  matsuri_config.toml     # 运行设置覆盖层（启动器按需写入；不在程序更新清单内）
   LICENSE                 # CC BY-NC-SA 4.0
   data/                   # 静态资产、manifest.json 与默认配置
   bin/
@@ -21,8 +22,9 @@ matsuri-ai/
 
 ## 2. 菜单与非 TTY 接口
 
-- **菜单定义**：见 [`crates/matsuri-launcher/src/main.rs`](../crates/matsuri-launcher/src/main.rs)（`ITEMS` / `UPDATE_ITEMS`）。
-  - 主菜单编号：`1` 在线模式（默认，空行回车）/ `2` 启动小黑板 / `3` 检查小黑板连接（只读检测白名单帧 mtime，120 s 四档）/ `4` 更新与插件 / `0` 退出。
+- **菜单定义**：见 [`crates/matsuri-launcher/src/main.rs`](../crates/matsuri-launcher/src/main.rs)（`ONLINE_OPTIONS` 运行设置表）与引擎 `umaai-launcher` 的 `app.rs`。
+  - 主菜单编号：`1` 在线模式（默认，空行回车）/ `2` 运行设置 / `3` 启动小黑板 / `4` 检查小黑板连接（只读检测白名单帧 mtime，120 s 四档）/ `5` 更新与插件 / `0` 退出。
+  - 运行设置子菜单（仅 `online_options` 与 `settings_file` 非空时出现）：`1` 搜索策略（APEX 凸分 / D-ARC 常规）/ `2` 重开预警档位（均衡（默认）/ 稳健 / 激进 / 关闭，选项里列出每档红线与含义）/ `3` 搜索预算 / `4` 线程数（`0` = 自动）/ `0` 返回主菜单。设置直接写入安装根覆盖层 `matsuri_config.toml`（默认层 `data/matsuri_config.toml` 只读；覆盖层按字段级合并、保留其他已有键、不保留注释），下次启动仍生效；菜单显示的是默认层 + 覆盖层合并后的当前值。`--objective` / `--p90-mode` 两个 CLI 参数保留给脚本，启动器不再透传。
   - 更新子菜单编号：`1` 检查更新 / `2` AI 数据 / `3` 小黑板数据 / `4` 小黑板插件 / `5` 程序本体 / `0` 返回主菜单。
 - **交互与退出**：`q` / EOF 返回或退出；功能分支结束及路径初始化失败后执行 `pause` 防闪退（主菜单直接退出不 `pause`）。
 - **跳过启动自检**：stdin 非 TTY 或设置 `MATSURI_NO_UPDATE_CHECK` 时，跳过进入菜单前的并发联网检查。

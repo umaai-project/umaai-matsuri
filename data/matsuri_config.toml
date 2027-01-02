@@ -108,12 +108,12 @@ coarse_n = 40
 keep_topk = 24
 ucb_z = 1.0
 
-# 零漂移运气追踪与排位早退策略（置于本文件以保留引擎 ai_config.toml 的严格未知键校验）
+# 零漂移运气追踪与重开预警档位（置于本文件以保留引擎 ai_config.toml 的严格未知键校验）
 # 相对模式（target_score = 0.0）按含遗憾净排位从 guard_turn 线性衰减至终局：
-#   conservative = 25%→0%（默认，保借卡）/ balanced = 50%→25% / aggressive = 50%→50%
+#   conservative = 25%→0%（稳健，最少劝退）/ balanced = 50%→25%（均衡，默认）/ aggressive = 50%→50%（激进，劝退最多）
 [p90]
 enabled = true
-mode = "conservative"
+mode = "balanced"
 target_score = 0.0
 guard_turn = 12
 confirm_turns = 2

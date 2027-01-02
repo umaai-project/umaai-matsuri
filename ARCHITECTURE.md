@@ -68,7 +68,7 @@ matsuri-tools ──▶ matsuri-sim ─┼─▶ matsuri-core ──▶ umaai_ne
 
 ### `crates/matsuri-launcher`（发布启动器，bin `matsuri-ai`）
 
-- `main.rs`：只声明剧本常量 `CONFIG`（品牌 / exe 名 / 目录 / 帧契约 / 自检参数 / 更新源 / 频道表 / 程序频道）并调用 `umaai_launcher::run`；菜单、自检、数据与程序更新、子进程拉起都在引擎 `umaai-launcher`，剧本不写启动器逻辑。
+- `main.rs`：只声明剧本常量 `CONFIG`（品牌 / exe 名 / 目录 / 帧契约 / 自检参数 / 更新源 / 频道表 / 程序频道 / 运行设置表与覆盖层文件名）并调用 `umaai_launcher::run`；菜单、自检、运行设置写覆盖层、数据与程序更新、子进程拉起都在引擎 `umaai-launcher`，剧本不写启动器逻辑。
 
 ## 4. 常见改动快速定位
 

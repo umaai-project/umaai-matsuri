@@ -7,58 +7,199 @@ use std::process::ExitCode;
 
 use umaai_launcher::{
     AppConfig, BrandConfig, ChannelDest, ChannelGuard, ChannelSpec, ChecksConfig, FramesConfig,
-    LauncherConfig, LayoutConfig, OnlineChoiceSpec, OnlineOptionSpec, ProgramConfig, SourceConfig,
+    LauncherConfig, LayoutConfig, OnlineChoiceSpec, OnlineOptionSpec, OnlineSettingKind,
+    ProgramConfig, SettingEntry, SettingValue, SourceConfig,
 };
 
-/// 决策模式可选档位（终端统一展示「凸分模式 / 常规模式」）
-const OBJECTIVE_CHOICES: [OnlineChoiceSpec; 2] = [
+/// 搜索策略可选档位（终端统一展示「凸分模式 / 常规模式」）
+const STRATEGY_CHOICES: [OnlineChoiceSpec; 2] = [
     OnlineChoiceSpec {
-        label: "凸分模式（默认，追上限）",
-        short_label: "凸分模式",
-        args: &["--objective", "apex"],
+        label: "APEX 凸分（默认，追上限）",
+        short_label: "APEX",
+        writes: &[
+            SettingEntry {
+                key: "search.scheme",
+                value: SettingValue::Str("race"),
+            },
+            SettingEntry {
+                key: "search.apex.enabled",
+                value: SettingValue::Bool(true),
+            },
+            SettingEntry {
+                key: "search.darc.enabled",
+                value: SettingValue::Bool(false),
+            },
+            SettingEntry {
+                key: "search.sau.enabled",
+                value: SettingValue::Bool(false),
+            },
+        ],
+        probe: &[
+            SettingEntry {
+                key: "search.apex.enabled",
+                value: SettingValue::Bool(true),
+            },
+            SettingEntry {
+                key: "search.darc.enabled",
+                value: SettingValue::Bool(false),
+            },
+        ],
     },
     OnlineChoiceSpec {
-        label: "常规模式（偏稳健）",
-        short_label: "常规模式",
-        args: &["--objective", "darc"],
+        label: "D-ARC 常规（求稳）",
+        short_label: "D-ARC",
+        writes: &[
+            SettingEntry {
+                key: "search.scheme",
+                value: SettingValue::Str("race"),
+            },
+            SettingEntry {
+                key: "search.apex.enabled",
+                value: SettingValue::Bool(false),
+            },
+            SettingEntry {
+                key: "search.darc.enabled",
+                value: SettingValue::Bool(true),
+            },
+            SettingEntry {
+                key: "search.sau.enabled",
+                value: SettingValue::Bool(false),
+            },
+        ],
+        probe: &[
+            SettingEntry {
+                key: "search.apex.enabled",
+                value: SettingValue::Bool(false),
+            },
+            SettingEntry {
+                key: "search.darc.enabled",
+                value: SettingValue::Bool(true),
+            },
+        ],
     },
 ];
 
-/// 早退档位可选档位（默认稳健 25%→0%）
+/// 重开预警档位候选（默认均衡 50%→25%）；label 里同时列出每档的含义
 const QUIT_MODE_CHOICES: [OnlineChoiceSpec; 4] = [
     OnlineChoiceSpec {
-        label: "稳健（25%→0%，默认）",
-        short_label: "早退 稳健",
-        args: &["--p90-mode", "conservative"],
+        label: "稳健：红线 25%→0%，前期落到后 25% 才预警，后期红线更低（几乎不劝退）",
+        short_label: "稳健",
+        writes: &[
+            SettingEntry {
+                key: "p90.enabled",
+                value: SettingValue::Bool(true),
+            },
+            SettingEntry {
+                key: "p90.mode",
+                value: SettingValue::Str("conservative"),
+            },
+        ],
+        probe: &[
+            SettingEntry {
+                key: "p90.enabled",
+                value: SettingValue::Bool(true),
+            },
+            SettingEntry {
+                key: "p90.mode",
+                value: SettingValue::Str("conservative"),
+            },
+        ],
     },
     OnlineChoiceSpec {
-        label: "均衡（50%→25%）",
-        short_label: "早退 均衡",
-        args: &["--p90-mode", "balanced"],
+        label: "均衡（默认）：红线 50%→25%，前期低于均值就预警，后期落到后 25% 才预警",
+        short_label: "均衡",
+        writes: &[
+            SettingEntry {
+                key: "p90.enabled",
+                value: SettingValue::Bool(true),
+            },
+            SettingEntry {
+                key: "p90.mode",
+                value: SettingValue::Str("balanced"),
+            },
+        ],
+        probe: &[
+            SettingEntry {
+                key: "p90.enabled",
+                value: SettingValue::Bool(true),
+            },
+            SettingEntry {
+                key: "p90.mode",
+                value: SettingValue::Str("balanced"),
+            },
+        ],
     },
     OnlineChoiceSpec {
-        label: "激进（全程 50%）",
-        short_label: "早退 激进",
-        args: &["--p90-mode", "aggressive"],
+        label: "激进：红线全程 50%，任何时候低于均值就预警，劝退最多",
+        short_label: "激进",
+        writes: &[
+            SettingEntry {
+                key: "p90.enabled",
+                value: SettingValue::Bool(true),
+            },
+            SettingEntry {
+                key: "p90.mode",
+                value: SettingValue::Str("aggressive"),
+            },
+        ],
+        probe: &[
+            SettingEntry {
+                key: "p90.enabled",
+                value: SettingValue::Bool(true),
+            },
+            SettingEntry {
+                key: "p90.mode",
+                value: SettingValue::Str("aggressive"),
+            },
+        ],
     },
     OnlineChoiceSpec {
-        label: "关闭（不触发排位早退）",
-        short_label: "早退 关闭",
-        args: &["--p90-mode", "off"],
+        label: "关闭：不做排位重开预警，仍保留硬重开（自选赛必败、错失关键大成功等）",
+        short_label: "关闭",
+        writes: &[SettingEntry {
+            key: "p90.enabled",
+            value: SettingValue::Bool(false),
+        }],
+        probe: &[SettingEntry {
+            key: "p90.enabled",
+            value: SettingValue::Bool(false),
+        }],
     },
 ];
 
-/// 在线模式可切换运行选项表
-const ONLINE_OPTIONS: [OnlineOptionSpec; 2] = [
+/// 运行设置表（写入安装根 matsuri_config.toml 覆盖层；顺序即子菜单顺序）
+const ONLINE_OPTIONS: [OnlineOptionSpec; 4] = [
     OnlineOptionSpec {
-        label: "决策模式",
-        choices: &OBJECTIVE_CHOICES,
-        default: 0,
+        label: "搜索策略",
+        short: "策略",
+        kind: OnlineSettingKind::Choice(&STRATEGY_CHOICES),
     },
     OnlineOptionSpec {
-        label: "早退档位",
-        choices: &QUIT_MODE_CHOICES,
-        default: 0,
+        label: "重开预警档位",
+        short: "预警",
+        kind: OnlineSettingKind::Choice(&QUIT_MODE_CHOICES),
+    },
+    OnlineOptionSpec {
+        label: "搜索预算",
+        short: "预算",
+        kind: OnlineSettingKind::Integer {
+            key: "search.search_n",
+            min: 1,
+            max: 10_000_000,
+            default: 8192,
+            zero_label: "",
+        },
+    },
+    OnlineOptionSpec {
+        label: "线程数",
+        short: "线程",
+        kind: OnlineSettingKind::Integer {
+            key: "search.threads",
+            min: 0,
+            max: 256,
+            default: 0,
+            zero_label: "自动",
+        },
     },
 ];
 
@@ -160,6 +301,7 @@ const CONFIG: LauncherConfig = LauncherConfig {
         temp_dir: "program",
     },
     online_options: &ONLINE_OPTIONS,
+    settings_file: "matsuri_config.toml",
 };
 
 fn main() -> ExitCode {

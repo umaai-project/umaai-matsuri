@@ -1,7 +1,7 @@
 //! 剧本全局配置段（`matsuri_config.toml`）：schema、载入与覆盖层合并
 //!
-//! 复用引擎「默认层 + 覆盖层」的泛型解析（`OverlayConfig` / `parse_with_overlay`）：
-//! 默认层字段齐全、未知键严格报错；覆盖层同构、字段全 `Option`，段缺失整段沿用。
+//! 「默认层 + 覆盖层」两层 TOML：默认层字段齐全、未知键严格报错；覆盖层按字段级深度合并
+//! （只覆盖写出的键，未写的键与嵌套子段沿用默认层），顶层只允许全局运行设置段。
 //! 根目录由宿主注入，本模块不写死路径。
 //!
 //! 文件只保留**全局运行设置**：`[pre]`（局外切 / 心情盾）与 `[search]`（搜索预算 / 作用面）。
@@ -11,9 +11,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use umaai::config::{OverlayConfig, parse_with_overlay};
 
 use crate::advice_head::{ADVICE_HEAD_APEX_FILE, ADVICE_HEAD_DARC_FILE, AdviceHead};
 use crate::deck_config::{DeckParams, DeckTable};
@@ -597,56 +596,47 @@ impl InheritEvalConfig {
     }
 }
 
-/// 覆盖层：与默认层同构、字段全 `Option`（`None` = 沿用默认层）
-///
-/// 卡组参数（`[decks.*]`）不提供玩家覆盖；覆盖层只调全局运行设置。
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MatsuriConfigOverlay {
-    /// 育成前状态：给了就**整段替换**
-    pre: Option<PreConfig>,
-    /// 搜索作用面：给了就**整段替换**
-    search: Option<SearchScopeConfig>,
-    /// P90 早期重开配置：给了就**整段替换**
-    p90: Option<P90Config>,
-    /// 终局评分配置：给了就**整段替换**
-    score: Option<ScoreConfig>,
-    /// 在线继承评估配置：给了就**整段替换**
-    inherit_eval: Option<InheritEvalConfig>,
-}
+/// 覆盖层允许出现的顶层段：只开放全局运行设置，卡组参数（`[decks.*]`）不提供玩家覆盖。
+const OVERLAY_SECTIONS: [&str; 5] = ["pre", "search", "p90", "score", "inherit_eval"];
 
-impl OverlayConfig for MatsuriConfig {
-    type Overlay = MatsuriConfigOverlay;
-
-    fn apply_overlay(&mut self, overlay: Self::Overlay) {
-        if let Some(pre) = overlay.pre {
-            self.pre = pre;
+/// 递归合并 TOML 表：覆盖层只覆盖写出的键，未写键（含嵌套子段里的键）沿用默认层。
+fn merge_toml_table(base: &mut toml::Table, overlay: toml::Table) {
+    for (key, value) in overlay {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base_child)), toml::Value::Table(overlay_child)) => {
+                merge_toml_table(base_child, overlay_child);
+            }
+            (_, value) => {
+                base.insert(key, value);
+            }
         }
-        if let Some(search) = overlay.search {
-            self.search = search;
-        }
-        if let Some(p90) = overlay.p90 {
-            self.p90 = p90;
-        }
-        if let Some(score) = overlay.score {
-            self.score = score;
-        }
-        if let Some(inherit_eval) = overlay.inherit_eval {
-            self.inherit_eval = inherit_eval;
-        }
-    }
-
-    fn validate(&self) -> Result<()> {
-        MatsuriConfig::validate(self)
     }
 }
 
 impl MatsuriConfig {
     /// 解析 TOML 文本（默认层 + 可选覆盖层；测试 / 内嵌场景复用）
     ///
-    /// 解析后把 `deck` 预置为 `[decks.default]`；入口再按实际卡组 `for_deck` 覆盖。
+    /// 覆盖层按字段级深合并进默认层：未写的键继承默认层的值，不再整段替换 `[search]` / `[p90]`
+    /// 等段。顶层只允许 [`OVERLAY_SECTIONS`]，未知顶层段与任何未知识别键严格报错。
+    /// 解析并校验后把 `deck` 预置为 `[decks.default]`；入口再按实际卡组 `for_deck` 覆盖。
     pub fn parse(base_toml: &str, overlay_toml: Option<&str>) -> Result<Self> {
-        let mut config: Self = parse_with_overlay(base_toml, overlay_toml)?;
+        let mut base: toml::Table = toml::from_str(base_toml).context("解析默认配置失败")?;
+        if let Some(text) = overlay_toml {
+            let overlay: toml::Table = toml::from_str(text).context("解析覆盖配置失败")?;
+            for key in overlay.keys() {
+                if !OVERLAY_SECTIONS.contains(&key.as_str()) {
+                    bail!(
+                        "覆盖配置含不允许的段 `{key}`（只允许 {}）",
+                        OVERLAY_SECTIONS.join(" / ")
+                    );
+                }
+            }
+            merge_toml_table(&mut base, overlay);
+        }
+        let mut config: Self = toml::Value::Table(base)
+            .try_into()
+            .context("解析合并后的剧本配置失败")?;
+        config.validate()?;
         config.deck = Arc::new(config.decks.default_params().clone());
         Ok(config)
     }
@@ -920,11 +910,17 @@ impl MatsuriConfig {
 
 impl Default for MatsuriConfig {
     /// 与仓内默认层同值（未注入配置的宿主 / 测试兜底）；默认档 = 内置 `DeckParams`
+    ///
+    /// `[p90]` 默认档位取均衡（`Balanced`）：引擎 `P90Config::default()` 的 `Conservative` 只是
+    /// 引擎通用兜底，本剧本默认层与内置兜底都显式用均衡。
     fn default() -> Self {
         Self {
             pre: PreConfig::default(),
             search: SearchScopeConfig::default(),
-            p90: P90Config::default(),
+            p90: P90Config {
+                mode: crate::luck::P90Mode::Balanced,
+                ..P90Config::default()
+            },
             score: ScoreConfig::default(),
             inherit_eval: InheritEvalConfig::default(),
             distilled: None,
@@ -947,18 +943,69 @@ mod tests {
             .expect("仓内剧本配置默认层应存在")
     }
 
+    /// 测试临时根：放测试二进制旁边（target 内可写），沙箱下系统临时目录不可写
+    fn temp_base() -> std::path::PathBuf {
+        std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+            .map_or_else(std::env::temp_dir, |path| path.join("tmp-tests"))
+    }
+
+    /// 覆盖层按字段级合并：只写的键生效，未写字段与卡组档保持默认层
     #[test]
-    fn overlay_replaces_pre_and_search() {
+    fn overlay_merges_pre_and_search_fields() {
         let overlay = "[pre]\nqie = \"xiaoqie\"\npositive_thinking = 2\n\
                        [search]\nsearch_n = 1024\nthreads = 8\n\
                        train = false\nadvice = false\nevent = false\n";
         let cfg = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("覆盖层应可合并");
         assert_eq!(cfg.pre.qie, Qie::Xiaoqie);
         assert_eq!(cfg.pre.positive_thinking, 2);
+        assert!(cfg.pre.hint_efficiency > 0.0, "未写的 pre 字段应继承默认层");
+        assert_eq!(cfg.pre.inherit.extra_count, [0, 0, 90, 90, 0, 10, 70]);
         assert_eq!(cfg.search.search_n, 1024);
         assert_eq!(cfg.search.threads, 8, "覆盖层可指定搜索线程数");
         assert!(!cfg.search.train);
+        assert!(
+            cfg.search.advice_full_race,
+            "未写的 [search] 字段应继承默认层"
+        );
+        assert_eq!(cfg.search.pt_favor_rate, None);
         assert_eq!(*cfg.deck, DeckParams::default(), "卡组档不受覆盖层影响");
+    }
+
+    /// 覆盖层只写部分嵌套字段时继承默认层的其余字段（包括 `[search.apex]` / `[p90]`）
+    #[test]
+    fn overlay_deep_merges_nested_tables() {
+        let base = repo_text()
+            .replace("threads = 0", "threads = 7")
+            .replace("temperature = 2500.0", "temperature = 1234.0")
+            .replace("search_n = 8192", "search_n = 8192\npt_favor_rate = 3.0");
+        let overlay = "[search]\nsearch_n = 256\nthreads = 8\n[p90]\nmode = \"aggressive\"\n";
+        let cfg = MatsuriConfig::parse(&base, Some(overlay)).expect("覆盖层应可合并");
+        assert_eq!(cfg.search.search_n, 256);
+        assert_eq!(cfg.search.threads, 8);
+        assert_eq!(
+            cfg.search.pt_favor_rate,
+            Some(3.0),
+            "未写的键继承默认层而非回落内置默认"
+        );
+        assert_eq!(
+            cfg.search.apex.temperature, 1234.0,
+            "未写的嵌套字段继承默认层"
+        );
+        assert!(cfg.search.apex.is_enabled());
+        assert_eq!(cfg.p90.mode, crate::luck::P90Mode::Aggressive);
+        assert!(cfg.p90.enabled, "只写 mode 时 enabled 应继承默认层");
+        assert_eq!(cfg.p90.guard_turn, 12);
+        assert_eq!(cfg.p90.confirm_turns, 2);
+
+        let default_cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
+        assert_eq!(
+            default_cfg.p90.mode,
+            crate::luck::P90Mode::Balanced,
+            "仓内默认层与内置兜底都应为均衡档"
+        );
+        assert_eq!(default_cfg.p90, MatsuriConfig::default().p90);
     }
 
     #[test]
@@ -968,19 +1015,31 @@ mod tests {
                        train = false\n\
                        advice = false\n\
                        event = false\n";
-        let cfg = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("整段覆盖应可合并");
+        let cfg = MatsuriConfig::parse(&repo_text(), Some(overlay)).expect("覆盖层应可合并");
         assert_eq!(cfg.search.search_n, 1024);
         assert_eq!(
             cfg.search.threads, 0,
-            "[search] 整段覆盖时未写 threads 回落为自动"
+            "未写 threads 时继承默认层的 0（自动）"
         );
         assert!(!cfg.search.train);
 
         let bad_key = repo_text().replace("[search]", "[search]\nunknown = 1");
         assert!(MatsuriConfig::parse(&bad_key, None).is_err());
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some("[search]\nunknown = 1\n")).is_err(),
+            "覆盖层未知键必须报错"
+        );
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some("[decks.default]\nnote = \"x\"\n")).is_err(),
+            "覆盖层不得覆盖卡组档"
+        );
+        assert!(
+            MatsuriConfig::parse(&repo_text(), Some("[unknown]\nx = 1\n")).is_err(),
+            "覆盖层未知顶层段必须报错"
+        );
     }
 
-    /// 搜索内核 PT 偏好：缺省 None（= 手写档同口径）、覆盖层可单点设置、非正数拒绝
+    /// 搜索内核 PT 偏好：缺省 None（= 1.0 官方评分口径）、覆盖层可单点设置、非正数拒绝
     #[test]
     fn search_pt_favor_rate_override() {
         let cfg = MatsuriConfig::parse(&repo_text(), None).expect("默认层应可解析");
@@ -1004,7 +1063,7 @@ mod tests {
     #[test]
     fn darc_overlay_loads_darc_weights() {
         let data_dir = crate::testing::data_dir();
-        let tmp = std::env::temp_dir().join(format!("matsuri_darc_weights_{}", std::process::id()));
+        let tmp = temp_base().join(format!("matsuri_darc_weights_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).expect("建临时覆盖目录");
         std::fs::write(
             tmp.join(MATSURI_CONFIG_FILE),

@@ -46,7 +46,7 @@ pub enum CliObjective {
     Darc,
 }
 
-/// CLI 早退档位（相对模式按含遗憾净排位从保护回合线性衰减至终局）
+/// CLI 重开预警档位（相对模式按含遗憾净排位从保护回合线性衰减至终局）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum CliP90Mode {
     /// 稳健（25%→0%，默认）
@@ -74,7 +74,7 @@ pub struct Args {
     /// 决策模式：`apex`（凸分模式） / `darc`（常规模式）
     #[arg(long, value_enum)]
     pub objective: Option<CliObjective>,
-    /// 早退档位：`conservative`（稳健 25%→0%）/ `balanced`（均衡 50%→25%）/ `aggressive`（激进 50%→50%）/ `off`（关闭）
+    /// 重开预警档位：`conservative`（稳健 25%→0%）/ `balanced`（均衡 50%→25%，默认）/ `aggressive`（激进 50%→50%）/ `off`（关闭）
     #[arg(long = "p90-mode", value_enum)]
     pub p90_mode: Option<CliP90Mode>,
     /// stdout 每行一条 JSON（日志与面板走 stderr）
@@ -124,7 +124,7 @@ fn resolve_online_config(
     Ok(matsuri_cfg)
 }
 
-/// 在线启动横幅（终端面向玩家统一展示「凸分模式 / 常规模式」与早退档位）
+/// 在线启动横幅（终端面向玩家统一展示「凸分模式 / 常规模式」与重开预警档位）
 fn startup_banner(trainer: TrainerKind, search_n: usize, cfg: &MatsuriConfig) -> String {
     if !trainer.is_search() {
         return format!("在线档：训练员 matsuri（[search].search_n = {search_n}；0 = 手写）");
@@ -146,7 +146,7 @@ fn startup_banner(trainer: TrainerKind, search_n: usize, cfg: &MatsuriConfig) ->
         }
     };
     format!(
-        "在线档：训练员 search（[search].search_n = {search_n} · {objective_label} · 早退 {quit_label}）"
+        "在线档：训练员 search（[search].search_n = {search_n} · {objective_label} · 重开预警 {quit_label}）"
     )
 }
 
@@ -696,7 +696,7 @@ fn rank_color(turn: i32, mid_entry: bool, rank_pct: f64) -> Option<&'static str>
     }
 }
 
-/// 相对模式排位早退红线文案（用于预警提示）
+/// 相对模式排位重开预警红线文案（用于预警提示）
 fn format_threshold_label(threshold: f64) -> String {
     let pct = (threshold * 100.0).clamp(0.0, 100.0);
     if pct >= 49.5 {
@@ -708,7 +708,7 @@ fn format_threshold_label(threshold: f64) -> String {
     }
 }
 
-/// 早退档位中文短名
+/// 重开预警档位中文短名
 fn p90_mode_cn(mode: P90Mode) -> &'static str {
     match mode {
         P90Mode::Conservative => "稳健",
@@ -717,7 +717,7 @@ fn p90_mode_cn(mode: P90Mode) -> &'static str {
     }
 }
 
-/// 零漂移运气 + 小白排位 + 早退三态提示行
+/// 零漂移运气 + 小白排位 + 重开预警三态提示行
 fn render_luck_p90(
     stdout: &mut impl Write,
     turn: i32,
