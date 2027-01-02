@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matsuri_core::game::advice::advice_display_name;
-use matsuri_core::game::restore::RestoreInput;
+use matsuri_core::game::restore::{RestoreInput, TrainLevelCarry};
 use matsuri_core::luck::{DecisionInput, DecisionSurface, LuckP90Snapshot, LuckTracker};
 use matsuri_core::{
     Action, DEFAULT_DECK, ExternalLuck, MatsuriConfig, MatsuriData, MatsuriGame,
@@ -34,7 +34,7 @@ use rand::SeedableRng;
 use rand::rngs::StdRng;
 use umaai::{BaseParams, FrameOutcome};
 use umaai_core::race_grades::{enabled_combinations, merge_by_aptitude};
-use umaai_core::{Array5, Array6, Data};
+use umaai_core::{Array6, Data};
 use umasim::game::{Game, SupportCard, Trainer};
 use umasim::search::SearchConfig;
 
@@ -199,8 +199,8 @@ pub struct OnlineSession {
     epoch: Option<u64>,
     /// 已处理帧摘要
     seen: HashSet<u64>,
-    /// 上一帧有效训练等级（`G12` 基准）
-    prev_levels: Option<Array5>,
+    /// 上一帧导出的训练等级加成基准（`G12`）
+    prev_levels: Option<TrainLevelCarry>,
     /// 是否输出训练验算表
     verify: bool,
     /// 显示分投影每回合加成（来自 `ai_config.toml` `[record].luck_turn_bonus`）
@@ -872,8 +872,8 @@ impl OnlineSession {
         )?;
         // 每帧重建局面 → 每帧都要重注入规则主种子（引擎 `Session::step_turn` 同口径）
         game.set_rule_master(self.master);
-        // `G12` 基准：记下**还原后**的有效等级（不是帧原值），保证跨帧链条自洽
-        self.prev_levels = Some(std::array::from_fn(|train| game.train_level(train) as i32));
+        // `G12` 基准：记下还原后的纯加成与発表会累计加成，保证跨帧链条自洽
+        self.prev_levels = Some(game.train_level_carry());
         // 引擎 `FrameOutcome.notes` 原样带给宿主（例如「事件数值不完整，该事件未入队」）
         let mut notes = notes
             .iter()

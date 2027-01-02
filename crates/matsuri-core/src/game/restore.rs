@@ -38,7 +38,7 @@ use super::festa::{ACT_COUNT, FestaAct, FestaCheckPoint, FestaPerson, FestaState
 use super::person::{MatsuriPerson, PersonOrigin};
 use super::{MatsuriGame, SCENARIO_START_TURN, Stage};
 use crate::MatsuriConfig;
-use crate::data::{CheckPointResult, MatsuriData};
+use crate::data::{CheckPointResult, MatsuriData, RewardResult};
 use crate::diag;
 
 /// 协议人头 id 里「NPC / 占位」段（`101–115`）：从不出现在分布，还原时丢弃
@@ -57,6 +57,18 @@ const PROTOCOL_GUEST_ID_MIN: i32 = 1000;
 /// 每个训练位最多站 5 人（协议定长）
 const MAX_PERSONS_PER_TRAIN: usize = 5;
 
+/// 跨帧传递的训练等级加成基准（`G12`）
+///
+/// 拆开保存「独立于点击次数的纯加成」与「已结算発表会累计训练等级加成」：
+/// 当后续帧 `trainLevelTotal == 0`（教诲 `special` / 合宿 / 事件帧）时，既不因点击次数
+/// 跨 4 档反手吃掉旧加成，又能按発表会增量补齐刚结算的大成功全训练 `Lv+1`，且在有效真值帧
+/// 之后不会篡改真机值。通过 [`MatsuriGame::train_level_carry`] 导出并原样透传给下一帧。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrainLevelCarry {
+    bonus: Array5,
+    checkpoint_bonus: i32,
+}
+
 /// 还原输入：帧已解析出的全部材料（局面底座 + 剧本段 + 入口阶段 + 跨帧基准）
 ///
 /// 用结构体而不是位置参数：还原需要的材料会随真机核对继续增加（例如人头羁绊），
@@ -73,8 +85,8 @@ pub struct RestoreInput<'a> {
     pub stage: Stage,
     /// 帧 `baseGame.persons`（含 `charaId` 与羁绊）：用于**卡位顺序自检**，见 [`MatsuriGame::check_roster`]
     pub frame_persons: &'a [BasePersonStatus],
-    /// 上一帧的有效训练等级（`G12` 基准；首帧为 `None`）
-    pub prev_train_levels: Option<Array5>,
+    /// 上一帧导出的训练等级加成基准（[`MatsuriGame::train_level_carry`]，`G12`；首帧为 `None`）
+    pub prev_train_levels: Option<TrainLevelCarry>,
     /// 非卡人头羁绊 `(理事长, 记者)`（帧 `friendship_noncard_*`；`None` = 帧未给，保持 0）
     pub noncard_friendship: Option<(i32, i32)>,
     /// 帧 `baseGame.charaEffects`：全量状态 ID（含非病状态，插件已去 0 / 去重 / 保序）
@@ -196,11 +208,14 @@ impl MatsuriGame {
         if let Some(hints) = skill_hints
             && !hints.is_empty()
         {
+            let card_ids: Vec<u32> = game.base.deck.iter().map(|card| card.card_id).collect();
             game.online_skill_snapshot = Some(game.data.online_skill_snapshot(
                 game.turn(),
+                game.base.uma.uma_id,
+                &card_ids,
                 hints,
                 game.uma().total_hints,
-                game.config.score.skill_eval.fallback_base_cost,
+                &game.config.score.skill_eval,
             ));
         }
         // 注释 1：这里的分配随后被整段覆盖；它只负责编成门禁与 `deck_warnings`。
@@ -702,23 +717,60 @@ impl MatsuriGame {
         self.finals_done = self.check_points[2] != CheckPointResult::NotReached;
     }
 
+    /// 已结算発表会累计对应的训练等级加成（查 `check_point_rewards`）
+    #[must_use]
+    pub(crate) fn checkpoint_train_level_bonus(&self) -> i32 {
+        let mut total = 0;
+        for (index, &result) in self.check_points.iter().enumerate() {
+            let reward_result = match result {
+                CheckPointResult::NotReached => continue,
+                CheckPointResult::Success => RewardResult::Success,
+                CheckPointResult::GreatSuccess => RewardResult::GreatSuccess,
+            };
+            let schedule = index as i32 + 1;
+            if let Some(reward) =
+                self.data.check_point_rewards.iter().find(|reward| {
+                    reward.schedule == Some(schedule) && reward.result == reward_result
+                })
+            {
+                total += reward.training_level_up.max(0);
+            }
+        }
+        total
+    }
+
+    /// 导出当前局面的跨帧训练等级加成基准，供下一帧 [`RestoreInput::prev_train_levels`] 传入
+    #[must_use]
+    pub fn train_level_carry(&self) -> TrainLevelCarry {
+        TrainLevelCarry {
+            bonus: self.train_level_bonus,
+            checkpoint_bonus: self.checkpoint_train_level_bonus(),
+        }
+    }
+
     /// 训练等级加成：以帧等级为**真值**反解 `train_level_bonus`
     ///
-    /// 不变式（M1 守门）：还原后 `train_level(i) == tlt[i]`（`tlt[i] > 0` 时）。
-    /// `tlt[i] == 0` 视为「本帧无有效等级」（合宿期 `command` 帧、`load/event/special` 帧整组为 0），
-    /// 逐位沿用上一帧等级；首帧没有基准时退回「设施计数/4 + 1」。
-    fn restore_train_levels(&mut self, festa: &FestaState, prev: Option<Array5>) {
+    /// - 帧带有效等级（`tlt[i] > 0`）：遵循 M1 守门，还原后 `train_level(i) == tlt[i]`；
+    /// - 帧无有效等级（`tlt[i] == 0`，如合宿 `command` / `load` / `event` / `special` 教诲帧）：
+    ///   - 有上帧 [`TrainLevelCarry`] 时直接沿用纯加成，并叠加本帧新结算発表会的 `training_level_up`
+    ///     增量（避免点击跨 4 档反手吃掉旧加成，也补齐 T23 / T47 大成功教诲帧刚到账的 `+1` 级）；
+    ///   - 首帧无基准时按当前已结算発表会累计加成兜底。
+    fn restore_train_levels(&mut self, festa: &FestaState, prev: Option<TrainLevelCarry>) {
         let up = self.data.rules.train_level_up_count.max(1);
         let cap = self.max_normal_train_level() as i32;
+        let cur_cp_bonus = self.checkpoint_train_level_bonus();
         for train in 0..ACT_COUNT {
             let from_clicks = self.base.train_level_count[train] / up + 1;
-            let level = match festa.train_level(train) {
-                Some(total) => total.clamp(1, cap),
-                None => prev
-                    .map_or(from_clicks, |levels| levels[train])
-                    .clamp(1, cap),
+            self.train_level_bonus[train] = match festa.train_level(train) {
+                Some(total) => (total.clamp(1, cap) - from_clicks).max(0),
+                None => match prev {
+                    Some(carry) => {
+                        let cp_delta = (cur_cp_bonus - carry.checkpoint_bonus).max(0);
+                        (carry.bonus[train] + cp_delta).max(0)
+                    }
+                    None => cur_cp_bonus.max(0),
+                },
             };
-            self.train_level_bonus[train] = (level - from_clicks).max(0);
         }
     }
 

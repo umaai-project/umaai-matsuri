@@ -387,13 +387,14 @@ fn restore_keeps_future_guests_absent_from_frame() -> Result<()> {
     Ok(())
 }
 
-/// 帧等级整组为 0（合宿期 `command` / `load` / `special` 帧）→ 沿用上一帧等级
+/// 帧等级整组为 0（合宿期 `command` / `load` / `special` 帧）→ 沿用上一帧加成基准
 #[test]
 fn restore_carries_level_baseline_when_frame_zero() -> Result<()> {
     let mut game = sample_game_with_uma(UMA_ID);
     drive_to_train(&mut game, TARGET_TURN)?;
     let data = Arc::clone(&game.data);
     let levels: [i32; 5] = std::array::from_fn(|train| game.train_level(train) as i32);
+    let carry = game.train_level_carry();
     let mut festa = game.export_festa();
     festa.train_level_total = Some([0; 5]);
 
@@ -405,7 +406,7 @@ fn restore_carries_level_baseline_when_frame_zero() -> Result<()> {
             festa: &festa,
             stage: Stage::Train,
             frame_persons: &frame_persons(&game),
-            prev_train_levels: Some(levels),
+            prev_train_levels: Some(carry),
             noncard_friendship: None,
             chara_effects: &[],
             story_id: None,

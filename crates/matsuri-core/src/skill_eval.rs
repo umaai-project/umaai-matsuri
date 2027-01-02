@@ -26,6 +26,9 @@ const MATSURI_SCENARIO_ID: u32 = 15;
 /// 支持的技能池资产 schema 版本
 const EXPECTED_SCHEMA_VERSION: u32 = 1;
 
+/// 在线未出卡组技能的泊松到达速率（剩余 `rem = MAX_TURN - turn` 回合的期望回收率 `1 - exp(-λ * rem)`）
+const DECK_SKILL_RECOVERY_LAMBDA: f64 = 0.045;
+
 /// 单个可购技能的基础属性（来自 `cardSkillPool.json`）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SkillEntry {
@@ -91,6 +94,17 @@ struct RawSupportCardSkillSet {
     event_skills: Vec<u32>,
 }
 
+/// 编成技能池查询上下文（马娘、支援卡与缺失卡回退技能数）
+#[derive(Debug, Clone, Copy)]
+pub struct DeckSkillSpec<'a> {
+    /// 育成马娘 ID
+    pub uma_id: u32,
+    /// 编成支援卡 ID 列表（支持 5 位或 6 位 `card_id * 10 + rank`）
+    pub card_ids: &'a [u32],
+    /// 资产缺失卡的技能数回退表（`card_id -> skillCount`）
+    pub fallback_card_skills: &'a BTreeMap<u32, i32>,
+}
+
 /// 离线卡组技能池先验（建局 / 换配置时算一次，rollout 零分配拷贝）
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeckPoolPrior {
@@ -113,6 +127,10 @@ pub struct OnlineSkillSnapshot {
     pub observed_hints: f64,
     /// 观测帧时刻 `uma.total_hints` 基线（后续 rollout 增量据此推算）
     pub baseline_total_hints: i32,
+    /// 编成 / 马娘 / 剧本先验技能池中当前尚未观测到的技能数估计（含缺失卡回退项）
+    pub missing_deck_n: f64,
+    /// 未观测先验技能的未打折基础消耗总和（PT）
+    pub missing_deck_base_cost_sum: f64,
 }
 
 /// 规范化支援卡 ID：6 位 `card_id * 10 + rank` 折回 5 位基础卡 ID
@@ -241,6 +259,34 @@ impl CardSkillPool {
             .map_or(fallback_base_cost, |entry| f64::from(entry.base_cost))
     }
 
+    /// 收集当前编成的已知去重技能集合与缺失卡回退技能数
+    fn collect_deck_skills(
+        &self,
+        deck: DeckSkillSpec<'_>,
+        params: &SkillEvalConfig,
+    ) -> (BTreeSet<u32>, f64) {
+        let mut known_skills = BTreeSet::new();
+        if let Some(uma_skills) = self.uma_fixed_skills.get(&deck.uma_id) {
+            known_skills.extend(uma_skills.iter().copied());
+        }
+        if let Some(scen_skills) = self.scenario_fixed_skills.get(&MATSURI_SCENARIO_ID) {
+            known_skills.extend(scen_skills.iter().copied());
+        }
+        let mut fallback_n = 0.0_f64;
+        for &raw_id in deck.card_ids {
+            let card_id = normalize_card_id(raw_id);
+            if let Some(card) = self.support_cards.get(&card_id) {
+                known_skills.extend(card.hint_skills.iter().copied());
+                known_skills.extend(card.event_skills.iter().copied());
+            } else if let Some(&count) = deck.fallback_card_skills.get(&card_id)
+                && count > 0
+            {
+                fallback_n += f64::from(count) * params.fallback_card_dedup_ratio;
+            }
+        }
+        (known_skills, fallback_n)
+    }
+
     /// 按育成马娘与编成支援卡构造离线技能池先验 [`DeckPoolPrior`]
     ///
     /// - 6 位支援卡 ID（`card_id * 10 + rank`）自动归一到 5 位 ID；
@@ -255,32 +301,15 @@ impl CardSkillPool {
         fallback_card_skills: &BTreeMap<u32, i32>,
         params: &SkillEvalConfig,
     ) -> DeckPoolPrior {
-        let mut known_skills = BTreeSet::new();
-        if let Some(uma_skills) = self.uma_fixed_skills.get(&uma_id) {
-            known_skills.extend(uma_skills.iter().copied());
-        }
-        if let Some(scen_skills) = self.scenario_fixed_skills.get(&MATSURI_SCENARIO_ID) {
-            known_skills.extend(scen_skills.iter().copied());
-        }
-        let mut fallback_n = 0.0_f64;
-        for &raw_id in card_ids {
-            let card_id = normalize_card_id(raw_id);
-            if let Some(card) = self.support_cards.get(&card_id) {
-                known_skills.extend(card.hint_skills.iter().copied());
-                known_skills.extend(card.event_skills.iter().copied());
-            } else if let Some(&count) = fallback_card_skills.get(&card_id)
-                && count > 0
-            {
-                fallback_n += f64::from(count) * params.fallback_card_dedup_ratio;
-            }
-        }
+        let deck = DeckSkillSpec {
+            uma_id,
+            card_ids,
+            fallback_card_skills,
+        };
+        let (known_skills, fallback_n) = self.collect_deck_skills(deck, params);
         let known_cost_sum: f64 = known_skills
             .iter()
-            .map(|sid| {
-                self.skills
-                    .get(sid)
-                    .map_or(params.fallback_base_cost, |s| f64::from(s.base_cost))
-            })
+            .map(|sid| self.base_cost_or(*sid, params.fallback_base_cost))
             .sum();
         let n_deck = known_skills.len() as f64 + fallback_n;
         let avg_base_cost = if n_deck > 0.0 {
@@ -294,31 +323,49 @@ impl CardSkillPool {
         }
     }
 
-    /// 由在线帧 `skillHints` 构造实测技能池快照 [`OnlineSkillSnapshot`]
+    /// 由在线帧 `skillHints` 与编成先验构造实测技能池快照 [`OnlineSkillSnapshot`]
+    ///
+    /// 显式拆出卡组 / 马娘 / 剧本先验中尚未观测到的技能集合与真实基础消耗和，
+    /// 避免终局估计在二次继承后（`T >= 54`）把未出卡组技能一次性归零。
     #[must_use]
     pub fn snapshot_from_hints(
         &self,
         turn: i32,
+        deck: DeckSkillSpec<'_>,
         skill_hints: &BTreeMap<u32, i32>,
         baseline_total_hints: i32,
-        fallback_base_cost: f64,
+        params: &SkillEvalConfig,
     ) -> OnlineSkillSnapshot {
         let observed_n = skill_hints.len() as f64;
         let mut observed_hints = 0.0_f64;
         let mut observed_base_cost_sum = 0.0_f64;
         for (&skill_id, &level) in skill_hints {
             observed_hints += f64::from(level.max(0));
-            observed_base_cost_sum += self
-                .skills
-                .get(&skill_id)
-                .map_or(fallback_base_cost, |s| f64::from(s.base_cost));
+            observed_base_cost_sum += self.base_cost_or(skill_id, params.fallback_base_cost);
         }
+        let (known_skills, fallback_n) = self.collect_deck_skills(deck, params);
+        let mut missing_known_n = 0.0_f64;
+        let mut missing_known_cost = 0.0_f64;
+        for sid in &known_skills {
+            if !skill_hints.contains_key(sid) {
+                missing_known_n += 1.0;
+                missing_known_cost += self.base_cost_or(*sid, params.fallback_base_cost);
+            }
+        }
+        let missing_fallback_n = if !known_skills.is_empty() {
+            fallback_n * (missing_known_n / (known_skills.len() as f64))
+        } else {
+            (fallback_n - observed_n).max(0.0)
+        };
         OnlineSkillSnapshot {
             observed_turn: turn,
             observed_n,
             observed_base_cost_sum,
             observed_hints,
             baseline_total_hints,
+            missing_deck_n: missing_known_n + missing_fallback_n,
+            missing_deck_base_cost_sum: missing_known_cost
+                + missing_fallback_n * params.fallback_base_cost,
         }
     }
 }
@@ -326,8 +373,10 @@ impl CardSkillPool {
 /// 推算终局技能池规模与总折扣等级：返回 `(n_end, total_base_cost, total_hints_est)`
 ///
 /// - 离线（`snapshot == None`）：`n_end = (prior.n_deck + inherit_skill_count).max(1.0)`；
-/// - 在线（`Some(snap)`）：`observed_turn >= 54`（第三年继承后）只补线性衰减的固定尾部；
-///   `observed_turn < 54` 按剩余继承比例与先验下界合并估计。
+/// - 在线（`Some(snap)`）：拆分「已观测技能 + 未出卡组技能 × 泊松平滑回收率 + 未发生继承技能」：
+///   - 未出卡组技能按 `1 - exp(-λ · (MAX_TURN - turn))` 平滑收敛至终局（`T77` 严格归 0），
+///     消除 `T54` 撤销 `prior_end` 下界导致的一次性负跳；
+///   - 未发生继承技能仍按离散节点（`turn < 30` 为 100%、`30 <= turn < 54` 为 40%、`turn >= 54` 归 0）。
 #[must_use]
 pub fn resolve_terminal_pool(
     prior: DeckPoolPrior,
@@ -343,21 +392,22 @@ pub fn resolve_terminal_pool(
     };
     let delta_h = f64::from((current_total_hints - snap.baseline_total_hints).max(0));
     let total_hints_est = snap.observed_hints + delta_h;
-    if snap.observed_turn >= 54 {
-        let rem_turns = f64::from((77 - snap.observed_turn).clamp(0, 23));
-        let tail = params.post_inherit_fixed_tail * rem_turns / 23.0;
-        let n_end = (snap.observed_n + tail).max(1.0);
-        let total_base_cost = snap.observed_base_cost_sum + tail * prior.avg_base_cost;
-        (n_end, total_base_cost, total_hints_est)
+    let rem_turns = f64::from((crate::MAX_TURN - snap.observed_turn).clamp(0, crate::MAX_TURN));
+    let deck_recovery = 1.0 - (-DECK_SKILL_RECOVERY_LAMBDA * rem_turns).exp();
+    let rem_deck_n = snap.missing_deck_n.max(0.0) * deck_recovery;
+    let rem_deck_cost = snap.missing_deck_base_cost_sum.max(0.0) * deck_recovery;
+    let inherit_rem_ratio = if snap.observed_turn < 30 {
+        1.0
+    } else if snap.observed_turn < 54 {
+        0.4
     } else {
-        let prior_end = prior.n_deck + params.inherit_skill_count;
-        let inherit_rem = if snap.observed_turn < 30 { 1.0 } else { 0.4 };
-        let rem_est = params.post_inherit_fixed_tail + params.inherit_skill_count * inherit_rem;
-        let n_end = (snap.observed_n + rem_est).max(prior_end).max(1.0);
-        let extra_n = (n_end - snap.observed_n).max(0.0);
-        let total_base_cost = snap.observed_base_cost_sum + extra_n * prior.avg_base_cost;
-        (n_end, total_base_cost, total_hints_est)
-    }
+        0.0
+    };
+    let rem_inherit_n = params.inherit_skill_count * inherit_rem_ratio;
+    let n_end = (snap.observed_n + rem_deck_n + rem_inherit_n).max(1.0);
+    let total_base_cost =
+        snap.observed_base_cost_sum + rem_deck_cost + rem_inherit_n * prior.avg_base_cost;
+    (n_end, total_base_cost, total_hints_est)
 }
 
 /// 计算纯技能点两段凹函数估值分量 `(effective_score, overflow_score)`
@@ -474,10 +524,15 @@ mod tests {
         assert!((prior.avg_base_cost - expect_avg).abs() < 1e-9);
 
         // 在线快照：T77 剩余尾部为 0
+        let deck = DeckSkillSpec {
+            uma_id: 107501,
+            card_ids: &[302424, 309994],
+            fallback_card_skills: &fallback,
+        };
         let mut hints = BTreeMap::new();
         hints.insert(1001, 3);
         hints.insert(9999, 2); // 未收录技能回退 fallback_base_cost
-        let snap = pool.snapshot_from_hints(77, &hints, 20, params.fallback_base_cost);
+        let snap = pool.snapshot_from_hints(77, deck, &hints, 20, &params);
         assert_eq!(snap.observed_n, 2.0);
         assert_eq!(snap.observed_hints, 5.0);
         assert!((snap.observed_base_cost_sum - (120.0 + params.fallback_base_cost)).abs() < 1e-9);
@@ -486,11 +541,5 @@ mod tests {
         assert_eq!(n_end, 2.0);
         assert!((cost - snap.observed_base_cost_sum).abs() < 1e-9);
         assert_eq!(h_est, 9.0, "5 observed + (24 - 20) delta");
-
-        // T20（< 30）按全量继承 + 固定尾部，且不低于离线先验
-        let snap_early = pool.snapshot_from_hints(20, &hints, 10, params.fallback_base_cost);
-        let (n_early, _, _) = resolve_terminal_pool(prior, Some(snap_early), 10, &params);
-        let prior_end = prior.n_deck + params.inherit_skill_count;
-        assert!(n_early >= prior_end);
     }
 }

@@ -40,10 +40,10 @@ m2     = k_lo × mult
   - `rarity < 2`（白技）：展开纳入同 `group_id` 下满足 `rarity < 2 && group_rate >= s.group_rate` 的全部上位白技（如 `○` 自动展开为 `○ + ◎`）；
   - `rarity >= 2`（金技）：仅保留自身，不展开白技；
   - 统一过滤 `group_rate <= 0` 的负技能与 `need_skill_point <= 0` 的零费技能。
-- **静态资产 `data/cardSkillPool.json`**（由 `scripts/export_card_skill_pool.py` 从 `master.mdb` + `events.br` + `data/scenario_matsuri.json` 导出，`schemaVersion = 1`）：收录 `1,154` 条可购技能、`572` 张支援卡（`hintSkills` + 互斥分支上中位去重后的 `eventSkills`，避免双计互斥金技）、`278` 名马娘固有/觉醒池及剧本 `15` 固定 `5` 技。
+- **静态资产 `data/cardSkillPool.json`**（由 `scripts/export_card_skill_pool.py` 从 `master.mdb` + `events.br` + `data/scenario_matsuri.json` 导出，`schemaVersion = 1`）：收录 `1,172` 条可购技能、`575` 张支援卡（`hintSkills` + 互斥分支上中位去重后的 `eventSkills`，避免双计互斥金技）、`281` 名马娘固有/觉醒池及剧本 `15` 固定 `5` 技。
 - **离线先验 vs 在线快照（`resolve_terminal_pool`）**：
   - **离线**：`n_end = n_deck + inherit_skill_count`（`n_deck` 为马娘 + 剧本 + 编组支援卡去重池），`B_sum = n_end × avg_base_cost`；
-  - **在线（帧带 `skillHints`）**：由实测已得 `skill_id` 集合构建 `OnlineSkillSnapshot`（`observed_n` / `observed_base_cost_sum` / `observed_hints`），`T ≥ 54` 按剩余固定尾 `post_inherit_fixed_tail × (77 - T) / 23` 线性外推，`T < 54` 叠加剩余继承与固定尾估计并与离线先验取下界；旧插件无 `skillHints` 时优雅退化回离线先验。
+  - **在线（帧带 `skillHints`）**：由实测已得 `skill_id` 集合与编成先验差集构建 `OnlineSkillSnapshot`（`observed_n` / `observed_base_cost_sum` / `observed_hints` / `missing_deck_n` / `missing_deck_base_cost_sum`），统一拆分「已观测技能 + 未出卡组技能 × 泊松回收率 $1 - e^{-0.045 \cdot (77 - T)}$ + 剩余未发生继承（`T < 30` 计 100%、`30 ≤ T < 54` 计 40%、`T ≥ 54` 归 0）」，消除 `T = 54` 撤销 `prior_end` 下界导致的一次性负跳并在 `T = 77` 严格收敛到实测池；旧插件无 `skillHints` 时优雅退化回离线先验。
 
 ### 1.3 四局真机验证汇总（`6341 / 6342 / 6344 / 6353`，均小切 `q = 0.04`）
 

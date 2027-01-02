@@ -20,7 +20,9 @@ use umaai_core::gamedata::{EventData, TriggerType};
 use umaai_core::{Array5, Data};
 
 use crate::config::SkillEvalConfig;
-use crate::skill_eval::{CARD_SKILL_POOL_FILE, CardSkillPool, DeckPoolPrior, OnlineSkillSnapshot};
+use crate::skill_eval::{
+    CARD_SKILL_POOL_FILE, CardSkillPool, DeckPoolPrior, DeckSkillSpec, OnlineSkillSnapshot,
+};
 
 /// 剧本数据文件名（放在宿主注入的剧本数据根下）
 pub const MATSURI_DATA_FILE: &str = "scenario_matsuri.json";
@@ -639,21 +641,24 @@ impl MatsuriData {
             .build_deck_prior(uma_id, card_ids, &self.card_skills, params)
     }
 
-    /// 由在线帧 `skillHints` 构造实测技能池快照
+    /// 由在线帧 `skillHints` 与当前编成先验构造实测技能池快照
     #[must_use]
     pub fn online_skill_snapshot(
         &self,
         turn: i32,
+        uma_id: u32,
+        card_ids: &[u32],
         skill_hints: &BTreeMap<u32, i32>,
         baseline_total_hints: i32,
-        fallback_base_cost: f64,
+        params: &SkillEvalConfig,
     ) -> OnlineSkillSnapshot {
-        self.skill_pool.snapshot_from_hints(
-            turn,
-            skill_hints,
-            baseline_total_hints,
-            fallback_base_cost,
-        )
+        let deck = DeckSkillSpec {
+            uma_id,
+            card_ids,
+            fallback_card_skills: &self.card_skills,
+        };
+        self.skill_pool
+            .snapshot_from_hints(turn, deck, skill_hints, baseline_total_hints, params)
     }
 
     /// 解析并校验剧本资产。未注入支援卡技能数时使用全局灵感上限。
