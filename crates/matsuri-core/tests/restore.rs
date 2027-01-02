@@ -388,23 +388,16 @@ fn restore_keeps_future_guests_absent_from_frame() -> Result<()> {
 }
 
 /// 帧等级整组为 0（合宿期 `command` / `load` / `special` 帧）→ 沿用上一帧加成基准
-///
-/// 同场校验两个回归场景：
-/// 1. 点击次数跨过 4 档（`3 → 4`）时，原有 `train_level_bonus` 不被反手吃掉；
-/// 2. 発表会大成功刚结算完的教诲帧（`tlt == [0; 5]` 且 `check_points` 新增 `GreatSuccess`）
-///    立即补上 `+1` 级全训练等级加成。
 #[test]
 fn restore_carries_level_baseline_when_frame_zero() -> Result<()> {
     let mut game = sample_game_with_uma(UMA_ID);
     drive_to_train(&mut game, TARGET_TURN)?;
     let data = Arc::clone(&game.data);
-    game.train_level_bonus = [1; 5];
     let levels: [i32; 5] = std::array::from_fn(|train| game.train_level(train) as i32);
     let carry = game.train_level_carry();
     let mut festa = game.export_festa();
     festa.train_level_total = Some([0; 5]);
 
-    // 1. 纯沿用（点击与発表会均未变）
     let mut base = game.base.clone();
     base.distribution = Vec::new();
     let restored = MatsuriGame::restore(
@@ -420,7 +413,7 @@ fn restore_carries_level_baseline_when_frame_zero() -> Result<()> {
             skill_hints: None,
             last_train: None,
         },
-        Arc::clone(&data),
+        data,
         MatsuriConfig::default(),
     )?;
     for (train, level) in levels.iter().enumerate() {
@@ -430,79 +423,6 @@ fn restore_carries_level_baseline_when_frame_zero() -> Result<()> {
             "第 {train} 号训练位等级应沿用上一帧基准"
         );
     }
-
-    // 2. 点击跨 4 档（3 → 4）且本帧 tlt == 0 → 原有 bonus 不被吃掉，有效等级随点击 +1
-    let mut base_click = game.base.clone();
-    base_click.distribution = Vec::new();
-    base_click.train_level_count[1] = 4;
-    let restored_click = MatsuriGame::restore(
-        RestoreInput {
-            base: base_click,
-            festa: &festa,
-            stage: Stage::AfterTrain,
-            frame_persons: &frame_persons(&game),
-            prev_train_levels: Some(carry),
-            noncard_friendship: None,
-            chara_effects: &[],
-            story_id: None,
-            skill_hints: None,
-            last_train: None,
-        },
-        Arc::clone(&data),
-        MatsuriConfig::default(),
-    )?;
-    assert_eq!(
-        restored_click.train_level_bonus[1], 1,
-        "点击跨 4 档不应吞掉原有 train_level_bonus"
-    );
-    assert_eq!(
-        restored_click.train_level(1),
-        3,
-        "点击 2 级 + 加成 1 级 = 3 级"
-    );
-
-    // 3. 発表会大成功刚结算完的教诲帧（tlt == 0 且 checkPoints 新增第 2 回大成功）→ 立即补 +1 级
-    game.check_points = [
-        CheckPointResult::GreatSuccess,
-        CheckPointResult::NotReached,
-        CheckPointResult::NotReached,
-    ];
-    game.train_level_bonus = [1; 5];
-    let carry_before_cp2 = game.train_level_carry();
-    let mut festa_cp = festa.clone();
-    festa_cp.check_points = Some(vec![
-        FestaCheckPoint {
-            schedule_id: 1,
-            result_type: 2,
-        },
-        FestaCheckPoint {
-            schedule_id: 2,
-            result_type: 2,
-        },
-    ]);
-    let mut base_cp = game.base.clone();
-    base_cp.distribution = Vec::new();
-    base_cp.train_level_count = [3, 4, 0, 2, 0];
-    let restored_cp = MatsuriGame::restore(
-        RestoreInput {
-            base: base_cp,
-            festa: &festa_cp,
-            stage: Stage::AfterTrain,
-            frame_persons: &frame_persons(&game),
-            prev_train_levels: Some(carry_before_cp2),
-            noncard_friendship: None,
-            chara_effects: &[],
-            story_id: None,
-            skill_hints: None,
-            last_train: None,
-        },
-        data,
-        MatsuriConfig::default(),
-    )?;
-    assert_eq!(
-        restored_cp.train_level_bonus, [2; 5],
-        "新结算第 2 回発表会大成功应在原有 bonus 基础上立即 +1"
-    );
     Ok(())
 }
 

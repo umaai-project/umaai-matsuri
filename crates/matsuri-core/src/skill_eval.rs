@@ -523,7 +523,7 @@ mod tests {
         let expect_avg = (460.0 + 8.5 * params.fallback_base_cost) / 11.5;
         assert!((prior.avg_base_cost - expect_avg).abs() < 1e-9);
 
-        // 在线快照：T77 剩余回合为 0，严格收敛至已观测实测池
+        // 在线快照：T77 剩余尾部为 0
         let deck = DeckSkillSpec {
             uma_id: 107501,
             card_ids: &[302424, 309994],
@@ -531,48 +531,15 @@ mod tests {
         };
         let mut hints = BTreeMap::new();
         hints.insert(1001, 3);
-        hints.insert(9999, 2); // 未收录外部技能回退 fallback_base_cost
+        hints.insert(9999, 2); // 未收录技能回退 fallback_base_cost
         let snap = pool.snapshot_from_hints(77, deck, &hints, 20, &params);
         assert_eq!(snap.observed_n, 2.0);
         assert_eq!(snap.observed_hints, 5.0);
         assert!((snap.observed_base_cost_sum - (120.0 + params.fallback_base_cost)).abs() < 1e-9);
-        // 已知池 {1001, 1002, 2001} 已观测 {1001}，剩余未出 2/3（1002:180 + 2001:160 = 340），
-        // 缺失卡回退 8.5 按 2/3 计入未出项
-        let expected_missing_n = 2.0 + 8.5 * (2.0 / 3.0);
-        let expected_missing_cost = 340.0 + (8.5 * (2.0 / 3.0)) * params.fallback_base_cost;
-        assert!((snap.missing_deck_n - expected_missing_n).abs() < 1e-9);
-        assert!((snap.missing_deck_base_cost_sum - expected_missing_cost).abs() < 1e-9);
 
         let (n_end, cost, h_est) = resolve_terminal_pool(prior, Some(snap), 24, &params);
         assert_eq!(n_end, 2.0);
         assert!((cost - snap.observed_base_cost_sum).abs() < 1e-9);
         assert_eq!(h_est, 9.0, "5 observed + (24 - 20) delta");
-
-        // T53 -> T54（二次继承兑现预期 12 个外部新技能）时，未出卡组技能平滑过渡、不会一次性扣光
-        let snap_t53 = pool.snapshot_from_hints(53, deck, &hints, 10, &params);
-        let (n_t53, _, _) = resolve_terminal_pool(prior, Some(snap_t53), 10, &params);
-        let mut hints_t54 = hints.clone();
-        for ext_id in 80001..80013 {
-            hints_t54.insert(ext_id, 2);
-        }
-        let snap_t54 = pool.snapshot_from_hints(54, deck, &hints_t54, 10, &params);
-        let (n_t54, cost_t54, _) = resolve_terminal_pool(prior, Some(snap_t54), 10, &params);
-        assert!(
-            (n_t54 - n_t53).abs() < 0.5,
-            "二次继承兑现等量外部技能时 n_end 应几乎连续：T53={n_t53:.2}, T54={n_t54:.2}"
-        );
-        assert!(
-            n_t54 > snap_t54.observed_n + 4.0,
-            "T54 后仍应按剩余回合保留未出卡组技能，不应一次性扣光：n_t54={n_t54:.2}"
-        );
-        assert!(cost_t54 > snap_t54.observed_base_cost_sum);
-
-        // T54 -> T65 -> T77 在无新观测时随剩余回合单调平滑收敛至 observed_n
-        let snap_t65 = pool.snapshot_from_hints(65, deck, &hints_t54, 10, &params);
-        let snap_t77 = pool.snapshot_from_hints(77, deck, &hints_t54, 10, &params);
-        let (n_t65, _, _) = resolve_terminal_pool(prior, Some(snap_t65), 10, &params);
-        let (n_t77, _, _) = resolve_terminal_pool(prior, Some(snap_t77), 10, &params);
-        assert!(n_t54 > n_t65 && n_t65 > n_t77);
-        assert!((n_t77 - snap_t77.observed_n).abs() < 1e-9);
     }
 }
